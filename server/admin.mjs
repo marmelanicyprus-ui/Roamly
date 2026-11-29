@@ -7,7 +7,7 @@
 // сотрудники (роли и права галками), журнал действий.
 // Вход: логин + пароль + код из приложения-аутентификатора (TOTP, второй фактор).
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { writeFileSync, existsSync, unlinkSync, statSync, readdirSync } from 'node:fs';
+import { writeFileSync, existsSync, unlinkSync, statSync, readdirSync, mkdirSync } from 'node:fs';
 
 /** Функции приложения: ключ → название. Приложение присылает свои ключи само, новые появляются здесь бесплатными. */
 const KNOWN = {
@@ -108,6 +108,7 @@ export function setupAdmin({ db, DATA, online, kick, health }) {
     'ALTER TABLE devices ADD COLUMN ver TEXT',
     'ALTER TABLE devices ADD COLUMN first INTEGER',
     'ALTER TABLE events ADD COLUMN dev TEXT',
+    'ALTER TABLE devices ADD COLUMN rich INTEGER DEFAULT 0',
   ]) {
     try {
       db.exec(sql);
@@ -156,18 +157,55 @@ export function setupAdmin({ db, DATA, online, kick, health }) {
     console.log('admin: создан владелец, данные для входа — в data/admin-initial.txt');
   }
 
+  // ---------- резервная копия базы и срок хранения записей ----------
+  const BACKUP_DIR = `${DATA}/backup`;
+  function backups() {
+    try {
+      return readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.db')).sort().reverse();
+    } catch {
+      return [];
+    }
+  }
+  function dailyJobs() {
+    try {
+      mkdirSync(BACKUP_DIR, { recursive: true });
+      const name = `post-${new Date().toISOString().slice(0, 10)}.db`;
+      if (!existsSync(`${BACKUP_DIR}/${name}`)) db.exec(`VACUUM INTO '${BACKUP_DIR}/${name}'`);
+      for (const f of backups().slice(7)) unlinkSync(`${BACKUP_DIR}/${f}`); // храним 7 дней
+    } catch (e) {
+      console.log('backup:', e.message);
+    }
+    const days = Number(cfg('events_days', '0')) || 0;
+    if (days > 0) {
+      const r = db.prepare('DELETE FROM events WHERE ts < ?').run(Date.now() - days * 864e5);
+      if (r.changes) console.log(`retention: удалено записей старше ${days} дн.: ${r.changes}`);
+    }
+  }
+  setTimeout(dailyJobs, 60e3);
+  setInterval(dailyJobs, 6 * 3600e3);
+
   // ---------- для приложения ----------
   const devRow = db.prepare('SELECT premium, blocked FROM devices WHERE dev = ?');
   function isBlocked(dev) {
     return Boolean(dev && devRow.get(dev)?.blocked);
   }
   /** Ответ телефону: какие функции Premium, какие выключены, есть ли у него Premium, минимальная версия. */
-  function featuresFor(dev, keys) {
+  const newKeys = new Map(); // ip → {day, n}: сколько новых ключей функций добавлено с адреса за сутки
+  const hasFeature = db.prepare('SELECT 1 FROM features WHERE key = ?');
+  function featuresFor(dev, keys, ip = '') {
     if (keys && typeof keys === 'object') {
-      let n = 0;
-      for (const [k, t] of Object.entries(keys)) {
-        if (n++ > 200) break;
-        if (/^[a-z0-9._-]{1,48}$/.test(k)) addFeature.run(k, typeof t === 'string' ? t.slice(0, 80) : k, Date.now());
+      // новые ключи приходят из приложения сами, но не больше 30 в сутки с адреса и не больше 300 всего —
+      // чтобы список функций в админке нельзя было завалить мусором
+      const day = Math.floor(Date.now() / 864e5);
+      const lim = newKeys.get(ip)?.day === day ? newKeys.get(ip) : { day, n: 0 };
+      newKeys.set(ip, lim);
+      let total = db.prepare('SELECT COUNT(*) AS n FROM features').get().n;
+      for (const [k, t] of Object.entries(keys).slice(0, 100)) {
+        if (!/^[a-z][a-z0-9._-]{1,47}$/.test(k) || hasFeature.get(k)) continue;
+        if (lim.n >= 30 || total >= 300) break;
+        addFeature.run(k, typeof t === 'string' ? t.slice(0, 80) : k, Date.now());
+        lim.n++;
+        total++;
       }
     }
     const rows = db.prepare('SELECT key, premium, off FROM features').all();
@@ -332,11 +370,14 @@ ${r.author_dev ? '<button name="a" value="block" class="bad">Заблокиро�
 <tr><td>Звонки (LiveKit)</td><td>${h.calls ? '<span class="ok">настроены</span>' : '<span class="err">нет ключей</span>'}</td></tr>
 <tr><td>Push (Firebase)</td><td>${h.push ? '<span class="ok">включён</span>' : '<span class="err">нет fcm.json</span>'}</td></tr>
 <tr><td>Карта</td><td>${esc(h.map)}</td></tr><tr><td>Память</td><td>${Math.round(process.memoryUsage().rss / 1048576)} МБ</td></tr>
+<tr><td>Резервные копии базы (раз в сутки, 7 дней)</td><td>${backups().map(esc).join('<br>') || '<span class="err">ещё нет</span>'}<br><span class="mut">папка /opt/roamly/server/data/backup</span></td></tr>
 <tr><td>База</td><td>${(() => { try { return Math.round(statSync(`${DATA}/post.db`).size / 1048576) + ' МБ'; } catch { return '—'; } })()}</td></tr>
 </table></div>
 <form method="post" action="/admin/system"><div class="card"><b>Приложение</b><p>
 <label>Минимальная сборка (номер после «+» в версии, например 13 для 0.11.0+13). Старее — приложение просит обновиться и не работает, пока не обновят:<br>
 <input type="number" name="min_build" value="${esc(cfg('min_build', '0'))}" min="0"></label></p>
+<p><label>Сколько дней сервер хранит записи (0 — всегда). Старше — удаляются; у телефонов всё остаётся, а новички получат историю от телефонов рядом:<br>
+<input type="number" name="events_days" value="${esc(cfg('events_days', '0'))}" min="0"></label></p>
 <p><label>Объявление для всех (полоска на главном экране, пусто — нет):<br><input type="text" name="notice" value="${esc(cfg('notice', ''))}" size="60" maxlength="200"></label></p>
 <button>Сохранить</button></div></form>`;
   }
@@ -501,6 +542,7 @@ ${err ? `<p class="err">${esc(err)}</p>` : ''}<p><input type="text" name="login"
           const b = await readForm(req);
           setCfg('min_build', Math.max(0, Number(b.min_build) || 0));
           setCfg('notice', String(b.notice || '').slice(0, 200));
+          setCfg('events_days', Math.max(0, Number(b.events_days) || 0));
           log(s.login, 'система', `мин. сборка ${b.min_build}; объявление «${b.notice || ''}»`);
           return redirect(res, '/admin/system'), true;
         }

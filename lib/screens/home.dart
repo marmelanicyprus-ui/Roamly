@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -52,6 +54,7 @@ class _HomeScreenState extends State<HomeScreen> {
   List<String> _pins = []; // закреплённые, по порядку
   List<String> _favs = []; // ряд «Избранное»
   List<_Folder> _folders = [];
+  Set<String> _requests = {}; // личные чаты, которые начал другой и которые ещё не приняты
   bool _loaded = false;
   Repo? _repoRef;
   Repo get _repo => _repoRef!;
@@ -68,23 +71,27 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _repo.removeListener(_load);
     super.dispose();
   }
 
-  Future<void> _load() async {
-    final trips = await _repo.trips();
-    final rows = <_Row>[];
-    for (final t in trips) {
-      final b = await _repo.bundle(t.id);
-      final peer = b.members.where((m) => !m.isMe).firstOrNull;
-      rows.add(_Row(t, await _repo.lastMessage(t.id), b.members.length, peer?.name, peer?.device, await _repo.unread(t.id)));
-    }
+  Timer? _debounce;
+
+  /// Изменения приходят пачками (отметки доставки, записи соседей) — пересчитываем не чаще раза в 300 мс.
+  void _load() {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 300), _reload);
+  }
+
+  Future<void> _reload() async {
+    final rows = [for (final r in await _repo.homeRows()) _Row(r.trip, r.last, r.members, r.peer, r.peerDevice, r.unread)];
     final muted = await _repo.mutedTrips();
     final ids = {for (final r in rows) r.trip.id};
     final pins = [for (final x in (await _repo.getJson('home_pins') as List? ?? const [])) '$x'].where(ids.contains).toList();
     final favs = [for (final x in (await _repo.getJson('home_favs') as List? ?? const [])) '$x'].where(ids.contains).toList();
     final folders = [for (final f in (await _repo.getJson('home_folders') as List? ?? const [])) if (f is Map) _Folder.fromJson(f)];
+    final requests = await _repo.requests();
     if (mounted) {
       setState(() {
         _rows = rows;
@@ -92,6 +99,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _pins = pins;
         _favs = favs;
         _folders = folders;
+        _requests = requests;
         _loaded = true;
         if (_tab.startsWith('f:') && !folders.any((f) => 'f:${f.id}' == _tab)) _tab = 'all';
       });
@@ -104,6 +112,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   bool _inTab(_Row r, String tab) {
     final t = r.trip;
+    if (tab == 'requests') return _requests.contains(t.id);
+    if (_requests.contains(t.id)) return false;
     if (tab == 'archive') return t.archived;
     if (t.archived) return false;
     return switch (tab) {
@@ -130,6 +140,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ('groups', 'Группы'),
       ('direct', 'Личные'),
       for (final f in _folders) ('f:${f.id}', f.name),
+      ('requests', 'Запросы'),
       ('archive', 'Архив'),
     ];
     // пустые вкладки прячутся (кроме «Все» и выбранной)
@@ -349,7 +360,6 @@ class _HomeScreenState extends State<HomeScreen> {
     final cs = Theme.of(context).colorScheme;
     final visible = _visible;
     final favRows = [for (final id in _favs) ..._rows.where((r) => r.trip.id == id)];
-    final tooOld = s.appBuild > 0 && s.features.minBuild > s.appBuild;
     return Scaffold(
       backgroundColor: cs.surface,
       drawer: const _Menu(),
@@ -374,7 +384,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       body: Column(
         children: [
-          if (tooOld || s.features.blocked || s.server.blocked) _ForceBanner(blocked: s.features.blocked || s.server.blocked, updater: s.updater),
+          if (s.features.blocked || s.server.blocked) _ForceBanner(blocked: s.features.blocked || s.server.blocked, updater: s.updater),
           _UpdateBanner(updater: s.updater),
           if (s.features.notice.isNotEmpty)
             Material(
@@ -770,7 +780,7 @@ class _Menu extends StatelessWidget {
                 subtitle: Text(u.error ??
                     (u.available != null
                         ? 'Есть версия ${u.available!.version}'
-                        : (u.current.isEmpty ? 'Установлена 0.11.0' : 'Установлена ${u.current} — последняя'))),
+                        : (u.current.isEmpty ? 'Установлена 0.12.0' : 'Установлена ${u.current} — последняя'))),
                 onTap: () async {
                   final has = await u.check(force: true);
                   if (has) {
@@ -832,7 +842,7 @@ class _Menu extends StatelessWidget {
           const Divider(height: 24),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-            child: Text('Roamly offline 0.11.0 · данные на телефонах, сервер только передаёт',
+            child: Text('Roamly offline 0.12.0 · данные на телефонах, сервер только передаёт',
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           ),
         ],

@@ -1,0 +1,118 @@
+// Синхронизация: одни и те же записи журнала в любом порядке и с повторами дают одинаковый результат
+// на всех телефонах (Repo._apply идемпотентен и не зависит от порядка).
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:roamly/data.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+late Directory tmp;
+var n = 0;
+Future<Repo> phone() => Repo.open(path: '${tmp.path}/p${n++}.db');
+
+Trip trip(String id) => Trip(id: id, name: 'Тест', type: TripType.hike, start: DateTime(2026, 1, 1), end: DateTime(2026, 1, 5), created: DateTime(2026, 1, 1));
+
+/// Всё, что видит пользователь, — в одну строку для сравнения.
+Future<String> snapshot(Repo r, String tripId) async {
+  final b = await r.bundle(tripId);
+  final members = [for (final m in b.members) '${m.id}:${m.name}:${m.device}'..toString()]..sort();
+  final msgs = [for (final m in await r.messages(tripId)) '${m.id}:${m.text}:${m.edited > 0}']..sort();
+  final ex = [for (final e in await r.expenses(tripId)) '${e.id}:${e.tripCents}']..sort();
+  final plan = [for (final i in await r.plan(tripId)) '${i.id}:${i.done}']..sort();
+  final pins = [for (final p in await r.pins(tripId)) p.id]..sort();
+  final t = b.trip;
+  return [members, msgs, ex, plan, pins, '${t.meetingText}:${t.meetingTime}'].join('\n');
+}
+
+void main() {
+  setUpAll(() {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    tmp = Directory.systemTemp.createTempSync('roamly_test');
+  });
+  tearDownAll(() => tmp.deleteSync(recursive: true));
+
+  test('порядок и повторы записей не меняют результат', () async {
+    final a = await phone();
+    final id = newId();
+    final w = Wallet(id: newId(), tripId: id, name: 'Кошелёк: Аня');
+    final me = Member(id: newId(), tripId: id, name: 'Аня', isChild: false, walletId: w.id, isMe: true, device: a.deviceId);
+    await a.createTrip(trip(id), [w], [me]);
+    // действия на телефоне А
+    final m1 = Message(id: newId(), tripId: id, authorId: me.id, kind: MsgKind.text, text: 'Привет', created: DateTime.now());
+    await a.sendText(m1);
+    await a.editMessage(m1, 'Привет всем');
+    final m2 = Message(id: newId(), tripId: id, authorId: me.id, kind: MsgKind.text, text: 'Удалю', created: DateTime.now());
+    await a.sendText(m2);
+    await a.deleteMessage(m2);
+    final b0 = await a.bundle(id);
+    await a.setMeeting(b0.trip, 'У причала', '10:00', me.id);
+    await a.setMeeting(b0.trip, 'У кафе', '11:00', me.id);
+    final item = PlanItem(id: newId(), tripId: id, day: DateTime(2026, 1, 2), time: '09:00', title: 'Завтрак');
+    await a.addPlanItem(item);
+    await a.togglePlanItem(item);
+    final ex = Expense(
+        id: newId(), tripId: id, title: 'Ужин', category: 'food', amountCents: 5000, currency: 'EUR', rate: 1, tripCents: 5000,
+        payerId: me.id, mode: SplitMode.equal, created: DateTime.now(), parts: {w.id: 5000});
+    await a.addExpense(ex, me.id);
+    await a.addPin(id, authorId: me.id, authorName: 'Аня', lat: 34.9, lng: 33.6, text: 'Сбор здесь');
+    await a.emitEvent(id, 'ident', {'member': me.id, 'device': a.deviceId, 'pub': 'k', 'name': 'Анна', 'wallet': {'id': w.id, 'name': w.name}});
+
+    final events = await a.missingFor(id, {});
+    expect(events.length, greaterThan(10));
+
+    // телефоны Б и В знают поездку (вступили по QR), записи приходят в разном порядке и с повторами
+    Future<Repo> joined() async {
+      final r = await phone();
+      await r.joinTrip(trip(id), [w], [Member(id: me.id, tripId: id, name: 'Аня', isChild: false, walletId: w.id)], 'Боб', announce: false);
+      return r;
+    }
+
+    final b = await joined();
+    final c = await joined();
+    await b.ingest(events);
+    await c.ingest(events.reversed.toList());
+    await c.ingest(events); // повтор
+    for (final e in events.reversed) {
+      await c.ingest([e]); // и по одной
+    }
+
+    final sa = await snapshot(a, id);
+    expect(await snapshot(b, id), sa);
+    expect(await snapshot(c, id), sa);
+    expect(sa, contains('Привет всем'));
+    expect(sa, isNot(contains('Удалю')));
+    expect(sa, contains('Анна')); // новое имя победило
+    expect(sa, contains('У кафе:11:00')); // последняя точка сбора
+  });
+
+  test('участник из записи ident появляется, даже если записи member нет', () async {
+    final a = await phone();
+    final id = newId();
+    final w = Wallet(id: newId(), tripId: id, name: 'w');
+    final me = Member(id: newId(), tripId: id, name: 'Аня', isChild: false, walletId: w.id, isMe: true);
+    await a.createTrip(trip(id), [w], [me]);
+    final ident = SyncEvent(newId(), id, 'dev-x', 1, DateTime.now().millisecondsSinceEpoch, 'ident', {
+      'member': 'm-x', 'device': 'dev-x', 'pub': 'k', 'name': 'Икс', 'wallet': {'id': 'w-x', 'name': 'Кошелёк: Икс'},
+    });
+    await a.ingest([ident]);
+    final b = await a.bundle(id);
+    expect(b.members.map((m) => m.name), contains('Икс'));
+    expect(b.wallets.map((x) => x.id), contains('w-x'));
+  });
+
+  test('себя и прежнее имя в контактах нет', () async {
+    final a = await phone();
+    await a.setSetting('my_name', 'Александр');
+    await a.rememberOldName('А');
+    final id = newId();
+    final w = Wallet(id: newId(), tripId: id, name: 'w');
+    await a.createTrip(trip(id), [w], [
+      Member(id: newId(), tripId: id, name: 'Александр', isChild: false, walletId: w.id, isMe: true, device: a.deviceId),
+      Member(id: newId(), tripId: id, name: 'А', isChild: false, walletId: w.id),
+      Member(id: newId(), tripId: id, name: 'Боб', isChild: false, walletId: w.id, device: 'dev-bob'),
+    ]);
+    final names = [for (final c in await a.contacts()) c.name];
+    expect(names, ['Боб']);
+  });
+}

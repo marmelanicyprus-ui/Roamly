@@ -30,7 +30,7 @@ jobs:
         run: |
           if [ ! -d android ]; then
             flutter create --org com.roamlyoffline --project-name roamly --platforms=android .
-            rm -rf test
+            rm -f test/widget_test.dart  # свои тесты в test/ оставляем
           fi
           # App name on the phone
           sed -i 's/android:label="[^"]*"/android:label="Roamly offline"/' android/app/src/main/AndroidManifest.xml
@@ -76,10 +76,22 @@ jobs:
           # Правила R8 для WebRTC (иначе звонки падают в release-сборке)
           printf '%s\n' '-keep class org.webrtc.** { *; }' '-keep class com.cloudwebrtc.webrtc.** { *; }' '-keep class io.livekit.** { *; }' '-dontwarn org.webrtc.**' > android/app/proguard-rules.pro
 
+      # Скачанные библиотеки Gradle — между сборками (меньше запросов к Maven Central, он отвечает 429)
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('pubspec.yaml', '.github/workflows/android.yml') }}
+          restore-keys: gradle-${{ runner.os }}-
+
       - run: flutter pub get
 
       - name: Analyze
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Tests
+        run: flutter test
 
       - name: Signing key (stable, so new versions install over old ones)
         env:
@@ -94,7 +106,8 @@ jobs:
           cp ci/debug.keystore ~/.android/debug.keystore
 
       - name: Build APK
-        run: flutter build apk --release
+        # Maven Central иногда отвечает «слишком много запросов» — тогда пробуем ещё раз через минуту
+        run: flutter build apk --release || (sleep 60 && flutter build apk --release) || (sleep 120 && flutter build apk --release)
 
       - uses: actions/upload-artifact@v4
         with:

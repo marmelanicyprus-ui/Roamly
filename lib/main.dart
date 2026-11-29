@@ -66,8 +66,9 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
   }
 
   /// Нажали на уведомление — открыть беседу.
-  void _openByHash(String hash) {
-    final id = App.read(context).server.tripByHash(hash);
+  Future<void> _openByHash(String idOrHash) async {
+    final s = App.read(context);
+    final id = await s.repo.hasTrip(idOrHash) ? idOrHash : s.server.tripByHash(idOrHash);
     if (id == null) return;
     navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => TripScreen(tripId: id)));
   }
@@ -87,9 +88,14 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final s0 = App.read(context);
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) s0.server.setForeground(false);
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      s0.setForeground(false);
+      s0.server.setForeground(false);
+    }
     if (state == AppLifecycleState.resumed) {
+      s0.setForeground(true);
       s0.server.setForeground(true);
+      s0.features.refresh();
       final s = App.read(context);
       s.server.poke();
       s.direct.ensureIdent().catchError((_) => 0);
@@ -137,7 +143,58 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
-      home: s.myName.isEmpty ? const OnboardingScreen() : const HomeScreen(),
+      home: s.appBuild > 0 && s.features.minBuild > s.appBuild
+          ? const _UpdateRequired()
+          : s.myName.isEmpty
+              ? const OnboardingScreen()
+              : const HomeScreen(),
+    );
+  }
+}
+
+/// Версия старее минимальной из админки: работать нельзя, только обновиться.
+class _UpdateRequired extends StatelessWidget {
+  const _UpdateRequired();
+  @override
+  Widget build(BuildContext context) {
+    final s = App.of(context);
+    final cs = Theme.of(context).colorScheme;
+    return Scaffold(
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: ListenableBuilder(
+            listenable: s.updater,
+            builder: (context, _) {
+              final u = s.updater;
+              final p = u.progress;
+              return Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Icon(Icons.system_update, size: 64, color: cs.primary),
+                const SizedBox(height: 16),
+                const Text('Нужно обновить Roamly', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700), textAlign: TextAlign.center),
+                const SizedBox(height: 8),
+                Text('Эта версия больше не поддерживается. Данные на телефоне сохранятся.',
+                    textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
+                const SizedBox(height: 24),
+                if (p != null) ...[
+                  LinearProgressIndicator(value: p == 0 ? null : p),
+                  const SizedBox(height: 8),
+                  Text('Скачивается ${(p * 100).round()}%'),
+                ] else
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(minimumSize: const Size(240, 50)),
+                    onPressed: () async {
+                      if (await u.check(force: true)) u.install();
+                    },
+                    icon: const Icon(Icons.download),
+                    label: const Text('Обновить'),
+                  ),
+                if (u.error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(u.error!, style: TextStyle(color: cs.error))),
+              ]);
+            },
+          ),
+        ),
+      ),
     );
   }
 }

@@ -157,7 +157,7 @@ class _JoinScreenState extends State<JoinScreen> {
               contentPadding: const EdgeInsets.all(16),
               leading: CircleAvatar(radius: 26, backgroundColor: tripColor(p.trip.type), child: Icon(tripIcon(p.trip.type), color: Colors.white)),
               title: Text(p.trip.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 17)),
-              subtitle: Text('${p.trip.type.label} · ${dateRange(p.trip.start, p.trip.end)} · ${p.members.length} участников'),
+              subtitle: Text(p.trip.isGroup ? 'группа · ${p.members.length} участников' : '${p.trip.type.label} · ${dateRange(p.trip.start, p.trip.end)} · ${p.members.length} участников'),
             ),
           ),
           const SizedBox(height: 16),
@@ -178,7 +178,7 @@ class _JoinScreenState extends State<JoinScreen> {
           else ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-              child: Text('Кто вы в этой поездке?', style: TextStyle(fontWeight: FontWeight.w600, color: cs.onSurface)),
+              child: Text(p.trip.isGroup ? 'Кто вы в этой группе?' : 'Кто вы в этой поездке?', style: TextStyle(fontWeight: FontWeight.w600, color: cs.onSurface)),
             ),
             Card(
               child: Column(children: [
@@ -201,7 +201,9 @@ class _JoinScreenState extends State<JoinScreen> {
             ),
             const SizedBox(height: 12),
             Text(
-              'Поездка копируется на ваш телефон. Дальше чат, траты и план сами обмениваются с телефонами группы, когда они рядом.',
+              p.trip.isGroup
+                  ? 'Группа копируется на ваш телефон. Дальше чат и фото сами обмениваются с участниками — рядом или через интернет.'
+                  : 'Поездка копируется на ваш телефон. Дальше чат, траты и план сами обмениваются с телефонами группы — рядом или через интернет.',
               style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
             ),
           ],

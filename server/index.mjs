@@ -89,6 +89,8 @@ const admin = setupAdmin({
 });
 // колонки dev/ver/first добавляет admin.mjs
 q.insert = db.prepare('INSERT OR IGNORE INTO events (trip, id, b, ts, dev) VALUES (?, ?, ?, ?, ?)');
+q.token = db.prepare('INSERT INTO devices (dev, token, seen, rich) VALUES (?, ?, ?, ?) ON CONFLICT(dev) DO UPDATE SET token = excluded.token, seen = excluded.seen, rich = excluded.rich');
+q.tokensFor = db.prepare('SELECT d.dev, d.token, d.rich FROM device_trips t JOIN devices d ON d.dev = t.dev WHERE t.trip = ? AND d.token IS NOT NULL');
 q.seen = db.prepare('INSERT INTO devices (dev, seen, ver, first) VALUES (?, ?, ?, ?) ON CONFLICT(dev) DO UPDATE SET seen = excluded.seen, ver = COALESCE(excluded.ver, devices.ver)');
 
 /** Последние места участников (только в памяти, зашифрованы): hash → Map<dev, {b, ts}>. */
@@ -128,6 +130,7 @@ function onMessage(ws, raw) {
       ws.dev = m.dev;
       online.set(m.dev, ws);
       q.seen.run(m.dev, Date.now(), typeof m.app === 'string' ? m.app.slice(0, 20) : null, Date.now());
+      send(ws, { k: 'welcome' }); // не заблокирован (телефон снимает пометку «заблокирован»)
       return;
     }
     case 'state': {
@@ -165,6 +168,7 @@ function onMessage(ws, raw) {
       const calls = new Set(); // поездки, где начался звонок
       const loud = new Set(); // поездки, где есть что-то кроме служебных отметок
       const at = new Map(); // поездка → телефоны, которых упомянули (@имя)
+      const last = new Map(); // поездка → последняя «громкая» запись (шифр) — телефон покажет её текст в уведомлении
       for (const e of list) {
         if (!e || !HASH_RE.test(e.t) || typeof e.id !== 'string' || e.id.length > 64) continue;
         if (typeof e.b !== 'string' || e.b.length > MAX_BLOB) continue;
@@ -174,7 +178,11 @@ function onMessage(ws, raw) {
           if (!fresh.has(e.t)) fresh.set(e.t, []);
           fresh.get(e.t).push({ s: Number(r.lastInsertRowid), b: e.b });
           if (e.n === 'call') calls.add(e.t);
-          if (e.n !== 'quiet') loud.add(e.t);
+          if (e.n !== 'quiet') {
+            loud.add(e.t);
+            if (e.b.length <= 3000) last.set(e.t, e.b);
+            else last.delete(e.t);
+          }
           if (Array.isArray(e.at)) {
             if (!at.has(e.t)) at.set(e.t, new Set());
             for (const d of e.at.slice(0, 50)) if (typeof d === 'string') at.get(e.t).add(d);
@@ -184,7 +192,7 @@ function onMessage(ws, raw) {
       send(ws, { k: 'ack', ids });
       for (const [t, rows] of fresh) {
         for (const other of rooms.get(t) ?? []) if (other !== ws) send(other, { k: 'ev', t, e: rows });
-        if (loud.has(t)) notifyOffline(t, ws.dev, calls.has(t), at.get(t));
+        if (loud.has(t)) notifyOffline(t, ws.dev, calls.has(t), at.get(t), last.get(t));
       }
       return;
     }
@@ -197,7 +205,7 @@ function onMessage(ws, raw) {
       return;
     }
     case 'push': {
-      if (ws.dev && typeof m.token === 'string' && m.token.length < 4096) q.token.run(ws.dev, m.token, Date.now());
+      if (ws.dev && typeof m.token === 'string' && m.token.length < 4096) q.token.run(ws.dev, m.token, Date.now(), m.rich === true ? 1 : 0);
       return;
     }
   }
@@ -241,18 +249,25 @@ async function fcmAccessToken() {
 }
 
 const lastPush = new Map(); // dev → ms, не чаще раза в 20 с
-async function notifyOffline(trip, fromDev, isCall = false, at = undefined) {
+async function notifyOffline(trip, fromDev, isCall = false, at = undefined, b = undefined) {
   if (!fcm) return;
   const rows = q.tokensFor.all(trip);
-  for (const { dev, token } of rows) {
+  for (const { dev, token, rich } of rows) {
     // на связи и приложение на экране — push не нужен; свёрнуто (fg=false) — шлём, иначе уведомления нет
     if (dev === fromDev || (online.has(dev) && online.get(dev).fg !== false)) continue;
     const mention = at?.has(dev) ?? false;
     if (!isCall && !mention && q.muted.get(dev, trip)) continue;
     const now = Date.now();
-    if (!isCall && now - (lastPush.get(dev) || 0) < 20000) continue;
+    if (!isCall && now - (lastPush.get(dev) || 0) < (rich ? 3000 : 20000)) continue;
     lastPush.set(dev, now);
-    const message = {
+    // 0.12+: только данные — телефон сам расшифрует запись и покажет «Имя: текст» (сервер текст не видит)
+    const message = rich
+      ? {
+          token,
+          data: { t: trip, call: isCall ? '1' : '0', m: mention ? '1' : '0', ...(b ? { b } : {}) },
+          android: { priority: 'high', ttl: isCall ? '60s' : '86400s' },
+        }
+      : {
       token,
       notification: isCall
         ? { title: 'Roamly offline: входящий звонок', body: 'Вам звонят из поездки — откройте приложение' }
@@ -295,6 +310,21 @@ function livekitToken({ room, id, name }) {
   return `${head}.${body}.${sig}`;
 }
 
+// Ограничение частоты: не больше [max] запросов в час с одного адреса.
+const hits = new Map();
+function allow(key, max) {
+  const now = Date.now();
+  const h = hits.get(key);
+  if (!h || now - h.start > 3600e3) {
+    hits.set(key, { start: now, n: 1 });
+    return true;
+  }
+  return ++h.n <= max;
+}
+setInterval(() => {
+  for (const [k, h] of hits) if (Date.now() - h.start > 3600e3) hits.delete(k);
+}, 600e3);
+
 function healthInfo() {
   return { ok: true, calls: Boolean(LK_KEY && LK_SECRET), push: Boolean(fcm), online: online.size, map: MAPTILER_KEY ? 'maptiler' : 'opentopomap', admin: true };
 }
@@ -331,9 +361,13 @@ const http = createServer(async (req, res) => {
       return;
     }
   }
+  const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || '';
+  if (req.method === 'POST' && (req.url === '/features' || req.url === '/report') && !allow(`${req.url}:${ip}`, req.url === '/report' ? 20 : 120)) {
+    return json(429, { error: 'too many requests' });
+  }
   if (req.method === 'POST' && req.url === '/features') {
     const b = await readJson(req, 16384);
-    return json(200, admin.featuresFor(typeof b?.dev === 'string' ? b.dev : '', b?.keys));
+    return json(200, admin.featuresFor(typeof b?.dev === 'string' ? b.dev : '', b?.keys, ip));
   }
   if (req.method === 'POST' && req.url === '/report') {
     const b = await readJson(req, 8192);

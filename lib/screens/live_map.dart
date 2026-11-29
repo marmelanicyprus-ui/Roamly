@@ -87,62 +87,93 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     _redraw = Timer(const Duration(milliseconds: 600), _draw);
   }
 
+  // Нарисованное на карте: точка сбора и метки меняются редко — перерисовываем их, только когда они изменились;
+  // участников двигаем на месте (updateCircle/updateSymbol), без очистки карты — ничего не мигает.
+  String _staticKey = '';
+  final List<ml.Circle> _staticCircles = [];
+  final List<ml.Symbol> _staticSymbols = [];
+  final Map<String, (ml.Circle, ml.Symbol, ml.Symbol?, String?)> _memberMarks = {}; // id → (кружок, подпись, аватарка, имя картинки)
+  bool _drawing = false;
+  bool _again = false; // пока рисовали, пришли новые места — нарисовать ещё раз
+
   Future<void> _draw() async {
     final c = _c;
     if (c == null || !_styleReady || !mounted) return;
+    if (_drawing) {
+      _again = true;
+      return;
+    }
+    _drawing = true;
     final t = widget.b.trip;
     final pos = _loc!.positions(t.id);
     try {
-      await c.clearCircles();
-      await c.clearSymbols();
-      if (t.meetingLat != null) {
-        final g = ml.LatLng(t.meetingLat!, t.meetingLng!);
-        await c.addCircle(ml.CircleOptions(
-          geometry: g,
-          circleRadius: 10,
-          circleColor: '#E53935',
-          circleStrokeColor: '#FFFFFF',
-          circleStrokeWidth: 3,
-        ), {'meet': 1});
-        await c.addSymbol(ml.SymbolOptions(
-          geometry: g,
-          textField: 'Сбор${t.meetingTime == null ? '' : ' · ${t.meetingTime}'}',
-          textSize: 13,
-          textOffset: const Offset(0, 1.6),
-          textColor: '#B71C1C',
-          textHaloColor: '#FFFFFF',
-          textHaloWidth: 1.5,
-          fontNames: const ['Noto Sans Bold'],
-        ));
+      final key = '${t.meetingLat},${t.meetingLng},${t.meetingTime}|${_pins.map((p) => '${p.id}:${p.text}').join(',')}';
+      if (key != _staticKey) {
+        _staticKey = key;
+        if (_staticCircles.isNotEmpty) await c.removeCircles(List.of(_staticCircles));
+        if (_staticSymbols.isNotEmpty) await c.removeSymbols(List.of(_staticSymbols));
+        _staticCircles.clear();
+        _staticSymbols.clear();
+        if (t.meetingLat != null) {
+          final g = ml.LatLng(t.meetingLat!, t.meetingLng!);
+          _staticCircles.add(await c.addCircle(ml.CircleOptions(
+            geometry: g,
+            circleRadius: 10,
+            circleColor: '#E53935',
+            circleStrokeColor: '#FFFFFF',
+            circleStrokeWidth: 3,
+          ), {'meet': 1}));
+          _staticSymbols.add(await c.addSymbol(ml.SymbolOptions(
+            geometry: g,
+            textField: 'Сбор${t.meetingTime == null ? '' : ' · ${t.meetingTime}'}',
+            textSize: 13,
+            textOffset: const Offset(0, 1.6),
+            textColor: '#B71C1C',
+            textHaloColor: '#FFFFFF',
+            textHaloWidth: 1.5,
+            fontNames: const ['Noto Sans Bold'],
+          ), {'meet': 1}));
+        }
+        for (final pin in _pins) {
+          final g = ml.LatLng(pin.lat, pin.lng);
+          _staticCircles.add(await c.addCircle(ml.CircleOptions(
+            geometry: g,
+            circleRadius: 8,
+            circleColor: '#7C3AED',
+            circleStrokeColor: '#FFFFFF',
+            circleStrokeWidth: 2.5,
+          ), {'pin': pin.id}));
+          _staticSymbols.add(await c.addSymbol(ml.SymbolOptions(
+            geometry: g,
+            textField: pin.text,
+            textSize: 12,
+            textOffset: const Offset(0, 1.5),
+            textColor: '#4C1D95',
+            textHaloColor: '#FFFFFF',
+            textHaloWidth: 1.5,
+            fontNames: const ['Noto Sans Regular'],
+          ), {'pin': pin.id}));
+        }
       }
-      for (final pin in _pins) {
-        final g = ml.LatLng(pin.lat, pin.lng);
-        await c.addCircle(ml.CircleOptions(
-          geometry: g,
-          circleRadius: 8,
-          circleColor: '#7C3AED',
-          circleStrokeColor: '#FFFFFF',
-          circleStrokeWidth: 2.5,
-        ), {'pin': pin.id});
-        await c.addSymbol(ml.SymbolOptions(
-          geometry: g,
-          textField: pin.text,
-          textSize: 12,
-          textOffset: const Offset(0, 1.5),
-          textColor: '#4C1D95',
-          textHaloColor: '#FFFFFF',
-          textHaloWidth: 1.5,
-          fontNames: const ['Noto Sans Regular'],
-        ), {'pin': pin.id});
-      }
+      final seen = <String>{};
       for (final m in widget.b.members) {
         if (m.isMe) continue;
         final p = pos[m.id];
         if (p == null) continue;
+        seen.add(m.id);
         final g = ml.LatLng(p.lat, p.lng);
         final stale = p.age > const Duration(minutes: 15);
         final icon = await _avatarImage(c, m.device);
-        await c.addCircle(ml.CircleOptions(
+        final label = '${m.name}${stale ? ' · ${ageText(p.age)}' : ''}';
+        final old = _memberMarks[m.id];
+        if (old != null && old.$4 == icon) {
+          await c.updateCircle(old.$1, ml.CircleOptions(geometry: g, circleOpacity: stale ? 0.45 : 1));
+          await c.updateSymbol(old.$2, ml.SymbolOptions(geometry: g, textField: label));
+          if (old.$3 != null) await c.updateSymbol(old.$3!, ml.SymbolOptions(geometry: g, iconOpacity: stale ? 0.5 : 1));
+          continue;
+        }
+        if (old != null) await _removeMember(c, old);
+        final circle = await c.addCircle(ml.CircleOptions(
           geometry: g,
           circleRadius: 9,
           circleColor: _hex(avatarColor(m.name)),
@@ -150,23 +181,39 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
           circleStrokeColor: '#FFFFFF',
           circleStrokeWidth: 2.5,
         ), {'m': m.id});
-        if (icon != null) {
-          await c.addSymbol(ml.SymbolOptions(geometry: g, iconImage: icon, iconSize: 0.42, iconOpacity: stale ? 0.5 : 1), {'m': m.id});
-        }
-        await c.addSymbol(ml.SymbolOptions(
+        final iconSym = icon == null
+            ? null
+            : await c.addSymbol(ml.SymbolOptions(geometry: g, iconImage: icon, iconSize: 0.42, iconOpacity: stale ? 0.5 : 1), {'m': m.id});
+        final text = await c.addSymbol(ml.SymbolOptions(
           geometry: g,
-          textField: '${m.name}${stale ? ' · ${ageText(p.age)}' : ''}',
+          textField: label,
           textSize: 12,
           textOffset: const Offset(0, 1.5),
           textColor: '#1B1B1B',
           textHaloColor: '#FFFFFF',
           textHaloWidth: 1.5,
           fontNames: const ['Noto Sans Regular'],
-        ));
+        ), {'m': m.id});
+        _memberMarks[m.id] = (circle, text, iconSym, icon);
+      }
+      for (final id in _memberMarks.keys.where((id) => !seen.contains(id)).toList()) {
+        await _removeMember(c, _memberMarks.remove(id)!);
       }
     } catch (e) {
       debugPrint('map: $e');
+    } finally {
+      _drawing = false;
+      if (_again) {
+        _again = false;
+        _draw();
+      }
     }
+  }
+
+  Future<void> _removeMember(ml.MapLibreMapController c, (ml.Circle, ml.Symbol, ml.Symbol?, String?) m) async {
+    await c.removeCircle(m.$1);
+    await c.removeSymbol(m.$2);
+    if (m.$3 != null) await c.removeSymbol(m.$3!);
   }
 
   /// Аватарка участника кружком — картинка для карты (null — нет фото, рисуем цветной кружок).
@@ -323,6 +370,12 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
 
   void _onStyleLoaded() {
     _styleReady = true;
+    // новый стиль — всё нарисованное пропало, рисуем заново
+    _staticKey = '';
+    _staticCircles.clear();
+    _staticSymbols.clear();
+    _memberMarks.clear();
+    _images.clear();
     _draw();
   }
 
@@ -354,7 +407,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             leading: Avatar(m.name, size: 44, device: m.device),
             title: Text(m.name, style: const TextStyle(fontWeight: FontWeight.w600)),
             subtitle: Text([
-              if (dist != null) '${distanceText(dist)} ${directionWord(me!.latitude, me!.longitude, p.lat, p.lng)}',
+              if (dist != null) '${distanceText(dist)} ${directionWord(me!.latitude, me.longitude, p.lat, p.lng)}',
               ageText(p.age),
               if (p.battery != null && p.battery! >= 0) 'батарея ${p.battery}%',
               if (p.acc > 30) 'точность ±${p.acc.round()} м',

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:proximity_screen_lock/proximity_screen_lock.dart';
 
 import '../app_state.dart';
 import '../theme.dart';
@@ -51,10 +52,11 @@ class _CallScreenState extends State<CallScreen> {
         await room.localParticipant?.setCameraEnabled(true);
         _cam = true;
       }
-      // видеозвонок — громкая связь, голосовой — тоже громко по умолчанию (можно переключить)
+      // видеозвонок — громкая связь, голосовой — в трубку (экран гаснет у уха)
       try {
         await Hardware.instance.setSpeakerphoneOn(_speaker);
       } catch (_) {}
+      _proximity();
     } catch (e) {
       _error = 'Не удалось подключиться: $e';
     }
@@ -77,6 +79,14 @@ class _CallScreenState extends State<CallScreen> {
     if (!_cam && !(await Permission.camera.request()).isGranted) return;
     _cam = !_cam;
     await _room?.localParticipant?.setCameraEnabled(_cam);
+    // включили камеру — удобнее громкая связь
+    if (_cam && !_speaker) {
+      _speaker = true;
+      try {
+        await Hardware.instance.setSpeakerphoneOn(true);
+      } catch (_) {}
+    }
+    _proximity();
     setState(() {});
   }
 
@@ -88,6 +98,7 @@ class _CallScreenState extends State<CallScreen> {
   @override
   void dispose() {
     _hideTimer?.cancel();
+    ProximityScreenLock.setActive(false).catchError((_) {});
     if (_s.calls.activeRoom == widget.room) _s.calls.activeRoom = null;
     _room?.removeListener(_onRoom);
     _room?.disconnect();
@@ -100,7 +111,7 @@ class _CallScreenState extends State<CallScreen> {
   Timer? _hideTimer;
   bool _swapped = false; // вдвоём: нажатие на маленькое окно меняет местами
   Offset? _pip; // где маленькое окно (перетаскивается)
-  bool _speaker = true;
+  late bool _speaker = widget.video; // видео — громкая связь, голос — в трубку
   bool _front = true;
 
   void _tapScreen() {
@@ -130,7 +141,13 @@ class _CallScreenState extends State<CallScreen> {
     try {
       await Hardware.instance.setSpeakerphoneOn(_speaker);
     } catch (_) {}
+    _proximity();
     setState(() {});
+  }
+
+  /// Экран гаснет у уха: только в трубку и без своей камеры.
+  void _proximity() {
+    ProximityScreenLock.setActive(!_speaker && !_cam).catchError((_) {});
   }
 
   Future<void> _flipCamera() async {

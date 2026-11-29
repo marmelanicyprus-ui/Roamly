@@ -57,7 +57,7 @@ class ServerSync extends ChangeNotifier {
   /// Push-токен FCM этого телефона: сервер будит по нему, когда приложение закрыто.
   void setPushToken(String token) {
     _pushToken = token;
-    if (state == ServerState.online) _send({'k': 'push', 'token': token});
+    if (state == ServerState.online) _send({'k': 'push', 'token': token, 'rich': true});
   }
 
   String get label => switch (state) {
@@ -107,7 +107,7 @@ class ServerSync extends ChangeNotifier {
       _set(ServerState.online);
       _send({'k': 'hello', 'dev': repo.deviceId, 'v': 1, if (appVersion.isNotEmpty) 'app': appVersion});
       _send({'k': 'state', 'fg': _fg});
-      if (_pushToken != null) _send({'k': 'push', 'token': _pushToken});
+      if (_pushToken != null) _send({'k': 'push', 'token': _pushToken, 'rich': true});
       await _subscribe();
       _scheduleFlush();
     } catch (e) {
@@ -121,7 +121,7 @@ class ServerSync extends ChangeNotifier {
     if (!_enabled) return;
     _set(ServerState.offline);
     final delays = [2, 5, 10, 30, 60];
-    final d = blocked ? 3600 : delays[min(_attempt, delays.length - 1)];
+    final d = blocked ? 300 : delays[min(_attempt, delays.length - 1)];
     _attempt++;
     _retry?.cancel();
     _retry = Timer(Duration(seconds: d), _connect);
@@ -165,6 +165,12 @@ class ServerSync extends ChangeNotifier {
       case 'blocked':
         blocked = true;
         notifyListeners();
+      case 'welcome':
+        // сервер принял телефон — если блокировку сняли, сразу убрать пометку
+        if (blocked) {
+          blocked = false;
+          notifyListeners();
+        }
       case 'ev':
         final h = m['t'] as String;
         final tripId = _hashToTrip[h];
@@ -244,7 +250,9 @@ class ServerSync extends ChangeNotifier {
           'b': await _encrypt(e),
           // подсказка серверу для push «входящий звонок» (сам звонок зашифрован)
           if (e.type == 'call') 'n': 'call',
-          if (const {'rcpt', 'ident', 'react', 'vote', 'msg.edit'}.contains(e.type)) 'n': 'quiet', // без push
+          if (const {'rcpt', 'ident', 'react', 'vote', 'msg.edit', 'msg.del', 'avatar', 'member', 'wallet', 'pin.del', 'media.del', 'plan.done', 'plan.del', 'expense.del', 'dm'}
+              .contains(e.type))
+            'n': 'quiet', // без push
           if (e.type == 'msg' && e.data['at'] is List) 'at': e.data['at'], // упомянутые телефоны
         });
         _inFlight.add(e.id);

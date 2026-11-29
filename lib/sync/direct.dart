@@ -165,7 +165,11 @@ class DirectService {
           m.pub = _pub;
         }
       }
+      // от заблокированного — не принимаем
+      if (e.device.isNotEmpty && (await repo.blockedDevices()).contains(e.device)) return;
       await repo.joinTrip(p.trip, p.wallets, p.members, myName, announce: p.trip.kind != 1);
+      // личный чат начал другой человек — сначала в «Запросы» (принять / отклонить / заблокировать)
+      if (p.trip.isDirect) await repo.setRequest(p.trip.id, true);
       await ensureIdent();
     } catch (err) {
       debugPrint('direct: приглашение не открылось: $err');

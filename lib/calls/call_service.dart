@@ -35,10 +35,12 @@ class CallService extends ChangeNotifier {
   /// Комната, в которой сейчас идёт наш звонок.
   String? activeRoom;
 
-  void _onIngested(List<SyncEvent> events) {
+  Future<void> _onIngested(List<SyncEvent> events) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final e in events) {
       if (e.type != 'call' || e.device == repo.deviceId) continue;
+      // заблокированный и непринятый «запрос» — не звонят
+      if ((await repo.blockedDevices()).contains(e.device) || await repo.isRequest(e.tripId)) continue;
       if (now - e.ts > 90 * 1000) continue; // старый звонок — только строка в чате
       final room = e.data['room'] as String?;
       if (room == null || room == activeRoom) continue;

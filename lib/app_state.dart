@@ -96,6 +96,14 @@ class AppState extends ChangeNotifier {
 
   String myName = '';
 
+  /// Приложение на экране: только тогда сообщения отмечаются прочитанными.
+  bool foreground = true;
+  void setForeground(bool v) {
+    if (foreground == v) return;
+    foreground = v;
+    if (v) repo.touch(); // открытый чат перечитается и отметит прочитанное
+  }
+
   /// Номер сборки (после «+» в версии): сравнивается с минимальной из админки.
   int appBuild = 0;
   ThemeMode themeMode = ThemeMode.system;

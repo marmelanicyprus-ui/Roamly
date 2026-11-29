@@ -19,20 +19,46 @@ class ContactsScreen extends StatefulWidget {
 
 class _ContactsScreenState extends State<ContactsScreen> with RepoListener<ContactsScreen> {
   List<Contact> _list = [];
+  Set<String> _blocked = {};
   bool _loaded = false;
 
   @override
   Future<void> reload() async {
     final list = await repo.contacts();
+    final blocked = await repo.blockedDevices();
     if (mounted) {
       setState(() {
         _list = list;
+        _blocked = blocked;
         _loaded = true;
       });
     }
   }
 
+  Future<void> _blockMenu(Contact c) async {
+    if (c.device == null) return;
+    final blocked = _blocked.contains(c.device);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(blocked ? 'Разблокировать ${c.name}?' : 'Заблокировать ${c.name}?'),
+        content: Text(blocked
+            ? 'Снова будут видны его сообщения, придут звонки и уведомления.'
+            : 'Его сообщения будут скрыты во всех беседах, звонки и уведомления от него не придут.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(blocked ? 'Разблокировать' : 'Заблокировать')),
+        ],
+      ),
+    );
+    if (ok == true) await repo.setBlocked(c.device!, !blocked);
+  }
+
   Future<void> _open(Contact c, {bool call = false}) async {
+    if (c.device != null && _blocked.contains(c.device)) {
+      _blockMenu(c);
+      return;
+    }
     if (c.directTripId != null) {
       final s = App.read(context);
       final nav = Navigator.of(context);
@@ -178,7 +204,10 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
                     return ListTile(
                       leading: Avatar(c.name, size: 44, device: c.device),
                       title: Text(c.name),
-                      subtitle: Text(c.directTripId != null
+                      onLongPress: () => _blockMenu(c),
+                      subtitle: Text(c.device != null && _blocked.contains(c.device)
+                          ? 'заблокирован · нажмите, чтобы разблокировать'
+                          : c.directTripId != null
                           ? 'личный чат'
                           : c.pub != null
                               ? 'из общей поездки · можно писать'

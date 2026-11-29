@@ -50,6 +50,8 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
   Map<String, Poll> _polls = {};
   Map<String, Map<String, List<int>>> _votes = {};
   bool _hideMedia = false;
+  Set<String> _blocked = {}; // заблокированные телефоны
+  bool _request = false; // личный чат ещё не принят
   final _text = TextEditingController();
   final _scroll = ScrollController();
 
@@ -92,6 +94,8 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
     final polls = await repo.polls(id);
     final votes = await repo.votes(id);
     final hide = await repo.hideMedia(id);
+    final blocked = await repo.blockedDevices();
+    final request = widget.b.trip.isDirect && await repo.isRequest(id);
     if (!mounted) return;
     setState(() {
       _msgs = msgs;
@@ -105,11 +109,14 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
       _polls = polls;
       _votes = votes;
       _hideMedia = hide;
+      _blocked = blocked;
+      _request = request;
     });
-    repo.markSeen(id);
-    // открыли чат — отметить «прочитано»
-    final s = App.read(context);
-    s.direct.markRead(widget.b);
+    final st = App.read(context);
+    if (st.foreground) repo.markSeen(id);
+    // открыли чат — отметить «прочитано» (только если приложение на экране, а не за погасшим экраном)
+    if (!st.foreground) return;
+    st.direct.markRead(widget.b);
     if (widget.channel == 1) repo.markImportantSeen(id);
   }
 
@@ -439,6 +446,15 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
                   _report(m);
                 },
               ),
+            if (!mine && widget.b.member(m.authorId)?.device != null && !widget.b.trip.isNotes)
+              ListTile(
+                leading: const Icon(Icons.block),
+                title: Text('Заблокировать ${widget.b.member(m.authorId)!.name}'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _block(widget.b.member(m.authorId));
+                },
+              ),
             if (mine && _isPlainText(m))
               ListTile(
                 leading: const Icon(Icons.edit_outlined),
@@ -497,6 +513,63 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
       messenger.showSnackBar(SnackBar(content: Text('Отправлено в «${to.name}»')));
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('$e')));
+    }
+  }
+
+  /// Личный чат начал другой человек: принять, отклонить или заблокировать.
+  Widget _requestBanner(ColorScheme cs) {
+    final peer = widget.b.members.where((m) => !m.isMe).firstOrNull;
+    return Material(
+      color: cs.primaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text('${peer?.name ?? 'Человек'} хочет переписываться с вами. Пока вы не примете, звонки от него не звонят.',
+              style: TextStyle(color: cs.onPrimaryContainer)),
+          const SizedBox(height: 6),
+          Wrap(spacing: 8, alignment: WrapAlignment.end, children: [
+            TextButton(
+              onPressed: () => _block(peer, leave: true),
+              child: Text('Заблокировать', style: TextStyle(color: cs.error)),
+            ),
+            TextButton(
+              onPressed: () async {
+                final nav = Navigator.of(context);
+                await repo.deleteTrip(widget.b.trip.id);
+                nav.pop();
+              },
+              child: const Text('Отклонить'),
+            ),
+            FilledButton(onPressed: () => repo.setRequest(widget.b.trip.id, false), child: const Text('Принять')),
+          ]),
+        ]),
+      ),
+    );
+  }
+
+  /// Заблокировать человека: его сообщения скрыты, звонки и уведомления не приходят.
+  Future<void> _block(Member? m, {bool leave = false}) async {
+    if (m?.device == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Телефон этого человека ещё не известен')));
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Заблокировать ${m!.name}?'),
+        content: const Text('Его сообщения будут скрыты во всех беседах, звонки и уведомления от него не придут. Снять блокировку — в «Контактах».'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Заблокировать')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final nav = Navigator.of(context);
+    await repo.setBlocked(m!.device!, true);
+    if (leave) {
+      await repo.deleteTrip(widget.b.trip.id);
+      nav.pop();
     }
   }
 
@@ -580,12 +653,14 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final t = widget.b.trip;
     final q = _query;
+    final blockedIds = {for (final m in widget.b.members) if (m.device != null && _blocked.contains(m.device)) m.id};
+    final visibleMsgs = blockedIds.isEmpty ? _msgs : _msgs.where((m) => !blockedIds.contains(m.authorId)).toList();
     final base = _hideMedia
-        ? _msgs.where((m) {
+        ? visibleMsgs.where((m) {
             final md = _mediaOf(m);
             return md == null || md.kind == MediaKind.voice || md.kind == MediaKind.file;
           }).toList()
-        : _msgs;
+        : visibleMsgs;
     final shown = q.isEmpty ? base : base.where((m) => m.text.toLowerCase().contains(q)).toList();
     final items = shown.reversed.toList();
     final suggestions = _recording ? <Member>[] : _mentionSuggestions;
@@ -611,6 +686,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
               ]),
             ),
           ),
+        if (_request) _requestBanner(cs),
         if (_hideMedia && q.isEmpty)
           Material(
             color: cs.surfaceContainerHighest,
