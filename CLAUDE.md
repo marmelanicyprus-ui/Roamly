@@ -11,7 +11,8 @@
 - **APK для теста (всегда последняя сборка):** https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk
 - **Сервер-«почта»:** RackNerd VPS (2 vCPU, 2.5 ГБ, Страсбург, 33,97 $/год), IP 88.218.76.167, адрес `https://88-218-76-167.sslip.io` (свой домен пока не куплен). Код — `server/` (Node 22, ws, node:sqlite, Caddy в Docker). Установка/обновление на сервере: `bash <(curl -fsSL https://raw.githubusercontent.com/marmelanicyprus-ui/Roamly/main/server/install.sh)`; ключи LiveKit вводит Александр в консоли, в чат не передаются. Проверка: `/health`.
 - **LiveKit Cloud:** проект Roamly, регион EU (Frankfurt), `wss://roamly-4v5w8ej5.livekit.cloud`. API Key/Secret — только в `/opt/roamly/server/.env` на сервере.
-- **Загрузка кода в GitHub:** у облачной сессии нет прав на push в репозиторий. Делали так: встроенный браузер Александра (вход в GitHub) → страница `upload/main` → файлы собираются в JS из текстов (textarea + form_input) и правок к raw-версиям, сверка sha256 с локальными, `file-attachment.attach()` с подменой `directory` в событии `file-attachment-accept`, затем коммит. Токены в чате не использовать.
+- **Загрузка кода в GitHub:** обычный `git push` в `main` (GitHub подключён к Claude 26.11.2026). Токены в чате не использовать.
+- **Список замечаний к исправлению:** `docs/fixes-0.9.md` (версии 0.9 / 0.10 / 0.11).
 
 ## Стек и сборка
 
@@ -54,7 +55,7 @@
 
 ## Ограничения сейчас
 
-Push (FCM) ещё не подключён в приложении — входящие звонки/сообщения приходят, только пока приложение открыто (нужен проект Firebase: `google-services.json` в CI и `fcm.json` в `/opt/roamly/server/secrets/`). Синхронизация рядом — только Android ↔ Android. iPhone не поддержан. Ключ поездки выводится из id поездки (кто видел QR — тот знает ключ). Карта грузится из интернета (офлайн-регионов нет). Фото — заглушка. Входа через аккаунты нет (только имя).
+Push: Firebase проект `roamly-offline` есть (`lib/sync/push.dart`), на сервере `/health` → `push:true`, но уведомления о сообщениях на телефоне не появляются — см. `docs/fixes-0.9.md` п.1. Синхронизация рядом — только Android ↔ Android. iPhone не поддержан. Ключ поездки выводится из id поездки (кто видел QR — тот знает ключ). Карта грузится из интернета (офлайн-регионов нет). Фото — заглушка. Входа через аккаунты нет (только имя).
 
 ## Архитектура (решено 2026-11-25, ТЗ разделы 1, 2А, 5)
 
