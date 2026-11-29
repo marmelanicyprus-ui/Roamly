@@ -143,8 +143,8 @@ class _HomeScreenState extends State<HomeScreen> {
       ('requests', 'Запросы'),
       ('archive', 'Архив'),
     ];
-    // пустые вкладки прячутся (кроме «Все» и выбранной)
-    return base.where((t) => t.$1 == 'all' || t.$1 == _tab || _rows.any((r) => _inTab(r, t.$1))).toList();
+    // пустые вкладки прячутся (кроме «Все», выбранной и своих папок — их видно всегда, даже пустые)
+    return base.where((t) => t.$1 == 'all' || t.$1 == _tab || t.$1.startsWith('f:') || _rows.any((r) => _inTab(r, t.$1))).toList();
   }
 
   int _tabUnread(String tab) => _rows.where((r) => _inTab(r, tab) && !_muted.contains(r.trip.id)).fold(0, (a, r) => a + r.unread);
@@ -185,9 +185,48 @@ class _HomeScreenState extends State<HomeScreen> {
       _tab = 'f:${f.id}';
     });
     await _saveFolders();
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Добавить беседу в папку — долгое нажатие на неё в списке')));
-    }
+    if (mounted) await _fillFolder(f); // сразу выбрать, какие чаты в папке
+  }
+
+  /// Какие чаты в папке: список всех с галочками (поездки, группы, личные).
+  Future<void> _fillFolder(_Folder f) async {
+    final rows = _rows.where((r) => !r.trip.archived && !_requests.contains(r.trip.id)).toList()
+      ..sort((a, b) => b.when.compareTo(a.when));
+    final sel = {...f.trips};
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, set) => DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.75,
+          builder: (ctx, sc) => Column(children: [
+            ListTile(
+              title: Text('Чаты в папке «${f.name}»', style: const TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: const Text('Один чат может быть в нескольких папках'),
+              trailing: FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Готово (${sel.length})')),
+            ),
+            Expanded(
+              child: ListView(controller: sc, children: [
+                for (final r in rows)
+                  CheckboxListTile(
+                    value: sel.contains(r.trip.id),
+                    onChanged: (v) => set(() => v == true ? sel.add(r.trip.id) : sel.remove(r.trip.id)),
+                    secondary: chatIcon(r.trip, r.title, device: r.peerDevice, size: 40),
+                    title: Text(r.title, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(switch (r.trip.kind) { 1 => 'личный чат', 2 => 'группа', 3 => 'заметки', _ => 'поездка' }),
+                  ),
+                if (rows.isEmpty) const ListTile(title: Text('Чатов пока нет')),
+              ]),
+            ),
+          ]),
+        ),
+      ),
+    );
+    if (ok != true) return;
+    setState(() => f.trips = sel);
+    await _saveFolders();
   }
 
   void _folderMenu(_Folder f) {
@@ -198,6 +237,14 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(title: Text('Папка «${f.name}»', style: const TextStyle(fontWeight: FontWeight.w600))),
+          ListTile(
+            leading: const Icon(Icons.playlist_add_check),
+            title: const Text('Добавить или убрать чаты'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _fillFolder(f);
+            },
+          ),
           ListTile(
             leading: const Icon(Icons.edit_outlined),
             title: const Text('Переименовать'),
@@ -424,6 +471,15 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
+                if (_tab.startsWith('f:') && _folders.any((f) => 'f:${f.id}' == _tab))
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ActionChip(
+                      avatar: const Icon(Icons.playlist_add_check, size: 18),
+                      label: const Text('Чаты в папке'),
+                      onPressed: () => _fillFolder(_folders.firstWhere((f) => 'f:${f.id}' == _tab)),
+                    ),
+                  ),
                 ActionChip(avatar: const Icon(Icons.create_new_folder_outlined, size: 18), label: const Text('Папка'), onPressed: _newFolder),
               ],
             ),
@@ -434,7 +490,24 @@ class _HomeScreenState extends State<HomeScreen> {
                 : visible.isEmpty
                     ? (_rows.isEmpty
                         ? _Empty(onCreate: _create, onJoin: _join)
-                        : Center(child: Text('Здесь пусто', style: TextStyle(color: cs.onSurfaceVariant))))
+                        : _tab.startsWith('f:')
+                            ? Center(
+                                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                                  Icon(Icons.folder_open_outlined, size: 48, color: cs.onSurfaceVariant),
+                                  const SizedBox(height: 8),
+                                  Text('В папке пока нет чатов', style: TextStyle(color: cs.onSurfaceVariant)),
+                                  const SizedBox(height: 12),
+                                  FilledButton.icon(
+                                    onPressed: () => _fillFolder(_folders.firstWhere((f) => 'f:${f.id}' == _tab)),
+                                    icon: const Icon(Icons.add),
+                                    label: const Text('Добавить чаты'),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text('Долгое нажатие на папку — переименовать, удалить, порядок',
+                                      style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                                ]),
+                              )
+                            : Center(child: Text('Здесь пусто', style: TextStyle(color: cs.onSurfaceVariant))))
                     : ReorderableListView.builder(
                         buildDefaultDragHandles: false,
                         padding: const EdgeInsets.only(bottom: 96),
@@ -780,7 +853,7 @@ class _Menu extends StatelessWidget {
                 subtitle: Text(u.error ??
                     (u.available != null
                         ? 'Есть версия ${u.available!.version}'
-                        : (u.current.isEmpty ? 'Установлена 0.15.0' : 'Установлена ${u.current} — последняя'))),
+                        : (u.current.isEmpty ? 'Установлена 0.15.1' : 'Установлена ${u.current} — последняя'))),
                 onTap: () async {
                   final has = await u.check(force: true);
                   if (has) {
@@ -842,7 +915,7 @@ class _Menu extends StatelessWidget {
           const Divider(height: 24),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-            child: Text('Roamly offline 0.15.0 · данные на телефонах, сервер только передаёт',
+            child: Text('Roamly offline 0.15.1 · данные на телефонах, сервер только передаёт',
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           ),
         ],
