@@ -115,4 +115,22 @@ void main() {
     final names = [for (final c in await a.contacts()) c.name];
     expect(names, ['Боб']);
   });
+
+  test('«звонок завершён» раньше самого звонка — строка всё равно «пропущенный»', () async {
+    final a = await phone();
+    final id = newId();
+    final w = Wallet(id: newId(), tripId: id, name: 'w');
+    final me = Member(id: newId(), tripId: id, name: 'Аня', isChild: false, walletId: w.id, isMe: true);
+    await a.createTrip(trip(id), [w], [me]);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final call = SyncEvent(newId(), id, 'dev-b', 1, now, 'call', {'room': 'r1', 'by': 'm-b', 'name': 'Боб', 'video': false});
+    final end = SyncEvent(newId(), id, 'dev-b', 2, now + 1000, 'call.end', {'room': 'r1', 'missed': true});
+    await a.ingest([end]);
+    await a.ingest([call]);
+    final msgs = await a.messages(id);
+    final line = msgs.firstWhere((m) => m.refId?.contains('r1') ?? false);
+    expect(line.refId, 'callx:r1:0');
+    expect(line.text, contains('Пропущенный звонок от Боб'));
+    expect(await a.callEnded(id, 'r1'), isTrue);
+  });
 }

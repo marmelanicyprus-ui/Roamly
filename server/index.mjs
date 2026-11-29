@@ -15,6 +15,7 @@
 // HTTP:
 //   GET  /health
 //   POST /call-token {t, room, id, name}  →  {url, token}   пропуск в звонок LiveKit
+//   POST /call-active {t, room}           →  {active}       есть ли кто-то в звонке
 //   PUT|GET /blob/<hash>/<id>              вложения (зашифрованы ключом поездки), хранятся 30 дней
 //   GET  /tiles/z/x/y.png                  карта
 //   POST /features {dev, keys}           →  какие функции Premium / выключены (админка)
@@ -166,6 +167,7 @@ function onMessage(ws, raw) {
       const ids = [];
       const fresh = new Map(); // trip → [{s,b}]
       const calls = new Set(); // поездки, где начался звонок
+      const callEnds = new Set(); // поездки, где звонок закончился — у остальных замолчит рингтон
       const loud = new Set(); // поездки, где есть что-то кроме служебных отметок
       const at = new Map(); // поездка → телефоны, которых упомянули (@имя)
       const last = new Map(); // поездка → последняя «громкая» запись (шифр) — телефон покажет её текст в уведомлении
@@ -178,7 +180,8 @@ function onMessage(ws, raw) {
           if (!fresh.has(e.t)) fresh.set(e.t, []);
           fresh.get(e.t).push({ s: Number(r.lastInsertRowid), b: e.b });
           if (e.n === 'call') calls.add(e.t);
-          if (e.n !== 'quiet') {
+          if (e.n === 'callend') callEnds.add(e.t);
+          if (e.n !== 'quiet' && e.n !== 'callend') {
             loud.add(e.t);
             if (e.b.length <= 3000) last.set(e.t, e.b);
             else last.delete(e.t);
@@ -193,6 +196,7 @@ function onMessage(ws, raw) {
       for (const [t, rows] of fresh) {
         for (const other of rooms.get(t) ?? []) if (other !== ws) send(other, { k: 'ev', t, e: rows });
         if (loud.has(t)) notifyOffline(t, ws.dev, calls.has(t), at.get(t), last.get(t));
+        if (callEnds.has(t)) notifyCallEnd(t, ws.dev);
       }
       return;
     }
@@ -293,7 +297,46 @@ async function notifyOffline(trip, fromDev, isCall = false, at = undefined, b = 
   }
 }
 
+/** Звонок закончился: телефонам, где он ещё звонит (приложение свёрнуто или закрыто), — убрать звонок. */
+async function notifyCallEnd(trip, fromDev) {
+  if (!fcm) return;
+  for (const { dev, token, rich } of q.tokensFor.all(trip)) {
+    if (!rich || dev === fromDev || (online.has(dev) && online.get(dev).fg !== false)) continue;
+    try {
+      await fetch(`https://fcm.googleapis.com/v1/projects/${fcm.project_id}/messages:send`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await fcmAccessToken()}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ message: { token, data: { t: trip, end: '1' }, android: { priority: 'high', ttl: '60s' } } }),
+      });
+    } catch (e) {
+      console.log('push: ошибка', e.message);
+    }
+  }
+}
+
 // ---------------- звонки: пропуск в комнату LiveKit ----------------
+
+/** Сколько человек сейчас в комнате (LiveKit RoomService). null — не удалось узнать. */
+async function roomParticipants(room) {
+  if (!LK_KEY || !LK_SECRET || !LK_URL) return null;
+  const now = Math.floor(Date.now() / 1000);
+  const head = b64u(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const body = b64u(JSON.stringify({ iss: LK_KEY, nbf: now - 10, exp: now + 60, video: { roomAdmin: true, room } }));
+  const sig = createHmac('sha256', LK_SECRET).update(`${head}.${body}`).digest('base64url');
+  try {
+    const r = await fetch(`${LK_URL.replace(/^ws/, 'http')}/twirp/livekit.RoomService/ListParticipants`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${head}.${body}.${sig}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ room }),
+    });
+    if (r.status === 404) return 0; // комнаты нет — значит, пусто
+    if (!r.ok) return null;
+    const j = await r.json();
+    return Array.isArray(j.participants) ? j.participants.length : 0;
+  } catch {
+    return null;
+  }
+}
 
 function livekitToken({ room, id, name }) {
   const now = Math.floor(Date.now() / 1000);
@@ -384,6 +427,13 @@ const http = createServer(async (req, res) => {
     const name = typeof b.name === 'string' ? b.name.slice(0, 60) : '';
     // Комната всегда привязана к поездке: чужую комнату по хешу другой поездки не открыть.
     return json(200, { url: LK_URL, token: livekitToken({ room: `${b.t}-${b.room}`, id: b.id, name }) });
+  }
+  if (req.method === 'POST' && req.url === '/call-active') {
+    // есть ли кто-то в звонке — чтобы не входить в пустую комнату давно закончившегося звонка
+    const b = await readJson(req);
+    if (!b || !HASH_RE.test(b.t) || typeof b.room !== 'string' || !/^[A-Za-z0-9-]{1,64}$/.test(b.room)) return json(400, { error: 'bad request' });
+    const n = await roomParticipants(`${b.t}-${b.room}`);
+    return json(200, { active: n === null ? null : n > 0, participants: n });
   }
   const bm = /^\/blob\/([0-9a-f]{24})\/([A-Za-z0-9._-]{1,80})$/.exec(req.url);
   if (bm && (req.method === 'PUT' || req.method === 'GET' || req.method === 'HEAD')) return blob(req, res, bm[1], bm[2]);

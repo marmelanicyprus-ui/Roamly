@@ -55,6 +55,10 @@ jobs:
           # WRITE_EXTERNAL_STORAGE (до Android 9) добавляет плагин camera; на Android 10+ галерея пишется без разрешения
           # Уведомления (Android 13+)
           grep -q 'POST_NOTIFICATIONS' $M || sed -i 's#<application#<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <application#' $M
+          # Входящий звонок как в телефоне: экран поверх блокировки (full-screen intent), кнопки «Ответить / Отклонить»
+          grep -q 'USE_FULL_SCREEN_INTENT' $M || sed -i 's#<application#<uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>\n    <uses-permission android:name="android.permission.VIBRATE"/>\n    <application#' $M
+          grep -q 'ActionBroadcastReceiver' $M || sed -i 's#</application>#    <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver"/>\n    </application>#' $M
+          grep -q 'showWhenLocked' $M || sed -i 's#android:name=".MainActivity"#android:name=".MainActivity"\n            android:showWhenLocked="true"\n            android:turnScreenOn="true"#' $M
           # Lint падает внутри себя (баг lint с плагинами Firebase/WebRTC) — в release-сборке его не запускаем
           grep -q 'checkReleaseBuilds' android/app/build.gradle.kts 2>/dev/null || printf '\nandroid {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n}\n' >> android/app/build.gradle.kts
           # Обновление из приложения (ota_update): разрешение на установку, FileProvider, приёмник результата

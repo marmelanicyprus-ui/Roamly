@@ -51,8 +51,13 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
       }).whenComplete(s.startSync);
       Future.delayed(const Duration(seconds: 5), s.updater.check);
       s.calls.incoming.addListener(_showIncoming);
-      Push.init(onMessage: s.server.poke, onOpen: _openByHash).then((token) {
+      Push.init(onMessage: s.server.poke, onOpen: _openByHash, onCall: _onCallTap).then((token) async {
         if (token != null) s.server.setPushToken(token);
+        // один раз: разрешить показывать звонок поверх блокировки (Android 14+ открывает настройки, если нельзя)
+        if (await s.repo.getSetting('fsi_asked') != '1') {
+          await s.repo.setSetting('fsi_asked', '1');
+          await Push.requestCallScreen();
+        }
       });
       Push.onTokenRefresh(s.server.setPushToken);
     });
@@ -103,19 +108,55 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
     }
   }
 
+  String? _shownRoom; // экран этого входящего уже открыт — не открывать второй
+
   Future<void> _showIncoming() async {
     final s = App.read(context);
     final c = s.calls.incoming.value;
     if (c == null) return;
     s.calls.incoming.value = null;
+    await _openIncoming(c.tripId, c.room, c.name, c.video, c.device);
+  }
+
+  Future<void> _openIncoming(String tripId, String room, String name, bool video, String? device, {bool answer = false}) async {
+    final s = App.read(context);
+    if (s.calls.activeRoom == room) return; // уже в этом звонке
+    if (await s.repo.callEnded(tripId, room)) {
+      s.calls.stopRinging(tripId);
+      return;
+    }
     String tripName = '';
+    var direct = false;
     try {
-      final b = await s.repo.bundle(c.tripId);
-      tripName = b.trip.isDirect ? 'личный звонок' : b.trip.name;
+      final b = await s.repo.bundle(tripId);
+      direct = b.trip.isDirect;
+      tripName = direct ? 'личный звонок' : b.trip.name;
     } catch (_) {}
-    navigatorKey.currentState?.push(MaterialPageRoute(
-      builder: (_) => IncomingCallScreen(tripId: c.tripId, tripName: tripName, room: c.room, name: c.name, video: c.video, device: c.device),
+    if (answer) {
+      s.calls.stopRinging(tripId);
+      navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => CallScreen(tripId: tripId, room: room, video: false, title: direct ? name : tripName)));
+      return;
+    }
+    if (_shownRoom == room) return;
+    _shownRoom = room;
+    await navigatorKey.currentState?.push(MaterialPageRoute(
+      builder: (_) => IncomingCallScreen(tripId: tripId, tripName: tripName, room: room, name: name, video: video, device: device, direct: direct),
     ));
+    if (_shownRoom == room) _shownRoom = null;
+  }
+
+  /// Звонок из уведомления: экран поверх блокировки, кнопка «Ответить» или нажатие на звонок.
+  void _onCallTap(CallTap c) {
+    if (DateTime.now().millisecondsSinceEpoch - c.ts > 60000) return; // давно — звонок уже закончился
+    if (c.action == 'decline') {
+      final s = App.read(context);
+      s.calls.stopRinging(c.tripId);
+      s.repo.bundle(c.tripId).then((b) {
+        if (b.trip.isDirect) s.calls.end(c.tripId, c.room, declined: true);
+      }).catchError((_) {});
+      return;
+    }
+    _openIncoming(c.tripId, c.room, c.name, c.video, c.device, answer: c.action == 'answer');
   }
 
   @override

@@ -250,6 +250,7 @@ class ServerSync extends ChangeNotifier {
           'b': await _encrypt(e),
           // подсказка серверу для push «входящий звонок» (сам звонок зашифрован)
           if (e.type == 'call') 'n': 'call',
+          if (e.type == 'call.end') 'n': 'callend', // сервер пришлёт «звонок закончился» — у остальных замолчит рингтон
           if (const {'rcpt', 'ident', 'react', 'vote', 'msg.edit', 'msg.del', 'avatar', 'member', 'wallet', 'pin.del', 'media.del', 'plan.done', 'plan.del', 'expense.del', 'dm'}
               .contains(e.type))
             'n': 'quiet', // без push

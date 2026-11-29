@@ -21,7 +21,7 @@ import '../theme.dart';
 import 'add_expense.dart';
 import 'meeting.dart';
 import 'pick_chat.dart';
-import 'trip.dart' show RepoListener;
+import 'trip.dart' show RepoListener, startTripCall;
 
 const _reactionSet = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '👌'];
 
@@ -1014,8 +1014,24 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
             label: Text('${m.text.replaceAll(' · нажмите, чтобы присоединиться', '')} · $time · войти'),
             onPressed: () => Navigator.push(
               context,
-              MaterialPageRoute(builder: (_) => CallScreen(tripId: widget.b.trip.id, room: call[1], video: call[2] == '1', title: widget.b.trip.name)),
+              MaterialPageRoute(
+                  builder: (_) => CallScreen(tripId: widget.b.trip.id, room: call[1], video: call[2] == '1', title: widget.b.trip.name, check: true)),
             ),
+          ),
+        ),
+      );
+    }
+    // звонок закончился: «Пропущенный звонок · перезвонить»
+    final ended = m.refId != null && m.refId!.startsWith('callx:') ? m.refId!.split(':') : null;
+    if (m.kind == MsgKind.system && ended != null && ended.length == 3) {
+      final missed = m.text.contains('Пропущенный');
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: ActionChip(
+            avatar: Icon(missed ? Icons.phone_missed : (ended[2] == '1' ? Icons.videocam_off_outlined : Icons.call_end), color: missed ? cs.error : cs.onSurfaceVariant),
+            label: Text('${m.text.replaceFirst('📞 ', '')} · $time · перезвонить'),
+            onPressed: () => startTripCall(context, widget.b, video: ended[2] == '1'),
           ),
         ),
       );

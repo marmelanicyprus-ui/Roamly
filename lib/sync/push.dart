@@ -5,6 +5,7 @@
 // Не получилось (запись большая, беседа неизвестна) — просто «Новое в поездке».
 // Сами записи приложение потом всё равно забирает с сервера обычным путём.
 import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:ui' show DartPluginRegistrant;
 
 import 'package:crypto/crypto.dart' as hash;
@@ -28,16 +29,103 @@ final _local = FlutterLocalNotificationsPlugin();
 
 const _msgChannel = AndroidNotificationChannel('messages', 'Сообщения',
     description: 'Новые сообщения в поездках, группах и личных чатах', importance: Importance.high);
-const _callChannel = AndroidNotificationChannel('calls', 'Звонки',
-    description: 'Входящие звонки', importance: Importance.max, audioAttributesUsage: AudioAttributesUsage.notificationRingtone);
+// Канал звонков с рингтоном (у канала нельзя поменять звук после создания — поэтому новый id «ring»).
+const _ringtone = UriAndroidNotificationSound('content://settings/system/ringtone');
+const _callChannel = AndroidNotificationChannel('ring', 'Входящие звонки',
+    description: 'Звонит как телефон: рингтон, вибрация, экран включается сам',
+    importance: Importance.max,
+    sound: _ringtone,
+    audioAttributesUsage: AudioAttributesUsage.notificationRingtone);
 
-Future<void> _initLocal({void Function(String tripId)? onTap}) async {
+/// Один звонящий звонок на беседу: id уведомления — по хешу беседы.
+int callNotificationId(String tripHash) => 'call$tripHash'.hashCode & 0x7fffffff;
+
+/// Нажали на звонок (или он сам открыл экран поверх блокировки): данные звонка и что нажато.
+class CallTap {
+  final String tripId;
+  final String room;
+  final bool video;
+  final String name;
+  final String? device;
+  final int ts;
+  final String? action; // 'answer' | 'decline' | null — просто открыли
+  CallTap(this.tripId, this.room, this.video, this.name, this.device, this.ts, this.action);
+
+  static CallTap? parse(String? payload, String? action) {
+    if (payload == null || !payload.startsWith('call|')) return null;
+    final p = payload.split('|');
+    if (p.length < 7) return null;
+    return CallTap(p[1], p[2], p[3] == '1', p[4], p[5].isEmpty ? null : p[5], int.tryParse(p[6]) ?? 0, action);
+  }
+}
+
+/// Входящий звонок как в телефоне: рингтон повторяется, пока не ответили (до 45 с),
+/// экран включается сам и показывает звонок поверх блокировки.
+Future<void> showCallNotification({
+  required String tripId,
+  required String room,
+  required bool video,
+  required String name,
+  String? device,
+  required String where,
+  int? ts,
+}) async {
+  final when = ts ?? DateTime.now().millisecondsSinceEpoch;
+  final payload = 'call|$tripId|$room|${video ? 1 : 0}|${name.replaceAll('|', ' ')}|${device ?? ''}|$when';
+  await _local.show(
+    id: callNotificationId(_tripHash(tripId)),
+    title: name.isEmpty ? 'Входящий звонок' : name,
+    body: '${video ? 'Видеозвонок' : 'Звонок'} · $where',
+    payload: payload,
+    notificationDetails: NotificationDetails(
+      android: AndroidNotificationDetails(
+        _callChannel.id,
+        _callChannel.name,
+        channelDescription: _callChannel.description,
+        importance: Importance.max,
+        priority: Priority.max,
+        category: AndroidNotificationCategory.call,
+        fullScreenIntent: true, // экран включается и показывает звонок поверх блокировки
+        sound: _ringtone,
+        audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
+        additionalFlags: Int32List.fromList([4]), // FLAG_INSISTENT: рингтон повторяется, пока не ответили
+        vibrationPattern: Int64List.fromList([0, 900, 700, 900, 700, 900, 700, 900]),
+        enableVibration: true,
+        ongoing: true,
+        autoCancel: false,
+        visibility: NotificationVisibility.public,
+        timeoutAfter: 45000, // не ответили за 45 с — звонок пропущен
+        actions: const [
+          AndroidNotificationAction('decline', 'Отклонить', cancelNotification: true),
+          AndroidNotificationAction('answer', 'Ответить', showsUserInterface: true, cancelNotification: true),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Звонок закончился или на него ответили — рингтон замолкает.
+Future<void> cancelCallNotification(String tripId) => _local.cancel(id: callNotificationId(_tripHash(tripId)));
+Future<void> _cancelCallByHash(String h) => _local.cancel(id: callNotificationId(h));
+
+/// Отклонили звонок кнопкой на уведомлении, когда приложение закрыто (отдельный поток):
+/// уведомление уже убрано, рингтон замолчал; у звонящего звонок закончится сам через 45 с.
+@pragma('vm:entry-point')
+void onCallActionBackground(NotificationResponse r) {}
+
+Future<void> _initLocal({void Function(String tripId)? onTap, void Function(CallTap call)? onCall}) async {
   await _local.initialize(
     settings: const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')),
     onDidReceiveNotificationResponse: (r) {
+      final call = CallTap.parse(r.payload, r.actionId);
+      if (call != null) {
+        onCall?.call(call);
+        return;
+      }
       final t = r.payload;
       if (t != null && t.isNotEmpty) onTap?.call(t);
     },
+    onDidReceiveBackgroundNotificationResponse: onCallActionBackground,
   );
   final android = _local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
   await android?.createNotificationChannel(_msgChannel);
@@ -62,6 +150,11 @@ String _tripHash(String tripId) => hash.sha256.convert(utf8.encode('roamly-trip:
 Future<void> showPushNotification(Map<String, dynamic> data) async {
   final h = data['t'] as String?;
   if (h == null) return;
+  // звонок закончился (звонящий положил трубку) — рингтон замолкает
+  if (data['end'] == '1') {
+    await _cancelCallByHash(h);
+    return;
+  }
   final isCall = data['call'] == '1';
   final db = await openDatabase(p.join(await getDatabasesPath(), 'roamly.db'), readOnly: true, singleInstance: false);
   try {
@@ -99,6 +192,20 @@ Future<void> showPushNotification(Map<String, dynamic> data) async {
         final dev = e['d'] as String?;
         final blocked = (await db.query('kv', where: 'k = ?', whereArgs: ['blocked_devices'])).firstOrNull?['v'] as String?;
         if (dev != null && blocked != null && blocked.contains(dev)) return;
+        if (e['y'] == 'call') {
+          final age = DateTime.now().millisecondsSinceEpoch - ((e['ts'] as num?)?.toInt() ?? 0);
+          if (age > 60000) return; // старый звонок — не звоним
+          await showCallNotification(
+            tripId: tripId,
+            room: x['room'] as String,
+            video: x['video'] == true,
+            name: author ?? '',
+            device: dev,
+            where: kind == 1 ? 'личный звонок' : tripName,
+            ts: (e['ts'] as num?)?.toInt(),
+          );
+          return;
+        }
         text = switch (e['y']) {
           'msg' => x['text'] as String?,
           'media' => switch ((x['kind'] as num?)?.toInt()) { 0 => '📷 Фото', 1 => '🎬 Видео', 2 => '⏺ Видеосообщение', 3 => '🎤 Голосовое', _ => '📎 Файл' },
@@ -149,15 +256,19 @@ Future<void> showPushNotification(Map<String, dynamic> data) async {
 class Push {
   /// Запуск: разрешение на уведомления и токен этого телефона (null — push недоступен).
   /// [onOpen] — нажали на уведомление: id беседы или её хеш (открыть её).
-  static Future<String?> init({required VoidCallback onMessage, void Function(String tripIdOrHash)? onOpen}) async {
+  static Future<String?> init({required VoidCallback onMessage, void Function(String tripIdOrHash)? onOpen, void Function(CallTap call)? onCall}) async {
     if (defaultTargetPlatform != TargetPlatform.android) return null; // iPhone — позже
     try {
       await Firebase.initializeApp(options: firebaseOptions);
       FirebaseMessaging.onBackgroundMessage(_onBackground);
-      await _initLocal(onTap: onOpen);
+      await _initLocal(onTap: onOpen, onCall: onCall);
       final launch = await _local.getNotificationAppLaunchDetails();
       final lt = launch?.notificationResponse?.payload;
-      if (launch?.didNotificationLaunchApp == true && lt != null) Future.delayed(const Duration(seconds: 2), () => onOpen?.call(lt));
+      if (launch?.didNotificationLaunchApp == true && lt != null) {
+        final call = CallTap.parse(lt, launch?.notificationResponse?.actionId);
+        Future.delayed(const Duration(seconds: 2), () => call != null ? onCall?.call(call) : onOpen?.call(lt));
+      }
+
       await FirebaseMessaging.instance.requestPermission();
       FirebaseMessaging.onMessage.listen((_) => onMessage()); // приложение на экране — уведомление не нужно
       FirebaseMessaging.onMessageOpenedApp.listen((m) {
@@ -173,6 +284,14 @@ class Push {
       debugPrint('push: недоступен: $e');
       return null;
     }
+  }
+
+  /// Android 14+: разрешение показывать звонок поверх блокировки. Если его нет — откроются настройки
+  /// (спрашиваем один раз, см. main.dart).
+  static Future<void> requestCallScreen() async {
+    try {
+      await _local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()?.requestFullScreenIntentPermission();
+    } catch (_) {}
   }
 
   static void onTokenRefresh(void Function(String) cb) {

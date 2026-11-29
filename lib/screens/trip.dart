@@ -445,7 +445,7 @@ Future<void> openDirect(BuildContext context, {required String viaTripId, requir
       final b = await s.repo.bundle(id);
       final room = await s.calls.start(b, video: false, myName: s.myName);
       final peer = b.members.where((m) => !m.isMe).firstOrNull;
-      nav.push(MaterialPageRoute(builder: (_) => CallScreen(tripId: id, room: room, video: false, title: peer?.name ?? 'Звонок')));
+      nav.push(MaterialPageRoute(builder: (_) => CallScreen(tripId: id, room: room, video: false, title: peer?.name ?? 'Звонок', outgoing: true)));
     } else {
       nav.push(MaterialPageRoute(builder: (_) => TripScreen(tripId: id)));
     }
@@ -759,5 +759,5 @@ Future<void> startTripCall(BuildContext context, TripBundle b, {required bool vi
   if (!s.features.check(context, video ? 'calls.video' : 'calls.audio')) return;
   final room = await s.calls.start(b, video: video, myName: s.myName);
   if (!context.mounted) return;
-  Navigator.push(context, MaterialPageRoute(builder: (_) => CallScreen(tripId: b.trip.id, room: room, video: video, title: b.trip.name)));
+  Navigator.push(context, MaterialPageRoute(builder: (_) => CallScreen(tripId: b.trip.id, room: room, video: video, title: b.trip.isDirect ? (b.members.where((m) => !m.isMe).firstOrNull?.name ?? b.trip.name) : b.trip.name, outgoing: true)));
 }

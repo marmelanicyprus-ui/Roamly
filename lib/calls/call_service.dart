@@ -11,6 +11,7 @@ import 'package:http/http.dart' as http;
 
 import '../data.dart';
 import '../sync/nearby_sync.dart' show NearbySync;
+import '../sync/push.dart' show showCallNotification, cancelCallNotification;
 import '../sync/server_sync.dart' show serverHost;
 
 class IncomingCall {
@@ -25,6 +26,7 @@ class IncomingCall {
 class CallService extends ChangeNotifier {
   CallService(this.repo) {
     repo.ingestListeners.add(_onIngested);
+    repo.ingestListeners.add(_onEnded);
   }
 
   final Repo repo;
@@ -35,22 +37,81 @@ class CallService extends ChangeNotifier {
   /// Комната, в которой сейчас идёт наш звонок.
   String? activeRoom;
 
+  /// Закончившиеся звонки (комнаты): экран входящего закрывается, звонящий видит «не ответили».
+  final ended = ValueNotifier<Map<String, String>>({}); // room → 'missed' | 'declined' | 'ended'
+
+  void _markEnded(String room, String how) {
+    ended.value = {...ended.value, room: how};
+  }
+
   Future<void> _onIngested(List<SyncEvent> events) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final e in events) {
       if (e.type != 'call' || e.device == repo.deviceId) continue;
       // заблокированный и непринятый «запрос» — не звонят
       if ((await repo.blockedDevices()).contains(e.device) || await repo.isRequest(e.tripId)) continue;
+      if (await repo.callEnded(e.tripId, e.data['room'] as String? ?? '')) continue; // уже закончился
       if (now - e.ts > 90 * 1000) continue; // старый звонок — только строка в чате
       final room = e.data['room'] as String?;
       if (room == null || room == activeRoom) continue;
-      incoming.value = IncomingCall(
+      final call = IncomingCall(
         tripId: e.tripId,
         room: room,
         name: e.data['name'] as String? ?? '',
         video: e.data['video'] == true,
         device: e.device,
       );
+      // звонит как телефон: рингтон и экран поверх блокировки (и когда приложение открыто — ради звука)
+      String where = '';
+      try {
+        final b = await repo.bundle(e.tripId);
+        where = b.trip.isDirect ? 'личный звонок' : b.trip.name;
+      } catch (_) {}
+      showCallNotification(
+        tripId: e.tripId,
+        room: room,
+        video: call.video,
+        name: call.name,
+        device: e.device,
+        where: where,
+        ts: e.ts,
+      ).catchError((_) {});
+      incoming.value = call;
+    }
+  }
+
+  void _onEnded(List<SyncEvent> events) {
+    for (final e in events) {
+      if (e.type != 'call.end') continue;
+      final room = e.data['room'] as String?;
+      if (room == null) continue;
+      cancelCallNotification(e.tripId).catchError((_) {});
+      if (incoming.value?.room == room) incoming.value = null;
+      _markEnded(room, e.data['declined'] == true ? 'declined' : e.data['missed'] == true ? 'missed' : 'ended');
+    }
+  }
+
+  /// Ответили или отклонили — рингтон замолкает.
+  void stopRinging(String tripId) => cancelCallNotification(tripId).catchError((_) {});
+
+  /// Закончить звонок для всех (записью в журнале).
+  Future<void> end(String tripId, String room, {bool missed = false, bool declined = false}) async {
+    _markEnded(room, declined ? 'declined' : missed ? 'missed' : 'ended');
+    await repo.endCall(tripId, room, missed: missed, declined: declined);
+  }
+
+  /// Есть ли кто-то в комнате звонка прямо сейчас (спрашиваем сервер звонков). null — не удалось узнать.
+  Future<bool?> isActive(String tripId, String room) async {
+    try {
+      final r = await http
+          .post(Uri.https(serverHost, '/call-active'),
+              headers: {'content-type': 'application/json'}, body: jsonEncode({'t': NearbySync.tripHash(tripId), 'room': room}))
+          .timeout(const Duration(seconds: 6));
+      if (r.statusCode != 200) return null;
+      final j = jsonDecode(r.body) as Map;
+      return j['active'] as bool?;
+    } catch (_) {
+      return null;
     }
   }
 

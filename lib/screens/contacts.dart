@@ -65,7 +65,7 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
       if (call) {
         final b = await s.repo.bundle(c.directTripId!);
         final room = await s.calls.start(b, video: false, myName: s.myName);
-        nav.push(MaterialPageRoute(builder: (_) => CallScreen(tripId: b.trip.id, room: room, video: false, title: c.name)));
+        nav.push(MaterialPageRoute(builder: (_) => CallScreen(tripId: b.trip.id, room: room, video: false, title: c.name, outgoing: true)));
       } else {
         nav.push(MaterialPageRoute(builder: (_) => TripScreen(tripId: c.directTripId!)));
       }

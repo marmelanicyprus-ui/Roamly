@@ -10,8 +10,14 @@ import '../theme.dart';
 
 /// Экран звонка: участники плиткой, микрофон, камера, завершить.
 class CallScreen extends StatefulWidget {
-  const CallScreen({super.key, required this.tripId, required this.room, required this.video, required this.title});
+  const CallScreen({super.key, required this.tripId, required this.room, required this.video, required this.title, this.outgoing = false, this.check = false});
   final String tripId;
+
+  /// Мы звоним (а не отвечаем): ждём 45 с, никто не ответил — звонок пропущен у всех.
+  final bool outgoing;
+
+  /// Вход в звонок из чата: сначала проверить, что в нём ещё кто-то есть.
+  final bool check;
   final String room;
   final bool video;
   final String title;
@@ -27,17 +33,54 @@ class _CallScreenState extends State<CallScreen> {
   bool _connecting = true;
   bool _mic = true;
   bool _cam = false;
+  bool _everRemote = false; // кто-то ответил
+  bool _closing = false;
+  String? _endedHow; // звонок закончился у собеседника: 'declined' | 'missed' | 'ended'
+  Timer? _noAnswer;
 
   @override
   void initState() {
     super.initState();
     _s = App.read(context);
+    _s.calls.ended.addListener(_onEnded);
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
+  }
+
+  /// Собеседник отклонил или звонок закончился — показать и закрыть.
+  void _onEnded() {
+    final how = _s.calls.ended.value[widget.room];
+    if (how == null || _closing || !mounted) return;
+    if ((_room?.remoteParticipants.isNotEmpty ?? false)) return; // ещё кто-то в звонке
+    setState(() => _endedHow = how);
+    _closing = true;
+    Future.delayed(const Duration(milliseconds: 1500), () {
+      if (mounted) Navigator.pop(context);
+    });
   }
 
   Future<void> _start() async {
     final s = _s;
     s.calls.activeRoom = widget.room;
+    s.calls.stopRinging(widget.tripId);
+    if (widget.check) {
+      // звонок из чата: в комнате уже никого — не ждать впустую
+      final active = await s.calls.isActive(widget.tripId, widget.room);
+      if (active == false || await s.repo.callEnded(widget.tripId, widget.room)) {
+        if (mounted) setState(() {
+          _connecting = false;
+          _endedHow = 'over';
+        });
+        return;
+      }
+    }
+    if (widget.outgoing) {
+      _noAnswer = Timer(const Duration(seconds: 45), () {
+        if (!_everRemote && mounted) {
+          setState(() => _endedHow = 'noanswer');
+          _hangUp();
+        }
+      });
+    }
     try {
       final perms = [Permission.microphone, if (widget.video) Permission.camera];
       final res = await perms.request();
@@ -65,6 +108,10 @@ class _CallScreenState extends State<CallScreen> {
 
   void _onRoom() {
     if (!mounted) return;
+    if (_room?.remoteParticipants.isNotEmpty ?? false) {
+      _everRemote = true;
+      _noAnswer?.cancel();
+    }
     setState(() {});
     if (_controls && _hideTimer == null) _autoHide();
   }
@@ -91,12 +138,31 @@ class _CallScreenState extends State<CallScreen> {
   }
 
   Future<void> _hangUp() async {
+    await _finish();
     await _room?.disconnect();
     if (mounted) Navigator.pop(context);
   }
 
+  bool _finished = false;
+
+  /// Уходим из звонка: никто не ответил — «пропущенный» у всех; ушёл последний — «завершён».
+  Future<void> _finish() async {
+    if (_finished) return;
+    if (_endedHow != null && _endedHow != 'noanswer') return; // уже закончен (отклонили, пропущен, «уже закончился»)
+    _finished = true;
+    final alone = _room?.remoteParticipants.isEmpty ?? true;
+    if (widget.outgoing && !_everRemote) {
+      await _s.calls.end(widget.tripId, widget.room, missed: true);
+    } else if (alone && _endedHow == null) {
+      await _s.calls.end(widget.tripId, widget.room);
+    }
+  }
+
   @override
   void dispose() {
+    _finish(); // ушли «назад» без кнопки — тоже закончить
+    _noAnswer?.cancel();
+    _s.calls.ended.removeListener(_onEnded);
     _hideTimer?.cancel();
     ProximityScreenLock.setActive(false).catchError((_) {});
     if (_s.calls.activeRoom == widget.room) _s.calls.activeRoom = null;
@@ -227,18 +293,57 @@ class _CallScreenState extends State<CallScreen> {
         ]),
       );
 
+  /// Вошли в звонок из чата, а в нём уже никого: предложить перезвонить.
+  Widget _overScreen() => Scaffold(
+        backgroundColor: const Color(0xFF101816),
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(Icons.phone_missed, color: Colors.white70, size: 56),
+                const SizedBox(height: 16),
+                const Text('Звонок уже закончился', style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 24),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: const Color(0xFF16A34A), minimumSize: const Size(220, 50)),
+                  icon: Icon(widget.video ? Icons.videocam : Icons.call),
+                  label: const Text('Перезвонить'),
+                  onPressed: () async {
+                    final nav = Navigator.of(context);
+                    final b = await _s.repo.bundle(widget.tripId);
+                    final room = await _s.calls.start(b, video: widget.video, myName: _s.myName);
+                    nav.pushReplacement(MaterialPageRoute(
+                        builder: (_) => CallScreen(tripId: widget.tripId, room: room, video: widget.video, title: widget.title, outgoing: true)));
+                  },
+                ),
+                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Закрыть', style: TextStyle(color: Colors.white70))),
+              ]),
+            ),
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
+    if (_endedHow == 'over') return _overScreen();
     final room = _room;
     final me = room?.localParticipant;
     final remotes = room?.remoteParticipants.values.toList() ?? <RemoteParticipant>[];
     final all = <Participant>[if (me != null) me, ...remotes];
     final size = MediaQuery.of(context).size;
     final status = _error ??
+        switch (_endedHow) {
+          'declined' => 'Звонок отклонён',
+          'noanswer' || 'missed' => 'Не отвечает',
+          'ended' => 'Звонок завершён',
+          'over' => 'Звонок уже закончился',
+          _ => null,
+        } ??
         (_connecting
             ? 'Подключаюсь…'
             : remotes.isEmpty
-                ? 'Ждём остальных…'
+                ? (widget.outgoing && !_everRemote ? 'Звоним…' : 'Ждём остальных…')
                 : remotes.length == 1
                     ? (_anyVideo ? '' : 'Идёт звонок')
                     : 'В звонке: ${remotes.length + 1}');
@@ -356,8 +461,9 @@ class _CallScreenState extends State<CallScreen> {
 }
 
 /// Входящий звонок: ответить (без видео или с видео) или отклонить.
-class IncomingCallScreen extends StatelessWidget {
-  const IncomingCallScreen({super.key, required this.tripId, required this.tripName, required this.room, required this.name, required this.video, this.device});
+/// Закрывается сам, если звонящий положил трубку, или через 45 с (звонок пропущен).
+class IncomingCallScreen extends StatefulWidget {
+  const IncomingCallScreen({super.key, required this.tripId, required this.tripName, required this.room, required this.name, required this.video, this.device, this.direct = false});
   final String? device;
   final String tripId;
   final String tripName;
@@ -365,15 +471,64 @@ class IncomingCallScreen extends StatelessWidget {
   final String name;
   final bool video;
 
-  void _answer(BuildContext context, bool withVideo) {
+  /// Личный звонок: «Отклонить» заканчивает звонок и у звонящего.
+  final bool direct;
+
+  @override
+  State<IncomingCallScreen> createState() => _IncomingCallScreenState();
+}
+
+class _IncomingCallScreenState extends State<IncomingCallScreen> {
+  late final AppState _s;
+  Timer? _timeout;
+  String? _ended;
+
+  @override
+  void initState() {
+    super.initState();
+    _s = App.read(context);
+    _s.calls.ended.addListener(_onEnded);
+    _timeout = Timer(const Duration(seconds: 45), _close);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onEnded());
+  }
+
+  void _onEnded() {
+    final how = _s.calls.ended.value[widget.room];
+    if (how == null || !mounted) return;
+    setState(() => _ended = how);
+    Future.delayed(const Duration(milliseconds: 1200), _close);
+  }
+
+  void _close() {
+    _s.calls.stopRinging(widget.tripId);
+    if (mounted) Navigator.pop(context);
+  }
+
+  @override
+  void dispose() {
+    _timeout?.cancel();
+    _s.calls.ended.removeListener(_onEnded);
+    _s.calls.stopRinging(widget.tripId);
+    super.dispose();
+  }
+
+  void _answer(bool withVideo) {
+    _s.calls.stopRinging(widget.tripId);
     Navigator.pushReplacement(
       context,
-      MaterialPageRoute(builder: (_) => CallScreen(tripId: tripId, room: room, video: withVideo, title: tripName)),
+      MaterialPageRoute(builder: (_) => CallScreen(tripId: widget.tripId, room: widget.room, video: withVideo, title: widget.tripName)),
     );
+  }
+
+  Future<void> _decline() async {
+    _s.calls.stopRinging(widget.tripId);
+    if (widget.direct) await _s.calls.end(widget.tripId, widget.room, declined: true);
+    if (mounted) Navigator.pop(context);
   }
 
   @override
   Widget build(BuildContext context) {
+    final name = widget.name;
     return Scaffold(
       backgroundColor: const Color(0xFF101816),
       body: SafeArea(
@@ -381,17 +536,21 @@ class IncomingCallScreen extends StatelessWidget {
           padding: const EdgeInsets.all(24),
           child: Column(children: [
             const Spacer(),
-            Avatar(name, size: 96, device: device),
+            Avatar(name, size: 96, device: widget.device),
             const SizedBox(height: 16),
             Text(name, style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w600)),
             const SizedBox(height: 6),
-            Text('${video ? 'Видеозвонок' : 'Звонок'} · $tripName', style: const TextStyle(color: Colors.white70)),
+            Text(
+              _ended != null ? 'Звонок завершён' : '${widget.video ? 'Видеозвонок' : 'Звонок'} · ${widget.tripName}',
+              style: const TextStyle(color: Colors.white70),
+            ),
             const Spacer(),
-            Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-              _btn(context, Icons.call_end, 'Отклонить', sosColor(context), () => Navigator.pop(context)),
-              _btn(context, Icons.call, 'Ответить', const Color(0xFF16A34A), () => _answer(context, false)),
-              if (video) _btn(context, Icons.videocam, 'С видео', const Color(0xFF16A34A), () => _answer(context, true)),
-            ]),
+            if (_ended == null)
+              Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                _btn(context, Icons.call_end, 'Отклонить', sosColor(context), _decline),
+                _btn(context, Icons.call, 'Ответить', const Color(0xFF16A34A), () => _answer(false)),
+                if (widget.video) _btn(context, Icons.videocam, 'С видео', const Color(0xFF16A34A), () => _answer(true)),
+              ]),
             const SizedBox(height: 24),
           ]),
         ),

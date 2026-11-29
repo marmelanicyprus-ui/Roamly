@@ -846,6 +846,16 @@ class Repo extends ChangeNotifier {
     return evs.first;
   }
 
+  /// Звонок закончился: [missed] — никто не ответил, [declined] — собеседник отклонил (личный звонок).
+  Future<void> endCall(String tripId, String room, {bool missed = false, bool declined = false}) =>
+      _one(tripId, 'call.end', {'room': room, if (missed) 'missed': true, if (declined) 'declined': true});
+
+  /// Закончился ли уже звонок в комнате [room] (пришла запись «звонок завершён»).
+  Future<bool> callEnded(String tripId, String room) async {
+    final r = await _db.query('messages', columns: ['id'], where: 'trip_id = ? AND ref_id LIKE ?', whereArgs: [tripId, 'callx:$room:%'], limit: 1);
+    return r.isNotEmpty;
+  }
+
   /// Сколько записей от каждого телефона уже есть по поездке: {device: maxSeq}.
   Future<Map<String, int>> vector(String tripId) async {
     final r = await _db.rawQuery(
@@ -1079,7 +1089,7 @@ class Repo extends ChangeNotifier {
         await tx.update('plan_items', {'done': d['done'] == true ? 1 : 0, 'done_ts': e.ts},
             where: 'id = ? AND (done_ts IS NULL OR done_ts < ?)', whereArgs: [d['id'], e.ts]);
       case 'call':
-        await tx.insert(
+        final callN = await tx.insert(
           'messages',
           Message(
             id: 'm-${e.id}',
@@ -1092,6 +1102,25 @@ class Repo extends ChangeNotifier {
           ).toMap(),
           conflictAlgorithm: ignore,
         );
+        // «звонок завершён» мог прийти раньше самого звонка
+        if (callN > 0) await _replay(tx, e.tripId, 'call.end', (x) => x['room'] == d['room']);
+      case 'call.end':
+        // звонок закончился: строка в чате «Пропущенный звонок · перезвонить» вместо «войти»
+        final room = d['room'] as String?;
+        if (room == null) return;
+        final rows = await tx.query('messages', where: 'trip_id = ? AND ref_id LIKE ?', whereArgs: [e.tripId, 'call:$room:%']);
+        for (final r in rows) {
+          final parts = (r['ref_id'] as String).split(':');
+          final video = parts.length > 2 && parts[2] == '1';
+          final who = r['text'] as String;
+          final name = who.replaceFirst('📞 ', '').split(' начал(а)').first.trim();
+          final text = d['declined'] == true
+              ? '📞 Звонок отклонён'
+              : d['missed'] == true
+                  ? '📞 Пропущенный ${video ? 'видеозвонок' : 'звонок'}${name.isEmpty ? '' : ' от $name'}'
+                  : '📞 ${video ? 'Видеозвонок' : 'Звонок'} завершён';
+          await tx.update('messages', {'ref_id': 'callx:$room:${video ? 1 : 0}', 'text': text}, where: 'id = ?', whereArgs: [r['id']]);
+        }
       case 'plan.del':
         await tx.insert('deleted', {'id': d['id'], 'trip_id': e.tripId}, conflictAlgorithm: ignore);
         await tx.delete('plan_items', where: 'id = ?', whereArgs: [d['id']]);
