@@ -42,6 +42,17 @@ class ServerSync extends ChangeNotifier {
   ServerState state = ServerState.off;
   DateTime? lastSync;
   String? _pushToken;
+  bool _fg = true;
+  bool blocked = false;
+
+  /// Версия приложения (для дашборда админки).
+  String appVersion = '';
+
+  /// Приложение на экране или свёрнуто: свёрнутому сервер шлёт push, даже если связь жива.
+  void setForeground(bool fg) {
+    _fg = fg;
+    if (state == ServerState.online) _send({'k': 'state', 'fg': fg});
+  }
 
   /// Push-токен FCM этого телефона: сервер будит по нему, когда приложение закрыто.
   void setPushToken(String token) {
@@ -53,6 +64,7 @@ class ServerSync extends ChangeNotifier {
         ServerState.off => 'Интернет выключен (роуминг)',
         ServerState.connecting => 'Подключаюсь к серверу',
         ServerState.online => 'Сервер: на связи',
+        _ when blocked => 'Телефон заблокирован администратором',
         ServerState.offline => 'Нет интернета — отправлю позже',
       };
 
@@ -93,7 +105,8 @@ class ServerSync extends ChangeNotifier {
       _sub = ch.stream.listen(_onData, onDone: _onClosed, onError: (_) => _onClosed());
       _attempt = 0;
       _set(ServerState.online);
-      _send({'k': 'hello', 'dev': repo.deviceId, 'v': 1});
+      _send({'k': 'hello', 'dev': repo.deviceId, 'v': 1, if (appVersion.isNotEmpty) 'app': appVersion});
+      _send({'k': 'state', 'fg': _fg});
       if (_pushToken != null) _send({'k': 'push', 'token': _pushToken});
       await _subscribe();
       _scheduleFlush();
@@ -108,7 +121,7 @@ class ServerSync extends ChangeNotifier {
     if (!_enabled) return;
     _set(ServerState.offline);
     final delays = [2, 5, 10, 30, 60];
-    final d = delays[min(_attempt, delays.length - 1)];
+    final d = blocked ? 3600 : delays[min(_attempt, delays.length - 1)];
     _attempt++;
     _retry?.cancel();
     _retry = Timer(Duration(seconds: d), _connect);
@@ -149,6 +162,9 @@ class ServerSync extends ChangeNotifier {
       return;
     }
     switch (m['k']) {
+      case 'blocked':
+        blocked = true;
+        notifyListeners();
       case 'ev':
         final h = m['t'] as String;
         final tripId = _hashToTrip[h];
@@ -181,6 +197,9 @@ class ServerSync extends ChangeNotifier {
         notifyListeners();
     }
   }
+
+  /// id беседы по хешу (для уведомлений).
+  String? tripByHash(String h) => _hashToTrip[h];
 
   // ---------------- места участников ----------------
 

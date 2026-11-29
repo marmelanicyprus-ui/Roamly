@@ -81,15 +81,22 @@ String initials(String name) {
   return (parts[0].characters.first + parts[1].characters.first).toUpperCase();
 }
 
+/// Аватар: фото телефона [device], если оно пришло, иначе буквы на цветном круге.
 class Avatar extends StatelessWidget {
-  const Avatar(this.name, {super.key, this.size = 40});
+  const Avatar(this.name, {super.key, this.size = 40, this.device});
   final String name;
   final double size;
+  final String? device;
   @override
-  Widget build(BuildContext context) => CircleAvatar(
-        radius: size / 2,
-        backgroundColor: avatarColor(name),
-        child: Text(initials(name),
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: size * 0.36)),
-      );
+  Widget build(BuildContext context) {
+    final img = Avatars.of(device);
+    if (img != null) {
+      return CircleAvatar(radius: size / 2, backgroundColor: avatarColor(name), backgroundImage: MemoryImage(img));
+    }
+    return CircleAvatar(
+      radius: size / 2,
+      backgroundColor: avatarColor(name),
+      child: Text(initials(name), style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: size * 0.36)),
+    );
+  }
 }

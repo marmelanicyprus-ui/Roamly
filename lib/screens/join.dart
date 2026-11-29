@@ -114,6 +114,8 @@ class _JoinScreenState extends State<JoinScreen> {
         // если имя совпадает с участником — предлагаем его
         final same = widget.payload.members.where((m) => m.name.toLowerCase() == s.myName.toLowerCase()).toList();
         _picked = same.isNotEmpty ? same.first.id : null;
+        // личное приглашение: второй участник — это вы (имя подставится ваше)
+        if (widget.payload.trip.isDirect && widget.payload.members.length == 2) _picked = widget.payload.members[1].id;
       });
     });
   }
@@ -126,7 +128,9 @@ class _JoinScreenState extends State<JoinScreen> {
     Wallet? newWallet;
     Member? newMember;
     if (_picked != null) {
-      members.firstWhere((m) => m.id == _picked).isMe = true;
+      final me = members.firstWhere((m) => m.id == _picked);
+      me.isMe = true;
+      if (p.trip.isDirect) me.name = s.myName;
     } else {
       newWallet = Wallet(id: newId(), tripId: p.trip.id, name: 'Кошелёк: ${s.myName}');
       newMember = Member(id: newId(), tripId: p.trip.id, name: s.myName, isChild: p.asChild, walletId: newWallet.id, isMe: true);

@@ -57,33 +57,16 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
     await openDirect(context, viaTripId: c.viaTripId!, memberId: c.viaMemberId!, call: call);
   }
 
+  /// Приглашение в Roamly: имя не спрашиваем — ссылку шлют через мессенджер, отправитель и так виден.
+  /// Имя придёт само, когда человек откроет ссылку.
   Future<void> _invite() async {
-    final name = TextEditingController();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Пригласить в Roamly'),
-        content: TextField(
-          controller: name,
-          autofocus: true,
-          textCapitalization: TextCapitalization.words,
-          decoration: const InputDecoration(labelText: 'Как зовут', hintText: 'Например, Иван'),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Дальше')),
-        ],
-      ),
-    );
-    final n = name.text.trim();
-    if (ok != true || n.isEmpty || !mounted) return;
     final s = App.read(context);
-    final link = await s.direct.inviteLink(n, 'EUR');
+    final link = await s.direct.inviteLink('Новый контакт', 'EUR');
     final text = 'Привет! Давай общаться в Roamly offline — сообщения и звонки, рядом работает даже без интернета.\n'
         '1) Установи приложение: $_apkLink\n'
         '2) Открой эту ссылку (или отсканируй в приложении): $link';
     if (!mounted) return;
-    _share(n, text, link);
+    _share(text, link);
   }
 
   Future<void> _refresh() async {
@@ -99,7 +82,7 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
     reload();
   }
 
-  void _share(String name, String text, String link) {
+  void _share(String text, String link) {
     Future<void> go(Uri u) async {
       if (!await launchUrl(u, mode: LaunchMode.externalApplication) && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Не удалось открыть приложение')));
@@ -112,8 +95,8 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
-            title: Text('Приглашение для $name', style: const TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: const Text('Ссылка личная: кто её откроет, попадёт в личный чат с вами. Отправьте её только этому человеку.'),
+            title: const Text('Пригласить в Roamly', style: TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: const Text('Ссылка личная: кто её откроет, попадёт в личный чат с вами. Отправьте её одному человеку.'),
           ),
           ListTile(
             leading: const Icon(Icons.sms_outlined),
@@ -193,7 +176,7 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
                     if (i == _list.length) return _diag(cs);
                     final c = _list[i];
                     return ListTile(
-                      leading: Avatar(c.name, size: 44),
+                      leading: Avatar(c.name, size: 44, device: c.device),
                       title: Text(c.name),
                       subtitle: Text(c.directTripId != null
                           ? 'личный чат'

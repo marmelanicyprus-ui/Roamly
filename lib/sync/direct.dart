@@ -74,9 +74,33 @@ class DirectService {
         final b = await repo.bundle(id);
         final me = b.me;
         if (me == null) continue;
-        if (!force && me.device == repo.deviceId && me.pub == _pub) continue;
-        await repo.emitEvent(id, 'ident', {'member': me.id, 'device': repo.deviceId, 'pub': _pub});
+        // Участники, о которых в журнале нет записи, — разослать (проверяем, когда их число меняется).
+        final count = '${b.members.length}/${b.wallets.length}';
+        if (force || await repo.getSetting('roster_ok:$id') != count) {
+          final (ms, ws) = await repo.rosterGaps(id);
+          await repo.publishRoster(id, ms, ws);
+          await repo.setSetting('roster_ok:$id', count);
+        }
+        final name = myName.isNotEmpty ? myName : me.name;
+        final v2 = await repo.getSetting('ident2:$id') == name;
+        if (!force && v2 && me.device == repo.deviceId && me.pub == _pub) continue;
+        final w = b.wallet(me.walletId);
+        await repo.emitEvent(id, 'ident', {
+          'member': me.id,
+          'device': repo.deviceId,
+          'pub': _pub,
+          'name': name,
+          'child': me.isChild,
+          if (w != null) 'wallet': {'id': w.id, 'name': w.name},
+        });
+        await repo.setSetting('ident2:$id', name);
         sent++;
+      }
+      // своя аватарка — в беседы, где её ещё нет
+      final av = await repo.getSetting('my_avatar');
+      if (av != null && av.isNotEmpty) {
+        final missing = await repo.tripsWithoutMyAvatar();
+        if (missing.isNotEmpty) await repo.publishAvatar(av, only: missing);
       }
       lastError = null;
     } catch (e) {
@@ -141,7 +165,7 @@ class DirectService {
           m.pub = _pub;
         }
       }
-      await repo.joinTrip(p.trip, p.wallets, p.members, myName, announce: false);
+      await repo.joinTrip(p.trip, p.wallets, p.members, myName, announce: p.trip.kind != 1);
       await ensureIdent();
     } catch (err) {
       debugPrint('direct: приглашение не открылось: $err');
@@ -179,6 +203,24 @@ class DirectService {
       'box': base64Encode(box.concatenation()),
     });
     return dm.trip.id;
+  }
+
+  /// Пригласить человека в беседу [target] (группу или поездку): зашифрованное приглашение
+  /// уходит через беседу [viaTripId], где он участник [viaMemberId]; [you] — его id в [target].
+  Future<void> inviteInto(TripBundle target, {required String viaTripId, required String viaMemberId, required String you}) async {
+    final via = await repo.bundle(viaTripId);
+    final peer = via.member(viaMemberId);
+    if (peer?.pub == null) throw 'Ключ телефона ${peer?.name ?? ''} ещё не пришёл';
+    await _ensureKeys();
+    final link = buildInviteLink(target);
+    final eph = await _x.newKeyPair();
+    final key = await _boxKey(eph, SimplePublicKey(base64Decode(peer!.pub!), type: KeyPairType.x25519));
+    final box = await _aes.encrypt(utf8.encode(jsonEncode({'link': link, 'you': you})), secretKey: key);
+    await repo.emitEvent(viaTripId, 'dm', {
+      'to': peer.id,
+      'eph': base64Encode((await eph.extractPublicKey()).bytes),
+      'box': base64Encode(box.concatenation()),
+    });
   }
 
   /// Личный чат с человеком, которого ещё нет в Roamly: ссылка-приглашение для SMS/мессенджера.

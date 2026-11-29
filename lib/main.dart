@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
@@ -13,6 +14,7 @@ import 'sync/push.dart';
 import 'screens/home.dart';
 import 'screens/join.dart';
 import 'screens/onboarding.dart';
+import 'screens/trip.dart';
 import 'theme.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
@@ -43,10 +45,13 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
     // Связь запускаем после первого кадра: системе нужен экран для запроса разрешений.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final s = App.read(context);
-      s.startSync();
+      PackageInfo.fromPlatform().then((p) {
+        s.server.appVersion = '${p.version}+${p.buildNumber}';
+        s.appBuild = int.tryParse(p.buildNumber) ?? 0;
+      }).whenComplete(s.startSync);
       Future.delayed(const Duration(seconds: 5), s.updater.check);
       s.calls.incoming.addListener(_showIncoming);
-      Push.init(onMessage: s.server.poke).then((token) {
+      Push.init(onMessage: s.server.poke, onOpen: _openByHash).then((token) {
         if (token != null) s.server.setPushToken(token);
       });
       Push.onTokenRefresh(s.server.setPushToken);
@@ -58,6 +63,13 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
       _pending = p;
       _openPending();
     });
+  }
+
+  /// Нажали на уведомление — открыть беседу.
+  void _openByHash(String hash) {
+    final id = App.read(context).server.tripByHash(hash);
+    if (id == null) return;
+    navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => TripScreen(tripId: id)));
   }
 
   void _openPending() {
@@ -74,7 +86,10 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
   /// Вернулись в приложение — сразу забрать новое с сервера.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final s0 = App.read(context);
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) s0.server.setForeground(false);
     if (state == AppLifecycleState.resumed) {
+      s0.server.setForeground(true);
       final s = App.read(context);
       s.server.poke();
       s.direct.ensureIdent().catchError((_) => 0);
@@ -93,7 +108,7 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
       tripName = b.trip.isDirect ? 'личный звонок' : b.trip.name;
     } catch (_) {}
     navigatorKey.currentState?.push(MaterialPageRoute(
-      builder: (_) => IncomingCallScreen(tripId: c.tripId, tripName: tripName, room: c.room, name: c.name, video: c.video),
+      builder: (_) => IncomingCallScreen(tripId: c.tripId, tripName: tripName, room: c.room, name: c.name, video: c.video, device: c.device),
     ));
   }
 

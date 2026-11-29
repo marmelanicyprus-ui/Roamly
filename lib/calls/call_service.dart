@@ -14,7 +14,8 @@ import '../sync/nearby_sync.dart' show NearbySync;
 import '../sync/server_sync.dart' show serverHost;
 
 class IncomingCall {
-  IncomingCall({required this.tripId, required this.room, required this.name, required this.video});
+  IncomingCall({required this.tripId, required this.room, required this.name, required this.video, this.device});
+  final String? device;
   final String tripId;
   final String room;
   final String name;
@@ -46,6 +47,7 @@ class CallService extends ChangeNotifier {
         room: room,
         name: e.data['name'] as String? ?? '',
         video: e.data['video'] == true,
+        device: e.device,
       );
     }
   }

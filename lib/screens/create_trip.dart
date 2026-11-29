@@ -6,13 +6,15 @@ import '../money.dart';
 import '../theme.dart';
 import 'home.dart' show dateRange;
 import 'invite.dart';
+import 'people.dart';
 
 class _DraftMember {
   String name;
   bool isChild;
   int wallet; // индекс кошелька в _wallets
   final bool isMe;
-  _DraftMember(this.name, this.isChild, this.wallet, {this.isMe = false});
+  final Person? person; // из группы или контактов — получит приглашение сам
+  _DraftMember(this.name, this.isChild, this.wallet, {this.isMe = false, this.person});
 }
 
 class CreateTripScreen extends StatefulWidget {
@@ -118,6 +120,18 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
     });
   }
 
+  Future<void> _fromPeople() async {
+    final have = {for (final m in _members) if (m.person != null) m.person!.key};
+    final people = await pickPeople(context, exclude: have, title: 'Кто едет');
+    if (people == null) return;
+    setState(() {
+      for (final p in people) {
+        _wallets.add('Кошелёк: ${p.name}');
+        _members.add(_DraftMember(p.name, false, _wallets.length - 1, person: p));
+      }
+    });
+  }
+
   Future<void> _create() async {
     final name = _name.text.trim().isEmpty ? '${_type.label}: ${dateRange(_dates.start, _dates.end)}' : _name.text.trim();
     final repo = App.read(context).repo;
@@ -138,18 +152,25 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
       for (var i = 0; i < _wallets.length; i++)
         if (used.contains(i)) i: Wallet(id: newId(), tripId: tripId, name: _wallets[i]),
     };
-    final members = [
-      for (final m in _members)
-        Member(
-          id: newId(),
-          tripId: tripId,
-          name: m.name,
-          isChild: m.isChild,
-          walletId: wallets[m.wallet]!.id,
-          isMe: m.isMe,
-        ),
-    ];
+    final s = App.read(context);
+    final added = <String, Person>{};
+    final members = <Member>[];
+    for (final m in _members) {
+      final mem = Member(
+        id: newId(),
+        tripId: tripId,
+        name: m.name,
+        isChild: m.isChild,
+        walletId: wallets[m.wallet]!.id,
+        isMe: m.isMe,
+        device: m.isMe ? repo.deviceId : m.person?.device,
+        pub: m.person?.pub,
+      );
+      members.add(mem);
+      if (m.person != null) added[mem.id] = m.person!;
+    }
     await repo.createTrip(trip, wallets.values.toList(), members);
+    await invitePeople(s, tripId, added);
     if (!mounted) return;
     Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => InviteScreen(tripId: tripId)));
   }
@@ -230,15 +251,19 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
           const SizedBox(height: 16),
           Row(children: [
             Expanded(child: Text('Участники · ${_members.length}', style: const TextStyle(fontWeight: FontWeight.w600))),
-            TextButton.icon(onPressed: _addMember, icon: const Icon(Icons.person_add_alt), label: const Text('Добавить')),
+            TextButton.icon(onPressed: _addMember, icon: const Icon(Icons.person_add_alt), label: const Text('По имени')),
           ]),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(onPressed: _fromPeople, icon: const Icon(Icons.groups_2_outlined), label: const Text('Из групп и контактов')),
+          ),
           Card(
             child: Column(children: [
               for (final m in _members)
                 ListTile(
-                  leading: Avatar(m.name, size: 36),
+                  leading: Avatar(m.name, size: 36, device: m.person?.device),
                   title: Text(m.isMe ? '${m.name} (вы)' : m.name),
-                  subtitle: Text('${m.isChild ? 'ребёнок · ' : ''}${_wallets[m.wallet]}'),
+                  subtitle: Text('${m.isChild ? 'ребёнок · ' : ''}${_wallets[m.wallet]}${m.person?.canInvite == true ? ' · приглашение придёт само' : ''}'),
                   trailing: m.isMe
                       ? null
                       : IconButton(

@@ -10,11 +10,16 @@
 //   → {k:"put", e:[{t, id, b}]}               новые записи с телефона
 //   ← {k:"ack", ids:[...]}                    сохранено
 //   → {k:"push", token}                       push-токен FCM этого телефона
+//   → {k:"state", fg}                         приложение на экране (true) или свёрнуто (false): свёрнутым шлём push
+//   ← {k:"blocked"}                           телефон заблокирован в админке
 // HTTP:
 //   GET  /health
 //   POST /call-token {t, room, id, name}  →  {url, token}   пропуск в звонок LiveKit
 //   PUT|GET /blob/<hash>/<id>              вложения (зашифрованы ключом поездки), хранятся 30 дней
 //   GET  /tiles/z/x/y.png                  карта
+//   POST /features {dev, keys}           →  какие функции Premium / выключены (админка)
+//   POST /report {dev, t, reason, text, author, authorDev}   жалоба
+//   /admin                                 админка владельца (admin.mjs)
 import { createServer } from 'node:http';
 import { createHmac, createSign } from 'node:crypto';
 import { readFileSync, mkdirSync } from 'node:fs';
@@ -22,6 +27,7 @@ import { readFile, writeFile, mkdir, stat, rename, unlink, readdir, rm } from 'n
 import { createReadStream, createWriteStream } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer } from 'ws';
+import { setupAdmin } from './admin.mjs';
 
 const PORT = Number(process.env.PORT || 8080);
 const DATA = process.env.DATA_DIR || './data';
@@ -50,10 +56,14 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS device_trips (dev TEXT, trip TEXT, PRIMARY KEY (dev, trip));
   CREATE TABLE IF NOT EXISTS mutes (dev TEXT, trip TEXT, PRIMARY KEY (dev, trip));
 `);
+/** Подключения по поездкам: hash → Set<ws>. */
+const rooms = new Map();
+const online = new Map(); // dev → ws
+
 const q = {
-  insert: db.prepare('INSERT OR IGNORE INTO events (trip, id, b, ts) VALUES (?, ?, ?, ?)'),
+
   after: db.prepare('SELECT s, b FROM events WHERE trip = ? AND s > ? ORDER BY s LIMIT 500'),
-  seen: db.prepare('INSERT INTO devices (dev, seen) VALUES (?, ?) ON CONFLICT(dev) DO UPDATE SET seen = excluded.seen'),
+
   token: db.prepare('INSERT INTO devices (dev, token, seen) VALUES (?, ?, ?) ON CONFLICT(dev) DO UPDATE SET token = excluded.token, seen = excluded.seen'),
   subDel: db.prepare('DELETE FROM device_trips WHERE dev = ?'),
   subAdd: db.prepare('INSERT OR IGNORE INTO device_trips (dev, trip) VALUES (?, ?)'),
@@ -64,13 +74,27 @@ const q = {
   dropToken: db.prepare('UPDATE devices SET token = NULL WHERE token = ?'),
 };
 
+const admin = setupAdmin({
+  db,
+  DATA,
+  online,
+  kick: (dev) => {
+    const ws = online.get(dev);
+    if (ws) {
+      send(ws, { k: 'blocked' });
+      ws.close();
+    }
+  },
+  health: () => healthInfo(),
+});
+// колонки dev/ver/first добавляет admin.mjs
+q.insert = db.prepare('INSERT OR IGNORE INTO events (trip, id, b, ts, dev) VALUES (?, ?, ?, ?, ?)');
+q.seen = db.prepare('INSERT INTO devices (dev, seen, ver, first) VALUES (?, ?, ?, ?) ON CONFLICT(dev) DO UPDATE SET seen = excluded.seen, ver = COALESCE(excluded.ver, devices.ver)');
+
 /** Последние места участников (только в памяти, зашифрованы): hash → Map<dev, {b, ts}>. */
 const lastLoc = new Map();
 const LOC_TTL = 24 * 3600 * 1000;
 
-/** Подключения по поездкам: hash → Set<ws>. */
-const rooms = new Map();
-const online = new Map(); // dev → ws
 
 function send(ws, msg) {
   if (ws.readyState === 1) ws.send(JSON.stringify(msg));
@@ -96,9 +120,18 @@ function onMessage(ws, raw) {
   switch (m.k) {
     case 'hello': {
       if (typeof m.dev !== 'string' || m.dev.length > 64) return;
+      if (admin.isBlocked(m.dev)) {
+        send(ws, { k: 'blocked' });
+        ws.close();
+        return;
+      }
       ws.dev = m.dev;
       online.set(m.dev, ws);
-      q.seen.run(m.dev, Date.now());
+      q.seen.run(m.dev, Date.now(), typeof m.app === 'string' ? m.app.slice(0, 20) : null, Date.now());
+      return;
+    }
+    case 'state': {
+      ws.fg = m.fg !== false;
       return;
     }
     case 'sub': {
@@ -125,6 +158,7 @@ function onMessage(ws, raw) {
       return;
     }
     case 'put': {
+      if (!ws.dev) return;
       const list = Array.isArray(m.e) ? m.e.slice(0, 500) : [];
       const ids = [];
       const fresh = new Map(); // trip → [{s,b}]
@@ -134,7 +168,7 @@ function onMessage(ws, raw) {
       for (const e of list) {
         if (!e || !HASH_RE.test(e.t) || typeof e.id !== 'string' || e.id.length > 64) continue;
         if (typeof e.b !== 'string' || e.b.length > MAX_BLOB) continue;
-        const r = q.insert.run(e.t, e.id, e.b, Date.now());
+        const r = q.insert.run(e.t, e.id, e.b, Date.now(), ws.dev ?? null);
         ids.push(e.id);
         if (r.changes > 0) {
           if (!fresh.has(e.t)) fresh.set(e.t, []);
@@ -211,7 +245,8 @@ async function notifyOffline(trip, fromDev, isCall = false, at = undefined) {
   if (!fcm) return;
   const rows = q.tokensFor.all(trip);
   for (const { dev, token } of rows) {
-    if (dev === fromDev || online.has(dev)) continue;
+    // на связи и приложение на экране — push не нужен; свёрнуто (fg=false) — шлём, иначе уведомления нет
+    if (dev === fromDev || (online.has(dev) && online.get(dev).fg !== false)) continue;
     const mention = at?.has(dev) ?? false;
     if (!isCall && !mention && q.muted.get(dev, trip)) continue;
     const now = Date.now();
@@ -223,7 +258,11 @@ async function notifyOffline(trip, fromDev, isCall = false, at = undefined) {
         ? { title: 'Roamly offline: входящий звонок', body: 'Вам звонят из поездки — откройте приложение' }
         : { title: 'Roamly offline', body: mention ? 'Вас упомянули' : 'Новое в поездке' },
       data: { t: trip, call: isCall ? '1' : '0' },
-      android: { priority: 'high', collapse_key: trip, notification: { tag: isCall ? `call-${trip}` : trip } },
+      android: {
+        priority: 'high',
+        collapse_key: trip,
+        notification: { tag: isCall ? `call-${trip}` : trip, default_sound: true, notification_priority: 'PRIORITY_HIGH' },
+      },
     };
     try {
       const r = await fetch(`https://fcm.googleapis.com/v1/projects/${fcm.project_id}/messages:send`, {
@@ -256,12 +295,16 @@ function livekitToken({ room, id, name }) {
   return `${head}.${body}.${sig}`;
 }
 
-function readJson(req) {
+function healthInfo() {
+  return { ok: true, calls: Boolean(LK_KEY && LK_SECRET), push: Boolean(fcm), online: online.size, map: MAPTILER_KEY ? 'maptiler' : 'opentopomap', admin: true };
+}
+
+function readJson(req, limit = 4096) {
   return new Promise((resolve) => {
     let s = '';
     req.on('data', (c) => {
       s += c;
-      if (s.length > 4096) req.destroy();
+      if (s.length > limit) req.destroy();
     });
     req.on('end', () => {
       try {
@@ -278,12 +321,30 @@ const http = createServer(async (req, res) => {
     res.writeHead(code, { 'content-type': 'application/json' });
     res.end(JSON.stringify(obj));
   };
-  if (req.method === 'GET' && req.url === '/health') {
-    return json(200, { ok: true, calls: Boolean(LK_KEY && LK_SECRET), push: Boolean(fcm), online: online.size, map: MAPTILER_KEY ? 'maptiler' : 'opentopomap' });
+  if (req.method === 'GET' && req.url === '/health') return json(200, healthInfo());
+  if (req.url.startsWith('/admin')) {
+    try {
+      if (await admin.handle(req, res)) return;
+    } catch (e) {
+      console.log('admin:', e);
+      if (!res.headersSent) return json(500, { error: 'admin error' });
+      return;
+    }
+  }
+  if (req.method === 'POST' && req.url === '/features') {
+    const b = await readJson(req, 16384);
+    return json(200, admin.featuresFor(typeof b?.dev === 'string' ? b.dev : '', b?.keys));
+  }
+  if (req.method === 'POST' && req.url === '/report') {
+    const b = await readJson(req, 8192);
+    if (!b || typeof b.dev !== 'string') return json(400, { error: 'bad request' });
+    admin.addReport(b);
+    return json(200, { ok: true });
   }
   if (req.method === 'POST' && req.url === '/call-token') {
     if (!LK_KEY || !LK_SECRET || !LK_URL) return json(503, { error: 'calls not configured' });
     const b = await readJson(req);
+    if (b && admin.isBlocked(b.id)) return json(403, { error: 'blocked' });
     if (!b || !HASH_RE.test(b.t) || typeof b.room !== 'string' || !/^[A-Za-z0-9-]{1,64}$/.test(b.room)) return json(400, { error: 'bad request' });
     if (typeof b.id !== 'string' || b.id.length > 64) return json(400, { error: 'bad id' });
     const name = typeof b.name === 'string' ? b.name.slice(0, 60) : '';

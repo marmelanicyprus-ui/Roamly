@@ -55,6 +55,9 @@ echo "DOMAIN=$DOMAIN" > compose.env
 
 if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; fi
 
+# Сбросить вход владельца в админку: ROAMLY_RESET_ADMIN=1 bash install.sh
+[ "${ROAMLY_RESET_ADMIN:-}" = "1" ] && touch data/admin-reset
+
 echo "-- запускаю (адрес: https://$DOMAIN)"
 docker compose --env-file compose.env up -d --build
 sleep 8
@@ -63,4 +66,11 @@ if curl -fsS "https://$DOMAIN/health"; then
   echo; echo "== Готово: https://$DOMAIN работает =="
 else
   echo; echo "Сервер запущен, сертификат HTTPS ещё получается. Проверьте через минуту: curl https://$DOMAIN/health"
+fi
+# Первый запуск админки (или сброс): показать данные для входа владельца один раз
+sleep 2
+if [ -f data/admin-initial.txt ]; then
+  echo
+  echo "== Вход в админку https://$DOMAIN/admin — сохраните, файл удалится после первого входа =="
+  sed "s#https://<адрес сервера>#https://$DOMAIN#" data/admin-initial.txt
 fi

@@ -12,9 +12,10 @@ import 'chat.dart';
 import 'home.dart' show dateRange;
 import 'invite.dart';
 import 'live_map.dart';
-import 'meeting.dart';
 import 'photos.dart';
 import 'sos.dart';
+import 'pick_chat.dart' show chatIcon;
+import 'people.dart' show addPeopleTo;
 
 /// Подписка экрана на изменения хранилища.
 mixin RepoListener<T extends StatefulWidget> on State<T> {
@@ -52,6 +53,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
   TripBundle? _b;
   int _unreadImp = 0;
   bool _muted = false;
+  bool _hideMedia = false;
   bool _searching = false;
   final _search = ValueNotifier<String>('');
 
@@ -61,11 +63,13 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
       final b = await repo.bundle(widget.tripId);
       final unread = await repo.unreadImportant(widget.tripId);
       final muted = await repo.isMuted(widget.tripId);
+      final hide = await repo.hideMedia(widget.tripId);
       if (mounted) {
         setState(() {
           _b = b;
           _unreadImp = unread;
           _muted = muted;
+          _hideMedia = hide;
         });
       }
     } catch (_) {
@@ -107,7 +111,8 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
 
   List<PopupMenuEntry<String>> _chatMenuItems() => [
         const PopupMenuItem(value: 'search', child: Text('Поиск по переписке')),
-        PopupMenuItem(value: 'mute', child: Text(_muted ? 'Включить звук' : 'Выключить звук')),
+        if (!(_b?.trip.isNotes ?? false)) PopupMenuItem(value: 'mute', child: Text(_muted ? 'Включить звук' : 'Выключить звук')),
+        PopupMenuItem(value: 'hide', child: Text(_hideMedia ? 'Показать фото в чате' : 'Скрыть фото в чате')),
       ];
 
   bool _chatMenu(String v) {
@@ -117,6 +122,11 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
     }
     if (v == 'mute') {
       _toggleMute();
+      return true;
+    }
+    if (v == 'hide') {
+      if (!_hideMedia && !App.read(context).features.check(context, 'chat.hide_photos')) return true;
+      repo.setHideMedia(widget.tripId, !_hideMedia);
       return true;
     }
     return false;
@@ -132,6 +142,123 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
         ],
       );
 
+  Widget _hideButton() => IconButton(
+        tooltip: _hideMedia ? 'Показать фото в чате' : 'Скрыть фото в чате',
+        icon: Icon(_hideMedia ? Icons.image_outlined : Icons.hide_image_outlined),
+        onPressed: () => _chatMenu('hide'),
+      );
+
+  /// «Мои заметки»: только я, переписка с собой и вложения.
+  Widget _notes(TripBundle b) => DefaultTabController(
+        length: 2,
+        child: Scaffold(
+          appBar: _searching
+              ? _searchBar()
+              : AppBar(
+                  titleSpacing: 0,
+                  title: Row(children: [
+                    chatIcon(b.trip, b.trip.name),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text('Мои заметки', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                        Text('видно только вам', style: TextStyle(fontSize: 12)),
+                      ]),
+                    ),
+                  ]),
+                  actions: [
+                    _hideButton(),
+                    PopupMenuButton<String>(onSelected: _chatMenu, itemBuilder: (_) => _chatMenuItems()),
+                  ],
+                  bottom: const TabBar(tabs: [Tab(text: 'Заметки'), Tab(text: 'Фото и файлы')]),
+                ),
+          body: TabBarView(children: [ChatTab(b: b, search: _search), PhotosTab(b: b)]),
+        ),
+      );
+
+  /// Постоянная группа: чат, «Важное», фото, звонки — без дат и маршрута.
+  Widget _group(TripBundle b) {
+    final sos = sosColor(context);
+    return DefaultTabController(
+      length: 3,
+      initialIndex: 1,
+      child: Scaffold(
+        appBar: _searching
+            ? _searchBar()
+            : AppBar(
+                titleSpacing: 0,
+                title: Row(children: [
+                  chatIcon(b.trip, b.trip.name),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(b.trip.name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis),
+                      Text('группа · ${b.members.length} участников', style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                      SyncBadge(tripId: b.trip.id),
+                    ]),
+                  ),
+                ]),
+                actions: [
+                  _callButton(b),
+                  PopupMenuButton<String>(
+                    onSelected: (v) => _tripMenu(v, b),
+                    itemBuilder: (_) => [
+                      ..._chatMenuItems(),
+                      const PopupMenuItem(value: 'members', child: Text('Участники · написать лично')),
+                      const PopupMenuItem(value: 'invite', child: Text('Пригласить по QR')),
+                      PopupMenuItem(value: 'archive', child: Text(b.trip.archived ? 'Вернуть из архива' : 'В архив')),
+                      const PopupMenuItem(value: 'delete', child: Text('Удалить группу с этого телефона')),
+                    ],
+                  ),
+                ],
+                bottom: TabBar(tabs: [
+                  Tab(
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      const Text('Важное'),
+                      if (_unreadImp > 0) ...[const SizedBox(width: 6), Badge(label: Text('$_unreadImp'), backgroundColor: sos)],
+                    ]),
+                  ),
+                  const Tab(text: 'Чат'),
+                  const Tab(text: 'Фото'),
+                ]),
+              ),
+        body: TabBarView(children: [
+          ChatTab(b: b, channel: 1, search: _search),
+          ChatTab(b: b, search: _search),
+          PhotosTab(b: b),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _tripMenu(String v, TripBundle b) async {
+    if (_chatMenu(v)) return;
+    if (v == 'invite') {
+      Navigator.push(context, MaterialPageRoute(builder: (_) => InviteScreen(tripId: b.trip.id)));
+    } else if (v == 'members') {
+      showMembers(context, b);
+    } else if (v == 'archive') {
+      b.trip.archived = !b.trip.archived;
+      await repo.updateTrip(b.trip);
+    } else if (v == 'delete') {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(b.trip.isGroup ? 'Удалить группу?' : 'Удалить поездку?'),
+          content: const Text('Переписка, фото и траты удалятся с этого телефона. У остальных всё останется.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Удалить')),
+          ],
+        ),
+      );
+      if (ok == true) {
+        await repo.deleteTrip(b.trip.id);
+        if (mounted) Navigator.pop(context);
+      }
+    }
+  }
+
   /// Личный чат: только переписка и звонки.
   Widget _direct(TripBundle b) {
     final peer = b.members.where((m) => !m.isMe).firstOrNull;
@@ -140,7 +267,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
       appBar: _searching ? _searchBar() : AppBar(
         titleSpacing: 0,
         title: Row(children: [
-          Avatar(name, size: 40),
+          Avatar(name, size: 40, device: peer?.device),
           const SizedBox(width: 10),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -153,6 +280,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
         ]),
         actions: [
           _callButton(b, tip: 'Позвонить'),
+          _hideButton(),
           PopupMenuButton<String>(
             onSelected: (v) async {
               if (_chatMenu(v)) return;
@@ -177,6 +305,8 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
     final b = _b;
     if (b == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     if (b.trip.isDirect) return _direct(b);
+    if (b.trip.isNotes) return _notes(b);
+    if (b.trip.isGroup) return _group(b);
     final cs = Theme.of(context).colorScheme;
     final sos = sosColor(context);
     return DefaultTabController(
@@ -210,33 +340,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
               child: const Text('SOS', style: TextStyle(fontWeight: FontWeight.w700)),
             ),
             PopupMenuButton<String>(
-              onSelected: (v) async {
-                if (_chatMenu(v)) return;
-                if (v == 'invite') {
-                  Navigator.push(context, MaterialPageRoute(builder: (_) => InviteScreen(tripId: b.trip.id)));
-                } else if (v == 'members') {
-                  showMembers(context, b);
-                } else if (v == 'archive') {
-                  b.trip.archived = !b.trip.archived;
-                  await repo.updateTrip(b.trip);
-                } else if (v == 'delete') {
-                  final ok = await showDialog<bool>(
-                    context: context,
-                    builder: (ctx) => AlertDialog(
-                      title: const Text('Удалить поездку?'),
-                      content: const Text('Чат, расходы и план удалятся с этого телефона.'),
-                      actions: [
-                        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-                        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Удалить')),
-                      ],
-                    ),
-                  );
-                  if (ok == true) {
-                    await repo.deleteTrip(b.trip.id);
-                    if (mounted) Navigator.pop(context);
-                  }
-                }
-              },
+              onSelected: (v) => _tripMenu(v, b),
               itemBuilder: (_) => [
                 ..._chatMenuItems(),
                 const PopupMenuItem(value: 'members', child: Text('Участники · написать лично')),
@@ -291,7 +395,7 @@ void showMembers(BuildContext context, TripBundle b) {
         const ListTile(title: Text('Участники', style: TextStyle(fontWeight: FontWeight.w600))),
         for (final m in others)
           ListTile(
-            leading: Avatar(m.name, size: 40),
+            leading: Avatar(m.name, size: 40, device: m.device),
             title: Text(m.name),
             subtitle: Text(m.device == null ? 'без приложения или ещё не вступил(а)' : (m.isChild ? 'ребёнок' : 'в Roamly')),
             trailing: m.device == null
@@ -316,6 +420,15 @@ void showMembers(BuildContext context, TripBundle b) {
                   ]),
           ),
         if (others.isEmpty) const ListTile(title: Text('Пока вы одни — пригласите остальных по QR')),
+        if (!b.trip.isDirect)
+          ListTile(
+            leading: const Icon(Icons.group_add_outlined),
+            title: const Text('Добавить из групп и контактов'),
+            onTap: () {
+              Navigator.pop(ctx);
+              addPeopleTo(context, b);
+            },
+          ),
       ]),
     ),
   );
@@ -643,6 +756,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
 /// Начать звонок в поездке: запись «звонок» уходит всем, сами сразу входим в комнату.
 Future<void> startTripCall(BuildContext context, TripBundle b, {required bool video}) async {
   final s = App.read(context);
+  if (!s.features.check(context, video ? 'calls.video' : 'calls.audio')) return;
   final room = await s.calls.start(b, video: video, myName: s.myName);
   if (!context.mounted) return;
   Navigator.push(context, MaterialPageRoute(builder: (_) => CallScreen(tripId: b.trip.id, room: room, video: video, title: b.trip.name)));

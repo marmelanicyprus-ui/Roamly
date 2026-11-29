@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'calls/call_service.dart';
 import 'data.dart';
+import 'features.dart';
 import 'geo/location_service.dart';
 import 'geo/offline_maps.dart';
 import 'media/media_service.dart';
@@ -27,16 +28,23 @@ class AppState extends ChangeNotifier {
       : sync = NearbySync(repo),
         server = ServerSync(repo),
         calls = CallService(repo),
-        direct = DirectService(repo) {
+        direct = DirectService(repo),
+        features = Features(repo) {
     media = MediaService(repo,
         isRoaming: () => traffic == TrafficMode.roaming, serverOn: () => server.state == ServerState.online);
     media.nearby = sync;
     sync.onFile = media.accept;
     sync.localFile = repo.mediaPath;
     sync.onPeer = media.schedule;
+    var wasBlocked = false;
     server.addListener(() {
       if (server.state == ServerState.online) media.schedule();
+      if (server.blocked != wasBlocked) {
+        wasBlocked = server.blocked;
+        notifyListeners();
+      }
     });
+    features.addListener(notifyListeners);
     location = LocationService(repo, isRoaming: () => traffic == TrafficMode.roaming);
     offlineMaps = OfflineMaps(canDownload: () => server.state == ServerState.online && traffic != TrafficMode.roaming);
     location.sendNearby = sync.sendLoc;
@@ -72,6 +80,9 @@ class AppState extends ChangeNotifier {
   /// Личные чаты, ключ телефона, отметки «доставлено/прочитано».
   final DirectService direct;
 
+  /// Какие функции доступны (галки Premium в админке).
+  final Features features;
+
   /// Запуск связи после ввода имени: рядом — всегда, сервер — если не режим «Роуминг».
   void startSync() {
     direct.myName = myName;
@@ -80,9 +91,13 @@ class AppState extends ChangeNotifier {
     sync.start();
     server.setEnabled(traffic != TrafficMode.roaming);
     location.start();
+    features.start(online: () => traffic != TrafficMode.roaming);
   }
 
   String myName = '';
+
+  /// Номер сборки (после «+» в версии): сравнивается с минимальной из админки.
+  int appBuild = 0;
   ThemeMode themeMode = ThemeMode.system;
   TrafficMode traffic = TrafficMode.normal;
 
@@ -90,13 +105,24 @@ class AppState extends ChangeNotifier {
     myName = await repo.getSetting('my_name') ?? '';
     themeMode = ThemeMode.values[int.tryParse(await repo.getSetting('theme') ?? '') ?? 0];
     traffic = TrafficMode.values[int.tryParse(await repo.getSetting('traffic') ?? '') ?? 0];
+    await features.load();
   }
 
+  /// Новое имя уходит во все беседы (запись ident), старое больше нигде не остаётся отдельным контактом.
   Future<void> setName(String v) async {
+    final old = myName;
     myName = v.trim();
+    if (old.isNotEmpty && old != myName) await repo.rememberOldName(old);
     await repo.setSetting('my_name', myName);
     notifyListeners();
     startSync();
+  }
+
+  /// Своя аватарка (JPEG base64, null — убрать): сохраняется и уходит во все беседы.
+  Future<void> setAvatar(String? b64) async {
+    await repo.setSetting('my_avatar', b64 ?? '');
+    await repo.publishAvatar(b64 ?? '');
+    notifyListeners();
   }
 
   Future<void> setTheme(ThemeMode m) async {

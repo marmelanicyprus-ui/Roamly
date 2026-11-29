@@ -19,14 +19,22 @@ Future<void> _onBackground(RemoteMessage m) async {}
 
 class Push {
   /// Запуск: разрешение на уведомления и токен этого телефона (null — push недоступен).
-  static Future<String?> init({required VoidCallback onMessage}) async {
+  /// [onOpen] — нажали на уведомление: хеш беседы (открыть её).
+  static Future<String?> init({required VoidCallback onMessage, void Function(String tripHash)? onOpen}) async {
     if (defaultTargetPlatform != TargetPlatform.android) return null; // iPhone — позже
     try {
       await Firebase.initializeApp(options: firebaseOptions);
       FirebaseMessaging.onBackgroundMessage(_onBackground);
       await FirebaseMessaging.instance.requestPermission();
       FirebaseMessaging.onMessage.listen((_) => onMessage());
-      FirebaseMessaging.onMessageOpenedApp.listen((_) => onMessage());
+      FirebaseMessaging.onMessageOpenedApp.listen((m) {
+        onMessage();
+        final t = m.data['t'];
+        if (t is String) onOpen?.call(t);
+      });
+      final first = await FirebaseMessaging.instance.getInitialMessage();
+      final t0 = first?.data['t'];
+      if (t0 is String) Future.delayed(const Duration(seconds: 2), () => onOpen?.call(t0));
       return await FirebaseMessaging.instance.getToken();
     } catch (e) {
       debugPrint('push: недоступен: $e');

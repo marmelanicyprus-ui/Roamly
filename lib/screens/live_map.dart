@@ -1,6 +1,7 @@
 // Вкладка «Карта»: где сейчас свои, точка сбора, «я на месте», открыть в навигаторе.
 // Движок MapLibre, карты OpenFreeMap; без интернета — из скачанных квадратов (geo/offline_maps.dart).
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -31,6 +32,8 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
   bool _sharing = true;
   DateTime? _hidden;
   Set<String> _arrived = {};
+  List<MapPin> _pins = [];
+  final Set<String> _images = {}; // аватарки, уже добавленные в стиль карты
   LocationService? _loc;
   Repo? _repo;
 
@@ -65,12 +68,14 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     final sharing = await s.location.sharing(t.id);
     final hidden = await s.location.hiddenUntil();
     final arrived = t.meetingLat == null ? <String>{} : await s.repo.arrivals(t.id, LocationService.meetingKey(t));
+    final pins = await s.repo.pins(t.id);
     if (t.meetingLat != null) s.offlineMaps.around(t.meetingLat!, t.meetingLng!, kind: 'meeting');
     if (!mounted) return;
     setState(() {
       _sharing = sharing;
       _hidden = hidden;
       _arrived = arrived;
+      _pins = pins;
     });
     _scheduleDraw();
   }
@@ -110,12 +115,33 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
           fontNames: const ['Noto Sans Bold'],
         ));
       }
+      for (final pin in _pins) {
+        final g = ml.LatLng(pin.lat, pin.lng);
+        await c.addCircle(ml.CircleOptions(
+          geometry: g,
+          circleRadius: 8,
+          circleColor: '#7C3AED',
+          circleStrokeColor: '#FFFFFF',
+          circleStrokeWidth: 2.5,
+        ), {'pin': pin.id});
+        await c.addSymbol(ml.SymbolOptions(
+          geometry: g,
+          textField: pin.text,
+          textSize: 12,
+          textOffset: const Offset(0, 1.5),
+          textColor: '#4C1D95',
+          textHaloColor: '#FFFFFF',
+          textHaloWidth: 1.5,
+          fontNames: const ['Noto Sans Regular'],
+        ), {'pin': pin.id});
+      }
       for (final m in widget.b.members) {
         if (m.isMe) continue;
         final p = pos[m.id];
         if (p == null) continue;
         final g = ml.LatLng(p.lat, p.lng);
         final stale = p.age > const Duration(minutes: 15);
+        final icon = await _avatarImage(c, m.device);
         await c.addCircle(ml.CircleOptions(
           geometry: g,
           circleRadius: 9,
@@ -124,6 +150,9 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
           circleStrokeColor: '#FFFFFF',
           circleStrokeWidth: 2.5,
         ), {'m': m.id});
+        if (icon != null) {
+          await c.addSymbol(ml.SymbolOptions(geometry: g, iconImage: icon, iconSize: 0.42, iconOpacity: stale ? 0.5 : 1), {'m': m.id});
+        }
         await c.addSymbol(ml.SymbolOptions(
           geometry: g,
           textField: '${m.name}${stale ? ' · ${ageText(p.age)}' : ''}',
@@ -140,14 +169,156 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     }
   }
 
+  /// Аватарка участника кружком — картинка для карты (null — нет фото, рисуем цветной кружок).
+  Future<String?> _avatarImage(ml.MapLibreMapController c, String? device) async {
+    final jpg = Avatars.of(device);
+    if (jpg == null) return null;
+    final name = 'av-$device-${jpg.length}';
+    if (_images.contains(name)) return name;
+    try {
+      const s = 96.0;
+      final codec = await ui.instantiateImageCodec(jpg, targetWidth: 96, targetHeight: 96);
+      final fr = await codec.getNextFrame();
+      final rec = ui.PictureRecorder();
+      final cv = Canvas(rec);
+      cv.drawCircle(const Offset(s / 2, s / 2), s / 2, Paint()..color = Colors.white);
+      cv.save();
+      cv.clipPath(Path()..addOval(const Rect.fromLTWH(6, 6, s - 12, s - 12)));
+      cv.drawImageRect(fr.image, const Rect.fromLTWH(0, 0, 96, 96), const Rect.fromLTWH(6, 6, s - 12, s - 12), Paint());
+      cv.restore();
+      final img = await rec.endRecording().toImage(96, 96);
+      final png = await img.toByteData(format: ui.ImageByteFormat.png);
+      await c.addImage(name, png!.buffer.asUint8List());
+      _images.add(name);
+      return name;
+    } catch (e) {
+      debugPrint('map: аватарка: $e');
+      return null;
+    }
+  }
+
+  void _onTap(Map? d) {
+    if (d == null) return;
+    if (d['m'] is String) _memberSheet(d['m'] as String);
+    if (d['meet'] != null) _meetingSheet();
+    if (d['pin'] is String) _pinSheet(d['pin'] as String);
+  }
+
   void _onMapCreated(ml.MapLibreMapController c) {
     _c = c;
-    c.onCircleTapped.add((circle) {
-      final d = circle.data;
-      if (d == null) return;
-      if (d['m'] is String) _memberSheet(d['m'] as String);
-      if (d['meet'] != null) _meetingSheet();
-    });
+    c.onCircleTapped.add((circle) => _onTap(circle.data));
+    c.onSymbolTapped.add((sym) => _onTap(sym.data));
+  }
+
+  /// Долгое нажатие на карту: метка с комментарием или маршрут в навигаторе.
+  void _longPress(ml.LatLng g) {
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            title: const Text('Это место', style: TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: Text('${g.latitude.toStringAsFixed(5)}, ${g.longitude.toStringAsFixed(5)}'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.push_pin_outlined, color: Color(0xFF7C3AED)),
+            title: const Text('Поставить метку для всех'),
+            subtitle: const Text('«сбор здесь», «иду сюда», «хороший винный»…'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _addPin(g);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.directions),
+            title: const Text('Маршрут сюда в навигаторе'),
+            onTap: () {
+              Navigator.pop(ctx);
+              showOpenIn(context, g.latitude, g.longitude, 'Точка на карте');
+            },
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _addPin(ml.LatLng g) async {
+    final s = App.read(context);
+    if (!s.features.check(context, 'map.pins')) return;
+    final c = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Метка на карте'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(
+            controller: c,
+            autofocus: true,
+            maxLength: 80,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(hintText: 'Комментарий'),
+          ),
+          Wrap(spacing: 6, children: [
+            for (final q in ['Сбор здесь', 'Иду сюда', 'Хорошее место', 'Парковка'])
+              ActionChip(label: Text(q), onPressed: () => Navigator.pop(ctx, q)),
+          ]),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Поставить')),
+        ],
+      ),
+    );
+    if (text == null) return;
+    final me = widget.b.me;
+    await s.repo.addPin(widget.b.trip.id,
+        authorId: me?.id, authorName: me?.name ?? s.myName, lat: g.latitude, lng: g.longitude, text: text.trim().isEmpty ? 'Метка' : text.trim());
+  }
+
+  void _pinSheet(String id) {
+    final pin = _pins.where((p) => p.id == id).firstOrNull;
+    if (pin == null) return;
+    final s = App.read(context);
+    final author = widget.b.member(pin.authorId);
+    final me = _loc!.me;
+    final dist = me == null ? null : distanceM(me.latitude, me.longitude, pin.lat, pin.lng);
+    final mine = author?.isMe ?? false;
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.push_pin, color: Color(0xFF7C3AED)),
+            title: Text(pin.text, style: const TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: Text([author?.name ?? '—', if (dist != null) distanceText(dist), ageText(DateTime.now().difference(pin.created))].join(' · ')),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(46)),
+              icon: const Icon(Icons.directions),
+              label: const Text('Маршрут в навигаторе'),
+              onPressed: () {
+                Navigator.pop(ctx);
+                showOpenIn(context, pin.lat, pin.lng, pin.text);
+              },
+            ),
+          ),
+          if (mine)
+            ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: const Text('Убрать метку у всех'),
+              onTap: () {
+                Navigator.pop(ctx);
+                s.repo.deletePin(pin);
+              },
+            ),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
   }
 
   void _onStyleLoaded() {
@@ -180,7 +351,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
-            leading: Avatar(m.name, size: 44),
+            leading: Avatar(m.name, size: 44, device: m.device),
             title: Text(m.name, style: const TextStyle(fontWeight: FontWeight.w600)),
             subtitle: Text([
               if (dist != null) '${distanceText(dist)} ${directionWord(me!.latitude, me!.longitude, p.lat, p.lng)}',
@@ -197,13 +368,17 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
               _moveTo(p.lat, p.lng, 16);
             },
           ),
-          ListTile(
-            leading: const Icon(Icons.directions),
-            title: const Text('Открыть в навигаторе'),
-            onTap: () {
-              Navigator.pop(ctx);
-              showOpenIn(context, p.lat, p.lng, m.name);
-            },
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(46)),
+              icon: const Icon(Icons.directions),
+              label: Text('Маршрут к ${m.name}'),
+              onPressed: () {
+                Navigator.pop(ctx);
+                showOpenIn(context, p.lat, p.lng, m.name);
+              },
+            ),
           ),
           if (m.device != null)
             ListTile(
@@ -251,13 +426,17 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
                 s.location.markArrived(widget.b);
               },
             ),
-          ListTile(
-            leading: const Icon(Icons.directions),
-            title: const Text('Открыть в навигаторе'),
-            onTap: () {
-              Navigator.pop(ctx);
-              showOpenIn(context, t.meetingLat!, t.meetingLng!, t.meetingText ?? 'Точка сбора');
-            },
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(46)),
+              icon: const Icon(Icons.directions),
+              label: const Text('Маршрут к точке сбора'),
+              onPressed: () {
+                Navigator.pop(ctx);
+                showOpenIn(context, t.meetingLat!, t.meetingLng!, t.meetingText ?? 'Точка сбора');
+              },
+            ),
           ),
         ]),
       ),
@@ -345,6 +524,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
         initialCameraPosition: _initial(),
         onMapCreated: _onMapCreated,
         onStyleLoadedCallback: _onStyleLoaded,
+        onMapLongClick: (_, g) => _longPress(g),
         myLocationEnabled: loc.permission,
         compassEnabled: true,
         attributionButtonPosition: ml.AttributionButtonPosition.bottomLeft,
@@ -398,6 +578,13 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
               },
               child: const Icon(Icons.flag_outlined),
             ),
+            const SizedBox(height: 8),
+            FloatingActionButton.extended(
+              heroTag: 'map-route',
+              onPressed: () => showOpenIn(context, t.meetingLat!, t.meetingLng!, t.meetingText ?? 'Точка сбора'),
+              icon: const Icon(Icons.directions),
+              label: const Text('Маршрут'),
+            ),
           ],
         ]),
       ),
@@ -411,13 +598,13 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
           borderRadius: BorderRadius.circular(16),
           child: SizedBox(
             height: 112,
-            child: others.isEmpty
+            child: others.isEmpty && _pins.isEmpty
                 ? Center(
                     child: Padding(
                       padding: const EdgeInsets.all(16),
                       child: Text(
                         loc.permission
-                            ? 'Здесь появятся участники, когда их телефоны рядом или в интернете'
+                            ? 'Здесь появятся участники, когда их телефоны рядом или в интернете. Долгое нажатие на карту — метка или маршрут'
                             : 'Разрешите доступ к геопозиции, чтобы видеть себя и своих',
                         textAlign: TextAlign.center,
                         style: TextStyle(color: cs.onSurfaceVariant),
@@ -429,12 +616,42 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
                     padding: const EdgeInsets.all(10),
                     children: [
                       for (final m in others) _memberCard(m, pos[m.id]!, cs),
+                      for (final p in _pins) _pinCard(p, cs),
                     ],
                   ),
           ),
         ),
       ),
     ]);
+  }
+
+  Widget _pinCard(MapPin p, ColorScheme cs) {
+    final myLoc = _loc!.me;
+    final dist = myLoc == null ? null : distanceM(myLoc.latitude, myLoc.longitude, p.lat, p.lng);
+    return GestureDetector(
+      onTap: () {
+        _moveTo(p.lat, p.lng, 16);
+        _pinSheet(p.id);
+      },
+      child: Container(
+        width: 120,
+        margin: const EdgeInsets.only(right: 8),
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(color: cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(12)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.push_pin, size: 18, color: Color(0xFF7C3AED)),
+            const SizedBox(width: 4),
+            Expanded(child: Text(p.text, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13))),
+          ]),
+          const Spacer(),
+          Row(children: [
+            if (dist != null) Expanded(child: Text(distanceText(dist), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600))) else const Spacer(),
+            InkWell(onTap: () => showOpenIn(context, p.lat, p.lng, p.text), child: Icon(Icons.directions, color: cs.primary)),
+          ]),
+        ]),
+      ),
+    );
   }
 
   Widget _memberCard(Member m, MemberPos p, ColorScheme cs) {
@@ -452,13 +669,20 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
         decoration: BoxDecoration(color: cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(12)),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            Avatar(m.name, size: 26),
+            Avatar(m.name, size: 26, device: m.device),
             const SizedBox(width: 6),
             Expanded(child: Text(m.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
           ]),
           const Spacer(),
-          if (dist != null) Text(distanceText(dist), style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-          Text(ageText(p.age), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+          Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (dist != null) Text(distanceText(dist), style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                Text(ageText(p.age), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+              ]),
+            ),
+            InkWell(onTap: () => showOpenIn(context, p.lat, p.lng, m.name), child: Icon(Icons.directions, color: cs.primary)),
+          ]),
           if (_arrived.contains(m.id)) Text('на месте', style: TextStyle(fontSize: 12, color: cs.primary)),
         ]),
       ),

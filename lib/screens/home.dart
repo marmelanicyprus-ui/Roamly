@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../app_state.dart';
@@ -9,6 +10,9 @@ import '../update/updater.dart';
 import 'contacts.dart';
 import 'create_trip.dart';
 import 'join.dart';
+import 'people.dart' show CreateGroupScreen;
+import 'pick_chat.dart' show chatIcon;
+import 'avatar_edit.dart';
 import 'roaming_prep.dart';
 import 'trip.dart';
 
@@ -23,13 +27,32 @@ class _Row {
   final Message? last;
   final int members;
   final String? peer; // для личного чата — имя собеседника
-  _Row(this.trip, this.last, this.members, [this.peer]);
+  final String? peerDevice;
+  final int unread;
+  _Row(this.trip, this.last, this.members, this.peer, this.peerDevice, this.unread);
+
+  String get title => trip.isDirect ? (peer ?? trip.name) : trip.name;
+  DateTime get when => last?.created ?? trip.created;
+}
+
+/// Своя папка на главной (видит только владелец).
+class _Folder {
+  String id;
+  String name;
+  Set<String> trips;
+  _Folder(this.id, this.name, this.trips);
+  Map<String, Object?> toJson() => {'id': id, 'name': name, 'trips': trips.toList()};
+  static _Folder fromJson(Map m) => _Folder('${m['id']}', '${m['name']}', {for (final t in (m['trips'] as List? ?? const [])) '$t'});
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  String _folder = 'all';
+  String _tab = 'all';
   List<_Row> _rows = [];
   Set<String> _muted = {};
+  List<String> _pins = []; // закреплённые, по порядку
+  List<String> _favs = []; // ряд «Избранное»
+  List<_Folder> _folders = [];
+  bool _loaded = false;
   Repo? _repoRef;
   Repo get _repo => _repoRef!;
 
@@ -54,45 +77,279 @@ class _HomeScreenState extends State<HomeScreen> {
     final rows = <_Row>[];
     for (final t in trips) {
       final b = await _repo.bundle(t.id);
-      rows.add(_Row(t, await _repo.lastMessage(t.id), b.members.length, b.members.where((m) => !m.isMe).firstOrNull?.name));
+      final peer = b.members.where((m) => !m.isMe).firstOrNull;
+      rows.add(_Row(t, await _repo.lastMessage(t.id), b.members.length, peer?.name, peer?.device, await _repo.unread(t.id)));
     }
     final muted = await _repo.mutedTrips();
+    final ids = {for (final r in rows) r.trip.id};
+    final pins = [for (final x in (await _repo.getJson('home_pins') as List? ?? const [])) '$x'].where(ids.contains).toList();
+    final favs = [for (final x in (await _repo.getJson('home_favs') as List? ?? const [])) '$x'].where(ids.contains).toList();
+    final folders = [for (final f in (await _repo.getJson('home_folders') as List? ?? const [])) if (f is Map) _Folder.fromJson(f)];
     if (mounted) {
       setState(() {
         _rows = rows;
         _muted = muted;
+        _pins = pins;
+        _favs = favs;
+        _folders = folders;
+        _loaded = true;
+        if (_tab.startsWith('f:') && !folders.any((f) => 'f:${f.id}' == _tab)) _tab = 'all';
       });
     }
   }
 
+  Future<void> _savePins() => _repo.setJson('home_pins', _pins);
+  Future<void> _saveFavs() => _repo.setJson('home_favs', _favs);
+  Future<void> _saveFolders() => _repo.setJson('home_folders', [for (final f in _folders) f.toJson()]);
 
-  List<_Row> get _visible => _rows.where((r) {
-        if (r.trip.isDirect) return _folder == 'all' || _folder == 'direct';
-        final ph = r.trip.phase;
-        return switch (_folder) {
-          'active' => ph == 'active',
-          'upcoming' => ph == 'upcoming',
-          'archive' => ph == 'archive' || ph == 'past',
-          'direct' => false,
-          _ => ph != 'archive',
-        };
-      }).toList()
-        ..sort((a, b) {
-          int rank(_Row x) => x.trip.isDirect ? 1 : switch (x.trip.phase) { 'active' => 0, 'upcoming' => 2, _ => 3 };
-          final r = rank(a).compareTo(rank(b));
-          if (r != 0) return r;
-          if (a.trip.isDirect) {
-            final la = a.last?.created ?? a.trip.created, lb = b.last?.created ?? b.trip.created;
-            return lb.compareTo(la);
-          }
-          return a.trip.start.compareTo(b.trip.start);
-        });
+  bool _inTab(_Row r, String tab) {
+    final t = r.trip;
+    if (tab == 'archive') return t.archived;
+    if (t.archived) return false;
+    return switch (tab) {
+      'all' => true,
+      'trips' => t.isTrip,
+      'groups' => t.isGroup,
+      'direct' => t.isDirect,
+      _ => tab.startsWith('f:') && (_folders.where((f) => 'f:${f.id}' == tab).firstOrNull?.trips.contains(t.id) ?? false),
+    };
+  }
+
+  /// Видимые беседы: сначала закреплённые (в своём порядке), потом по последнему сообщению.
+  List<_Row> get _visible {
+    final list = _rows.where((r) => _inTab(r, _tab)).toList();
+    final pinned = [for (final id in _pins) ...list.where((r) => r.trip.id == id)];
+    final rest = list.where((r) => !_pins.contains(r.trip.id)).toList()..sort((a, b) => b.when.compareTo(a.when));
+    return [...pinned, ...rest];
+  }
+
+  List<(String, String)> get _tabs {
+    final base = <(String, String)>[
+      ('all', 'Все'),
+      ('trips', 'Поездки'),
+      ('groups', 'Группы'),
+      ('direct', 'Личные'),
+      for (final f in _folders) ('f:${f.id}', f.name),
+      ('archive', 'Архив'),
+    ];
+    // пустые вкладки прячутся (кроме «Все» и выбранной)
+    return base.where((t) => t.$1 == 'all' || t.$1 == _tab || _rows.any((r) => _inTab(r, t.$1))).toList();
+  }
+
+  int _tabUnread(String tab) => _rows.where((r) => _inTab(r, tab) && !_muted.contains(r.trip.id)).fold(0, (a, r) => a + r.unread);
+
+  void _open(String tripId) => Navigator.push(context, MaterialPageRoute(builder: (_) => TripScreen(tripId: tripId)));
+
+  Future<void> _openNotes() async {
+    final s = App.read(context);
+    if (!s.features.check(context, 'notes')) return;
+    final id = await s.repo.ensureNotes(s.myName);
+    if (mounted) _open(id);
+  }
+
+  // ---------------- папки ----------------
+
+  Future<String?> _askName(String title, [String initial = '']) {
+    final c = TextEditingController(text: initial);
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(controller: c, autofocus: true, textCapitalization: TextCapitalization.sentences, decoration: const InputDecoration(hintText: 'Например, Семья')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('Сохранить')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _newFolder() async {
+    if (!App.read(context).features.check(context, 'home.folders')) return;
+    final name = await _askName('Новая папка');
+    if (name == null || name.isEmpty) return;
+    final f = _Folder(newId().substring(0, 8), name, {});
+    setState(() {
+      _folders.add(f);
+      _tab = 'f:${f.id}';
+    });
+    await _saveFolders();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Добавить беседу в папку — долгое нажатие на неё в списке')));
+    }
+  }
+
+  void _folderMenu(_Folder f) {
+    final i = _folders.indexOf(f);
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(title: Text('Папка «${f.name}»', style: const TextStyle(fontWeight: FontWeight.w600))),
+          ListTile(
+            leading: const Icon(Icons.edit_outlined),
+            title: const Text('Переименовать'),
+            onTap: () async {
+              Navigator.pop(ctx);
+              final n = await _askName('Название папки', f.name);
+              if (n == null || n.isEmpty) return;
+              setState(() => f.name = n);
+              _saveFolders();
+            },
+          ),
+          if (i > 0)
+            ListTile(
+              leading: const Icon(Icons.arrow_back),
+              title: const Text('Сдвинуть левее'),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() => _folders.insert(i - 1, _folders.removeAt(i)));
+                _saveFolders();
+              },
+            ),
+          if (i < _folders.length - 1)
+            ListTile(
+              leading: const Icon(Icons.arrow_forward),
+              title: const Text('Сдвинуть правее'),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() => _folders.insert(i + 1, _folders.removeAt(i)));
+                _saveFolders();
+              },
+            ),
+          ListTile(
+            leading: const Icon(Icons.delete_outline),
+            title: const Text('Удалить папку'),
+            subtitle: const Text('Беседы останутся во «Все»'),
+            onTap: () {
+              Navigator.pop(ctx);
+              setState(() {
+                _folders.remove(f);
+                _tab = 'all';
+              });
+              _saveFolders();
+            },
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _pickFolders(_Row r) async {
+    final id = r.trip.id;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, set) => AlertDialog(
+          title: const Text('В папки'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            for (final f in _folders)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: f.trips.contains(id),
+                title: Text(f.name),
+                onChanged: (v) {
+                  set(() => v == true ? f.trips.add(id) : f.trips.remove(id));
+                  setState(() {});
+                },
+              ),
+            TextButton.icon(
+              onPressed: () async {
+                final n = await _askName('Новая папка');
+                if (n == null || n.isEmpty) return;
+                set(() => _folders.add(_Folder(newId().substring(0, 8), n, {id})));
+                setState(() {});
+              },
+              icon: const Icon(Icons.create_new_folder_outlined),
+              label: const Text('Новая папка'),
+            ),
+          ]),
+          actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Готово'))],
+        ),
+      ),
+    );
+    await _saveFolders();
+  }
+
+  // ---------------- долгое нажатие на беседу ----------------
+
+  void _rowMenu(_Row r) {
+    final s = App.read(context);
+    final id = r.trip.id;
+    final pinned = _pins.contains(id);
+    final fav = _favs.contains(id);
+    final muted = _muted.contains(id);
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            ListTile(title: Text(r.title, style: const TextStyle(fontWeight: FontWeight.w600))),
+            ListTile(
+              leading: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined),
+              title: Text(pinned ? 'Открепить' : 'Закрепить наверху'),
+              onTap: () {
+                Navigator.pop(ctx);
+                if (!pinned && !s.features.check(context, 'home.favorites')) return;
+                setState(() => pinned ? _pins.remove(id) : _pins.add(id));
+                _savePins();
+              },
+            ),
+            ListTile(
+              leading: Icon(fav ? Icons.star : Icons.star_outline),
+              title: Text(fav ? 'Убрать из избранного' : 'В избранное (кружок сверху)'),
+              onTap: () {
+                Navigator.pop(ctx);
+                if (!fav && !s.features.check(context, 'home.favorites')) return;
+                setState(() => fav ? _favs.remove(id) : _favs.add(id));
+                _saveFavs();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.folder_outlined),
+              title: Text(_folders.isEmpty ? 'В папку…' : 'Папки: ${_folders.where((f) => f.trips.contains(id)).map((f) => f.name).join(', ').ifEmpty('нет')}'),
+              onTap: () {
+                Navigator.pop(ctx);
+                if (!s.features.check(context, 'home.folders')) return;
+                _pickFolders(r);
+              },
+            ),
+            if (!r.trip.isNotes)
+              ListTile(
+                leading: Icon(muted ? Icons.notifications_outlined : Icons.notifications_off_outlined),
+                title: Text(muted ? 'Включить звук' : 'Без звука'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  await _repo.setMuted(id, !muted);
+                  s.server.poke();
+                },
+              ),
+            ListTile(
+              leading: Icon(r.trip.archived ? Icons.unarchive_outlined : Icons.archive_outlined),
+              title: Text(r.trip.archived ? 'Вернуть из архива' : 'В архив'),
+              onTap: () {
+                Navigator.pop(ctx);
+                r.trip.archived = !r.trip.archived;
+                _repo.updateTrip(r.trip);
+              },
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  // ---------------- экран ----------------
 
   @override
   Widget build(BuildContext context) {
     final s = App.of(context);
     final cs = Theme.of(context).colorScheme;
-    final active = _rows.where((r) => r.trip.phase == 'active').length;
+    final visible = _visible;
+    final favRows = [for (final id in _favs) ..._rows.where((r) => r.trip.id == id)];
+    final tooOld = s.appBuild > 0 && s.features.minBuild > s.appBuild;
     return Scaffold(
       backgroundColor: cs.surface,
       drawer: const _Menu(),
@@ -106,69 +363,126 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         actions: [
+          IconButton(tooltip: 'Мои заметки', icon: const Icon(Icons.bookmark_outline), onPressed: _openNotes),
           IconButton(
             tooltip: 'Контакты',
             icon: const Icon(Icons.people_outline),
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ContactsScreen())),
           ),
-          IconButton(
-            tooltip: 'Присоединиться по QR',
-            icon: const Icon(Icons.qr_code_scanner),
-            onPressed: _join,
-          ),
+          IconButton(tooltip: 'Присоединиться по QR', icon: const Icon(Icons.qr_code_scanner), onPressed: _join),
         ],
       ),
       body: Column(
         children: [
+          if (tooOld || s.features.blocked || s.server.blocked) _ForceBanner(blocked: s.features.blocked || s.server.blocked, updater: s.updater),
           _UpdateBanner(updater: s.updater),
+          if (s.features.notice.isNotEmpty)
+            Material(
+              color: cs.tertiaryContainer,
+              child: ListTile(dense: true, leading: const Icon(Icons.campaign_outlined), title: Text(s.features.notice)),
+            ),
+          if (favRows.isNotEmpty)
+            SizedBox(
+              height: 92,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                children: [for (final r in favRows) _FavCircle(row: r, muted: _muted.contains(r.trip.id), onTap: () => _open(r.trip.id), onLong: () => _rowMenu(r))],
+              ),
+            ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
             child: Row(
               children: [
-                for (final f in [
-                  ('all', 'Все'),
-                  ('active', active > 0 ? 'Активные $active' : 'Активные'),
-                  ('upcoming', 'Предстоящие'),
-                  ('direct', 'Личные'),
-                  ('archive', 'Архив'),
-                ])
+                for (final t in _tabs)
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(f.$2),
-                      selected: _folder == f.$1,
-                      showCheckmark: false,
-                      onSelected: (_) => setState(() => _folder = f.$1),
+                    child: GestureDetector(
+                      onLongPress: t.$1.startsWith('f:') ? () => _folderMenu(_folders.firstWhere((f) => 'f:${f.id}' == t.$1)) : null,
+                      child: ChoiceChip(
+                        label: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Text(t.$2),
+                          if (_tabUnread(t.$1) > 0 && t.$1 != 'all') ...[
+                            const SizedBox(width: 6),
+                            Badge(label: Text('${_tabUnread(t.$1)}'), backgroundColor: cs.primary, textColor: cs.onPrimary),
+                          ],
+                        ]),
+                        selected: _tab == t.$1,
+                        showCheckmark: false,
+                        onSelected: (_) => setState(() => _tab = t.$1),
+                      ),
                     ),
                   ),
+                ActionChip(avatar: const Icon(Icons.create_new_folder_outlined, size: 18), label: const Text('Папка'), onPressed: _newFolder),
               ],
             ),
           ),
           Expanded(
-            child: _visible.isEmpty
-                ? _Empty(onCreate: _create, onJoin: _join)
-                : ListView.separated(
-                    padding: const EdgeInsets.only(bottom: 96),
-                    itemCount: _visible.length,
-                    separatorBuilder: (_, __) => const Divider(height: 1, indent: 82),
-                    itemBuilder: (_, i) => _TripTile(row: _visible[i], muted: _muted.contains(_visible[i].trip.id)),
-                  ),
+            child: !_loaded
+                ? const SizedBox.shrink()
+                : visible.isEmpty
+                    ? (_rows.isEmpty
+                        ? _Empty(onCreate: _create, onJoin: _join)
+                        : Center(child: Text('Здесь пусто', style: TextStyle(color: cs.onSurfaceVariant))))
+                    : ReorderableListView.builder(
+                        buildDefaultDragHandles: false,
+                        padding: const EdgeInsets.only(bottom: 96),
+                        itemCount: visible.length,
+                        onReorder: (from, to) {
+                          // перетаскиваются только закреплённые, внутри своей части списка
+                          final pinnedCount = visible.where((r) => _pins.contains(r.trip.id)).length;
+                          if (from >= pinnedCount) return;
+                          if (to > from) to--;
+                          to = to.clamp(0, pinnedCount - 1);
+                          final ids = [for (final r in visible.take(pinnedCount)) r.trip.id];
+                          final id = ids.removeAt(from);
+                          ids.insert(to, id);
+                          // порядок видимых закреплённых переносим в общий список
+                          final others = _pins.where((p) => !ids.contains(p)).toList();
+                          setState(() => _pins = [...ids, ...others]);
+                          _savePins();
+                        },
+                        itemBuilder: (_, i) {
+                          final r = visible[i];
+                          final pinned = _pins.contains(r.trip.id);
+                          return Column(
+                            key: ValueKey(r.trip.id),
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _TripTile(
+                                row: r,
+                                muted: _muted.contains(r.trip.id),
+                                pinned: pinned,
+                                dragHandle: pinned ? ReorderableDragStartListener(index: i, child: Icon(Icons.drag_handle, color: cs.onSurfaceVariant)) : null,
+                                onLong: () => _rowMenu(r),
+                              ),
+                              const Divider(height: 1, indent: 82),
+                            ],
+                          );
+                        },
+                      ),
           ),
         ],
       ),
       floatingActionButton: _rows.isEmpty
           ? null
-          : FloatingActionButton.extended(
+          : FloatingActionButton(
               onPressed: _choose,
-              icon: const Icon(Icons.add),
-              label: const Text('Поездка'),
+              tooltip: 'Новая беседа',
+              child: const Icon(Icons.edit_outlined),
             ),
     );
   }
 
   void _create() => Navigator.push(context, MaterialPageRoute(builder: (_) => const CreateTripScreen()));
   void _join() => Navigator.push(context, MaterialPageRoute(builder: (_) => const ScanScreen()));
+
+  Future<void> _newGroup() async {
+    if (!App.read(context).features.check(context, 'groups')) return;
+    final id = await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => const CreateGroupScreen()));
+    if (id != null && mounted) _open(id);
+  }
 
   void _choose() {
     showModalBottomSheet(
@@ -177,18 +491,35 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
-            leading: const Icon(Icons.add_circle_outline),
-            title: const Text('Создать поездку'),
-            subtitle: const Text('Вы организатор, пригласите остальных по QR'),
+            leading: const Icon(Icons.luggage_outlined),
+            title: const Text('Новая поездка'),
+            subtitle: const Text('Даты, маршрут, карта, траты; люди — из групп, контактов или по QR'),
             onTap: () {
               Navigator.pop(ctx);
               _create();
             },
           ),
           ListTile(
+            leading: const Icon(Icons.groups_2_outlined),
+            title: const Text('Новая группа'),
+            subtitle: const Text('Постоянная: семья, друзья, команда — чат, фото, звонки'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _newGroup();
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.person_outline),
+            title: const Text('Написать лично'),
+            subtitle: const Text('Из контактов или пригласить в Roamly'),
+            onTap: () {
+              Navigator.pop(ctx);
+              Navigator.push(context, MaterialPageRoute(builder: (_) => const ContactsScreen()));
+            },
+          ),
+          ListTile(
             leading: const Icon(Icons.qr_code_scanner),
-            title: const Text('Присоединиться'),
-            subtitle: const Text('Отсканируйте QR-код организатора'),
+            title: const Text('Присоединиться по QR'),
             onTap: () {
               Navigator.pop(ctx);
               _join();
@@ -196,6 +527,69 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(height: 8),
         ]),
+      ),
+    );
+  }
+}
+
+extension _IfEmpty on String {
+  String ifEmpty(String v) => isEmpty ? v : this;
+}
+
+/// Кружок в ряду «Избранное».
+class _FavCircle extends StatelessWidget {
+  const _FavCircle({required this.row, required this.muted, required this.onTap, required this.onLong});
+  final _Row row;
+  final bool muted;
+  final VoidCallback onTap;
+  final VoidCallback onLong;
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: onTap,
+      onLongPress: onLong,
+      child: SizedBox(
+        width: 68,
+        child: Column(children: [
+          Badge(
+            isLabelVisible: row.unread > 0,
+            label: Text('${row.unread}'),
+            backgroundColor: muted ? cs.onSurfaceVariant : cs.primary,
+            textColor: cs.onPrimary,
+            child: chatIcon(row.trip, row.title, device: row.peerDevice, size: 54),
+          ),
+          const SizedBox(height: 4),
+          Text(row.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Приложение устарело (минимальная версия в админке) или телефон заблокирован.
+class _ForceBanner extends StatelessWidget {
+  const _ForceBanner({required this.blocked, required this.updater});
+  final bool blocked;
+  final Updater updater;
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: cs.errorContainer,
+      child: ListTile(
+        leading: Icon(blocked ? Icons.block : Icons.system_update, color: cs.onErrorContainer),
+        title: Text(blocked ? 'Телефон заблокирован администрацией Roamly' : 'Эта версия устарела — обновите приложение',
+            style: TextStyle(color: cs.onErrorContainer, fontWeight: FontWeight.w600)),
+        subtitle: blocked ? Text('Связь через сервер отключена. Рядом по-прежнему работает.', style: TextStyle(color: cs.onErrorContainer)) : null,
+        trailing: blocked
+            ? null
+            : FilledButton(
+                onPressed: () async {
+                  if (await updater.check(force: true)) updater.install();
+                },
+                child: const Text('Обновить'),
+              ),
       ),
     );
   }
@@ -246,13 +640,13 @@ String dateRange(DateTime a, DateTime b) {
 }
 
 class _TripTile extends StatelessWidget {
-  const _TripTile({required this.row, this.muted = false});
+  const _TripTile({required this.row, this.muted = false, this.pinned = false, this.dragHandle, required this.onLong});
   final _Row row;
   final bool muted;
+  final bool pinned;
+  final Widget? dragHandle;
+  final VoidCallback onLong;
 
-  Widget _mutedIcon(String tripId, ColorScheme cs) => muted
-      ? Padding(padding: const EdgeInsets.only(right: 4), child: Icon(Icons.notifications_off_outlined, size: 16, color: cs.onSurfaceVariant))
-      : const SizedBox.shrink();
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -263,46 +657,45 @@ class _TripTile extends StatelessWidget {
         : DateUtils.isSameDay(last.created, DateTime.now())
             ? DateFormat('HH:mm').format(last.created)
             : DateFormat('d MMM', 'ru').format(last.created);
-    if (t.isDirect) {
-      final name = row.peer ?? t.name;
-      return ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        leading: Avatar(name, size: 54),
-        title: Row(children: [
-          Expanded(child: Text(name, style: const TextStyle(fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis)),
-          _mutedIcon(t.id, cs),
-          Text(when, style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
-        ]),
-        subtitle: Text(last?.text ?? 'Личный чат', maxLines: 1, overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: cs.onSurface.withValues(alpha: 0.75))),
-        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TripScreen(tripId: t.id))),
-      );
-    }
-    final phase = switch (t.phase) {
-      'active' => 'идёт',
-      'upcoming' => 'через ${t.start.difference(DateTime.now()).inDays + 1} дн.',
-      'past' => 'завершена',
-      _ => 'в архиве',
+    final String? info = switch (t.kind) {
+      0 => '${dateRange(t.start, t.end)} · ${switch (t.phase) {
+          'active' => 'идёт',
+          'upcoming' => 'через ${t.start.difference(DateTime.now()).inDays + 1} дн.',
+          'past' => 'завершена',
+          _ => 'в архиве',
+        }} · ${row.members} уч.',
+      2 => 'группа · ${row.members} уч.',
+      _ => null,
     };
     return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-      leading: CircleAvatar(
-        radius: 27,
-        backgroundColor: tripColor(t.type),
-        child: Icon(tripIcon(t.type), color: Colors.white),
-      ),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      leading: chatIcon(t, row.title, device: row.peerDevice, size: 54),
       title: Row(children: [
-        Expanded(child: Text(t.name, style: const TextStyle(fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis)),
-        _mutedIcon(t.id, cs),
-        Text(when, style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+        Expanded(child: Text(row.title, style: const TextStyle(fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis)),
+        if (muted) Padding(padding: const EdgeInsets.only(right: 4), child: Icon(Icons.notifications_off_outlined, size: 16, color: cs.onSurfaceVariant)),
+        Text(when, style: TextStyle(fontSize: 13, color: row.unread > 0 && !muted ? cs.primary : cs.onSurfaceVariant)),
       ]),
-      subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('${dateRange(t.start, t.end)} · $phase · ${row.members} уч.',
-            style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
-        if (last != null)
-          Text(last.text, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: cs.onSurface.withValues(alpha: 0.75))),
+      subtitle: Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            if (info != null) Text(info, style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+            Text(last?.text ?? (t.isDirect ? 'Личный чат' : ''), maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: cs.onSurface.withValues(alpha: 0.75))),
+          ]),
+        ),
+        if (row.unread > 0)
+          Container(
+            margin: const EdgeInsets.only(left: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: BoxDecoration(color: muted ? cs.onSurfaceVariant : cs.primary, borderRadius: BorderRadius.circular(12)),
+            child: Text('${row.unread}', style: TextStyle(color: cs.onPrimary, fontSize: 12, fontWeight: FontWeight.w600)),
+          )
+        else if (pinned)
+          Padding(padding: const EdgeInsets.only(left: 6), child: Icon(Icons.push_pin, size: 16, color: cs.onSurfaceVariant)),
       ]),
+      trailing: dragHandle,
       onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TripScreen(tripId: t.id))),
+      onLongPress: onLong,
     );
   }
 }
@@ -321,10 +714,20 @@ class _Menu extends StatelessWidget {
             color: cs.primary,
             padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 24, 20, 18),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Avatar(s.myName, size: 56),
+              GestureDetector(
+                onTap: () => editAvatar(context),
+                child: Stack(children: [
+                  Avatar(s.myName, size: 56, device: s.repo.deviceId),
+                  Positioned(
+                    right: 0,
+                    bottom: 0,
+                    child: CircleAvatar(radius: 10, backgroundColor: cs.onPrimary, child: Icon(Icons.photo_camera, size: 12, color: cs.primary)),
+                  ),
+                ]),
+              ),
               const SizedBox(height: 12),
               Text(s.myName, style: TextStyle(color: cs.onPrimary, fontSize: 17, fontWeight: FontWeight.w600)),
-              Text('Free · тестовая сборка', style: TextStyle(color: cs.onPrimary.withValues(alpha: 0.8), fontSize: 13)),
+              Text(s.features.mePremium ? 'Premium' : 'Free · тестовая сборка', style: TextStyle(color: cs.onPrimary.withValues(alpha: 0.8), fontSize: 13)),
             ]),
           ),
           Padding(
@@ -345,7 +748,7 @@ class _Menu extends StatelessWidget {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
-            child: Text('Пока влияет только на подсказки: связь появится в следующей сборке.',
+            child: Text('«Роуминг» — без интернета: только телефоны рядом. «Экономия» и «Только важное» — меньше трафика на вложения.',
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           ),
           const Divider(height: 24),
@@ -367,7 +770,7 @@ class _Menu extends StatelessWidget {
                 subtitle: Text(u.error ??
                     (u.available != null
                         ? 'Есть версия ${u.available!.version}'
-                        : (u.current.isEmpty ? 'Установлена 0.8.1' : 'Установлена ${u.current} — последняя'))),
+                        : (u.current.isEmpty ? 'Установлена 0.11.0' : 'Установлена ${u.current} — последняя'))),
                 onTap: () async {
                   final has = await u.check(force: true);
                   if (has) {
@@ -411,10 +814,25 @@ class _Menu extends StatelessWidget {
               if (v != null && v.trim().isNotEmpty) s.setName(v);
             },
           ),
+          ListTile(
+            leading: const Icon(Icons.account_circle_outlined),
+            title: const Text('Аватарка'),
+            onTap: () => editAvatar(context),
+          ),
+          ListTile(
+            leading: const Icon(Icons.badge_outlined),
+            title: const Text('Мой ID'),
+            subtitle: Text(s.repo.deviceId, style: const TextStyle(fontSize: 12)),
+            trailing: const Icon(Icons.copy, size: 18),
+            onTap: () {
+              Clipboard.setData(ClipboardData(text: s.repo.deviceId));
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('ID скопирован — его спросит поддержка')));
+            },
+          ),
           const Divider(height: 24),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-            child: Text('Roamly offline 0.8.1 · данные на телефонах, сервер только передаёт',
+            child: Text('Roamly offline 0.11.0 · данные на телефонах, сервер только передаёт',
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           ),
         ],

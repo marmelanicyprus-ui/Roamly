@@ -1,0 +1,267 @@
+// Люди из групп и контактов: выбрать для новой поездки или группы и пригласить автоматически.
+// Приглашение уходит зашифрованным ключом телефона человека через общую беседу (как личный чат),
+// человек попадает в поездку сам, без QR. Кого пока нельзя пригласить так (нет ключа) — добавляется
+// по имени, а позвать можно по QR.
+import 'package:flutter/material.dart';
+
+import '../app_state.dart';
+import '../data.dart';
+import '../theme.dart';
+
+class Person {
+  final String name;
+  final String? device;
+  final String? pub;
+  final String? viaTrip; // беседа, через которую отправим приглашение
+  final String? viaMember;
+  Person(this.name, this.device, this.pub, this.viaTrip, this.viaMember);
+  bool get canInvite => device != null && pub != null && viaTrip != null && viaMember != null;
+  String get key => device ?? 'name:${name.toLowerCase()}';
+}
+
+class _Group {
+  final Trip trip;
+  final List<Person> people;
+  _Group(this.trip, this.people);
+}
+
+/// Выбор людей: группы целиком или по одному, и контакты.
+Future<List<Person>?> pickPeople(BuildContext context, {Set<String> exclude = const {}, String title = 'Из групп и контактов'}) async {
+  final s = App.read(context);
+  final repo = s.repo;
+  final groups = <_Group>[];
+  for (final t in await repo.trips()) {
+    if (!t.isGroup || t.archived) continue;
+    final b = await repo.bundle(t.id);
+    groups.add(_Group(t, [
+      for (final m in b.members)
+        if (!m.isMe && m.device != repo.deviceId) Person(m.name, m.device, m.pub, t.id, m.id),
+    ]));
+  }
+  final contacts = [
+    for (final c in await repo.contacts())
+      if (c.device != null) Person(c.name, c.device, c.pub, c.inviteTrip, c.inviteMember),
+  ];
+  if (!context.mounted) return null;
+  return Navigator.push<List<Person>>(
+    context,
+    MaterialPageRoute(builder: (_) => _PickPeopleScreen(groups: groups, contacts: contacts, exclude: exclude, title: title)),
+  );
+}
+
+class _PickPeopleScreen extends StatefulWidget {
+  const _PickPeopleScreen({required this.groups, required this.contacts, required this.exclude, required this.title});
+  final List<_Group> groups;
+  final List<Person> contacts;
+  final Set<String> exclude;
+  final String title;
+  @override
+  State<_PickPeopleScreen> createState() => _PickPeopleScreenState();
+}
+
+class _PickPeopleScreenState extends State<_PickPeopleScreen> {
+  final Map<String, Person> _sel = {};
+
+  void _toggle(Person p, bool on) => setState(() => on ? _sel[p.key] = p : _sel.remove(p.key));
+
+  Widget _tile(Person p) {
+    final done = widget.exclude.contains(p.key);
+    return CheckboxListTile(
+      value: done || _sel.containsKey(p.key),
+      onChanged: done ? null : (v) => _toggle(p, v ?? false),
+      secondary: Avatar(p.name, size: 36, device: p.device),
+      title: Text(p.name),
+      subtitle: Text(done ? 'уже участник' : p.canInvite ? 'получит приглашение сам' : 'позвать по QR'),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title)),
+      body: ListView(padding: const EdgeInsets.only(bottom: 96), children: [
+        if (widget.groups.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+            child: Text('Группы', style: TextStyle(fontWeight: FontWeight.w600, color: cs.primary)),
+          ),
+        for (final g in widget.groups)
+          ExpansionTile(
+            leading: const CircleAvatar(backgroundColor: Color(0xFF7C3AED), child: Icon(Icons.groups_2_outlined, color: Colors.white)),
+            title: Text(g.trip.name),
+            subtitle: Text('${g.people.length} чел.'),
+            trailing: TextButton(
+              onPressed: () => setState(() {
+                for (final p in g.people) {
+                  if (!widget.exclude.contains(p.key)) _sel[p.key] = p;
+                }
+              }),
+              child: const Text('Всю группу'),
+            ),
+            children: [for (final p in g.people) _tile(p)],
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Text('Контакты', style: TextStyle(fontWeight: FontWeight.w600, color: cs.primary)),
+        ),
+        for (final p in widget.contacts) _tile(p),
+        if (widget.contacts.isEmpty && widget.groups.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text('Пока никого нет. Люди появятся из общих поездок, групп и личных чатов.',
+                textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
+          ),
+      ]),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+            onPressed: _sel.isEmpty ? null : () => Navigator.pop(context, _sel.values.toList()),
+            child: Text(_sel.isEmpty ? 'Выберите людей' : 'Добавить: ${_sel.length}'),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Разослать приглашения тем, кого добавили в беседу [tripId]: memberId → человек.
+/// Возвращает, скольким ушло (остальных — по QR).
+Future<int> invitePeople(AppState s, String tripId, Map<String, Person> added) async {
+  final b = await s.repo.bundle(tripId);
+  var n = 0;
+  for (final e in added.entries) {
+    final p = e.value;
+    if (!p.canInvite) continue;
+    try {
+      await s.direct.inviteInto(b, viaTripId: p.viaTrip!, viaMemberId: p.viaMember!, you: e.key);
+      n++;
+    } catch (err) {
+      debugPrint('invite ${p.name}: $err');
+    }
+  }
+  return n;
+}
+
+/// Добавить людей в уже существующую поездку или группу.
+Future<void> addPeopleTo(BuildContext context, TripBundle b) async {
+  final s = App.read(context);
+  final messenger = ScaffoldMessenger.of(context);
+  final have = {for (final m in b.members) m.device ?? 'name:${m.name.toLowerCase()}'};
+  final people = await pickPeople(context, exclude: have, title: 'Добавить в «${b.trip.name}»');
+  if (people == null || people.isEmpty) return;
+  final members = <Member>[], wallets = <Wallet>[];
+  final added = <String, Person>{};
+  for (final p in people) {
+    final w = Wallet(id: newId(), tripId: b.trip.id, name: 'Кошелёк: ${p.name}');
+    final m = Member(id: newId(), tripId: b.trip.id, name: p.name, isChild: false, walletId: w.id, device: p.device, pub: p.pub);
+    wallets.add(w);
+    members.add(m);
+    added[m.id] = p;
+  }
+  await s.repo.publishRoster(b.trip.id, members, wallets);
+  final n = await invitePeople(s, b.trip.id, added);
+  messenger.showSnackBar(SnackBar(
+    content: Text(n == people.length ? 'Добавлено: ${people.length}. Приглашения ушли' : 'Добавлено: ${people.length}, приглашения ушли $n. Остальных позовите по QR'),
+  ));
+}
+
+/// Новая постоянная группа: название и люди.
+class CreateGroupScreen extends StatefulWidget {
+  const CreateGroupScreen({super.key});
+  @override
+  State<CreateGroupScreen> createState() => _CreateGroupScreenState();
+}
+
+class _CreateGroupScreenState extends State<CreateGroupScreen> {
+  final _name = TextEditingController();
+  final List<Person> _people = [];
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _add() async {
+    final more = await pickPeople(context, exclude: {for (final p in _people) p.key}, title: 'Кто в группе');
+    if (more != null) setState(() => _people.addAll(more));
+  }
+
+  Future<void> _create() async {
+    final name = _name.text.trim();
+    if (name.isEmpty || _busy) return;
+    setState(() => _busy = true);
+    final s = App.read(context);
+    final nav = Navigator.of(context);
+    final id = newId();
+    final now = DateTime.now();
+    final trip = Trip(id: id, name: name, type: TripType.hike, start: now, end: now.add(const Duration(days: 36500)), created: now, kind: 2);
+    final myW = Wallet(id: newId(), tripId: id, name: 'Кошелёк: ${s.myName}');
+    final me = Member(id: newId(), tripId: id, name: s.myName, isChild: false, walletId: myW.id, isMe: true, device: s.repo.deviceId);
+    final wallets = [myW], members = [me];
+    final added = <String, Person>{};
+    for (final p in _people) {
+      final w = Wallet(id: newId(), tripId: id, name: 'Кошелёк: ${p.name}');
+      final m = Member(id: newId(), tripId: id, name: p.name, isChild: false, walletId: w.id, device: p.device, pub: p.pub);
+      wallets.add(w);
+      members.add(m);
+      added[m.id] = p;
+    }
+    await s.repo.createTrip(trip, wallets, members, systemText: 'Группа «$name» создана');
+    await invitePeople(s, id, added);
+    nav.pop(id);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Новая группа')),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        TextField(
+          controller: _name,
+          autofocus: true,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(labelText: 'Название', hintText: 'Например, Семья или Samba'),
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 8),
+        Text('Постоянная группа — те же люди годами: чат, «Важное», фото и звонки, без дат и маршрута. '
+            'Из группы удобно собирать поездки.', style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+        const SizedBox(height: 16),
+        Row(children: [
+          Expanded(child: Text('Участники · ${_people.length + 1}', style: const TextStyle(fontWeight: FontWeight.w600))),
+          TextButton.icon(onPressed: _add, icon: const Icon(Icons.person_add_alt), label: const Text('Добавить')),
+        ]),
+        Card(
+          child: Column(children: [
+            ListTile(leading: Avatar(App.of(context).myName, size: 36, device: App.of(context).repo.deviceId), title: Text('${App.of(context).myName} (вы)')),
+            for (final p in _people)
+              ListTile(
+                leading: Avatar(p.name, size: 36, device: p.device),
+                title: Text(p.name),
+                subtitle: Text(p.canInvite ? 'получит приглашение сам' : 'позовите по QR'),
+                trailing: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _people.remove(p))),
+              ),
+          ]),
+        ),
+        const SizedBox(height: 8),
+        Text('Остальных можно позвать по QR из меню группы.', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+      ]),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+            onPressed: _name.text.trim().isEmpty || _busy ? null : _create,
+            child: const Text('Создать группу'),
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -11,6 +11,8 @@ import 'package:record/record.dart';
 import '../app_state.dart';
 import '../calls/call_screen.dart';
 import '../data.dart';
+import '../features.dart';
+import '../sync/nearby_sync.dart' show NearbySync;
 import '../geo/open_in.dart';
 import '../media/media_service.dart';
 import '../media/media_widgets.dart';
@@ -18,6 +20,7 @@ import '../money.dart';
 import '../theme.dart';
 import 'add_expense.dart';
 import 'meeting.dart';
+import 'pick_chat.dart';
 import 'trip.dart' show RepoListener;
 
 const _reactionSet = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '👌'];
@@ -46,6 +49,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
   Map<String, Map<String, String>> _reactions = {};
   Map<String, Poll> _polls = {};
   Map<String, Map<String, List<int>>> _votes = {};
+  bool _hideMedia = false;
   final _text = TextEditingController();
   final _scroll = ScrollController();
 
@@ -87,6 +91,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
     final reactions = await repo.reactions(id);
     final polls = await repo.polls(id);
     final votes = await repo.votes(id);
+    final hide = await repo.hideMedia(id);
     if (!mounted) return;
     setState(() {
       _msgs = msgs;
@@ -99,7 +104,9 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
       _reactions = reactions;
       _polls = polls;
       _votes = votes;
+      _hideMedia = hide;
     });
+    repo.markSeen(id);
     // открыли чат — отметить «прочитано»
     final s = App.read(context);
     s.direct.markRead(widget.b);
@@ -200,7 +207,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
   Future<void> _setMeeting() => editMeeting(context, widget.b);
 
   void _attach() {
-    final direct = widget.b.trip.isDirect;
+    final direct = !widget.b.trip.isTrip;
     showAttachSheet(context, widget.b, channel: widget.channel, extra: [
       if (!direct)
         ListTile(
@@ -220,6 +227,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
             _setMeeting();
           },
         ),
+      if (!widget.b.trip.isNotes)
       ListTile(
         leading: const Icon(Icons.poll_outlined),
         title: const Text('Опрос'),
@@ -348,7 +356,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
       line = p.device == null ? 'нет приложения или ещё не вступил(а)' : 'ещё не доставлено';
       icon = Icons.schedule;
     }
-    return ListTile(leading: Avatar(p.name, size: 36), title: Text(p.name), subtitle: Text(line), trailing: Icon(icon, size: 18));
+    return ListTile(leading: Avatar(p.name, size: 36, device: p.device), title: Text(p.name), subtitle: Text(line), trailing: Icon(icon, size: 18));
   }
 
   // ---------------- меню сообщения ----------------
@@ -413,6 +421,24 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
                   ));
                 },
               ),
+            if (_isPlainText(m) || media != null)
+              ListTile(
+                leading: const Icon(Icons.forward_outlined),
+                title: Text(widget.b.trip.isNotes ? 'Поделиться в поездку или группу' : 'Переслать'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _forward(m, media);
+                },
+              ),
+            if (!mine && m.kind == MsgKind.text && !widget.b.trip.isNotes)
+              ListTile(
+                leading: const Icon(Icons.flag_outlined),
+                title: const Text('Пожаловаться'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _report(m);
+                },
+              ),
             if (mine && _isPlainText(m))
               ListTile(
                 leading: const Icon(Icons.edit_outlined),
@@ -457,6 +483,54 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
         ),
       ),
     );
+  }
+
+  Future<void> _forward(Message m, Media? media) async {
+    final s = App.read(context);
+    if (!s.features.check(context, 'chat.forward')) return;
+    final messenger = ScaffoldMessenger.of(context);
+    final to = await pickChat(context, except: widget.b.trip.id, title: widget.b.trip.isNotes ? 'Поделиться в…' : 'Переслать в…');
+    if (to == null) return;
+    final author = widget.b.member(m.authorId);
+    try {
+      await repo.forward(m, media, to.id, fromName: author == null || author.isMe ? null : author.name);
+      messenger.showSnackBar(SnackBar(content: Text('Отправлено в «${to.name}»')));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('$e')));
+    }
+  }
+
+  Future<void> _report(Message m) async {
+    const reasons = ['Спам или реклама', 'Оскорбления, угрозы', 'Мошенничество', 'Недопустимое содержимое', 'Другое'];
+    final reason = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const ListTile(
+            title: Text('Пожаловаться', style: TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: Text('Текст этого сообщения уйдёт администрации Roamly. Остальную переписку никто не увидит.'),
+          ),
+          for (final r in reasons) ListTile(title: Text(r), onTap: () => Navigator.pop(ctx, r)),
+        ]),
+      ),
+    );
+    if (reason == null || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    final author = widget.b.member(m.authorId);
+    try {
+      await sendReport(
+        dev: repo.deviceId,
+        tripHash: NearbySync.tripHash(widget.b.trip.id),
+        reason: reason,
+        text: m.text,
+        author: author?.name ?? '',
+        authorDev: author?.device,
+      );
+      messenger.showSnackBar(const SnackBar(content: Text('Жалоба отправлена. Спасибо!')));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Не отправилось (нужен интернет): $e')));
+    }
   }
 
   Future<void> _confirmDelete(Message m) async {
@@ -506,7 +580,13 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final t = widget.b.trip;
     final q = _query;
-    final shown = q.isEmpty ? _msgs : _msgs.where((m) => m.text.toLowerCase().contains(q)).toList();
+    final base = _hideMedia
+        ? _msgs.where((m) {
+            final md = _mediaOf(m);
+            return md == null || md.kind == MediaKind.voice || md.kind == MediaKind.file;
+          }).toList()
+        : _msgs;
+    final shown = q.isEmpty ? base : base.where((m) => m.text.toLowerCase().contains(q)).toList();
     final items = shown.reversed.toList();
     final suggestions = _recording ? <Member>[] : _mentionSuggestions;
     return Container(
@@ -529,6 +609,22 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
                   ),
                 IconButton(icon: const Icon(Icons.edit_outlined), tooltip: 'Изменить', onPressed: _setMeeting),
               ]),
+            ),
+          ),
+        if (_hideMedia && q.isEmpty)
+          Material(
+            color: cs.surfaceContainerHighest,
+            child: InkWell(
+              onTap: () => repo.setHideMedia(t.id, false),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                child: Row(children: [
+                  Icon(Icons.hide_image_outlined, size: 18, color: cs.onSurfaceVariant),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text('Фото и видео скрыты — смотрите во вкладке «Фото»', style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant))),
+                  Text('Показать', style: TextStyle(fontSize: 13, color: cs.primary, fontWeight: FontWeight.w600)),
+                ]),
+              ),
             ),
           ),
         if (q.isNotEmpty)
@@ -559,7 +655,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
               for (final m in suggestions)
                 ListTile(
                   dense: true,
-                  leading: Avatar(m.name, size: 28),
+                  leading: Avatar(m.name, size: 28, device: m.device),
                   title: Text(m.name),
                   onTap: () => _insertMention(m),
                 ),
@@ -745,7 +841,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
         child: ListView(shrinkWrap: true, children: [
           for (final e in r.entries)
             ListTile(
-              leading: Avatar(widget.b.member(e.key)?.name ?? '?', size: 32),
+              leading: Avatar(widget.b.member(e.key)?.name ?? "?", size: 32, device: widget.b.member(e.key)?.device),
               title: Text(widget.b.member(e.key)?.name ?? '—'),
               trailing: Text(e.value, style: const TextStyle(fontSize: 22)),
             ),
@@ -819,7 +915,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
           for (final e in votes.entries)
             if (e.value.isNotEmpty)
               ListTile(
-                leading: Avatar(widget.b.member(e.key)?.name ?? '?', size: 32),
+                leading: Avatar(widget.b.member(e.key)?.name ?? "?", size: 32, device: widget.b.member(e.key)?.device),
                 title: Text(widget.b.member(e.key)?.name ?? '—'),
                 subtitle: Text([for (final i in e.value) if (i < p.options.length) p.options[i]].join(', ')),
               ),
@@ -904,11 +1000,10 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
     } else {
       body = _richText(m.text, cs);
     }
-    return Align(
-      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: GestureDetector(
+    final showAvatar = !mine && !widget.b.trip.isDirect && !widget.b.trip.isNotes;
+    final bubble = GestureDetector(
         onLongPress: () => _messageMenu(m, mine),
-        onTap: mine && poll == null ? () => _showStatus(m) : null,
+        onTap: mine && poll == null && !widget.b.trip.isNotes ? () => _showStatus(m) : null,
         child: Container(
           constraints: const BoxConstraints(maxWidth: 290),
           margin: const EdgeInsets.symmetric(vertical: 3),
@@ -934,7 +1029,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
               child: Row(mainAxisSize: MainAxisSize.min, children: [
                 if (m.edited > 0) Text('изменено · ', style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
                 Text(time, style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
-                if (mine) ...[
+                if (mine && !widget.b.trip.isNotes) ...[
                   const SizedBox(width: 4),
                   _statusIcon(m, cs),
                 ],
@@ -942,7 +1037,15 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
             ),
           ]),
         ),
-      ),
+      );
+    return Align(
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: showAvatar
+          ? Row(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Padding(padding: const EdgeInsets.only(right: 6, bottom: 4), child: Avatar(author?.name ?? '?', size: 30, device: author?.device)),
+              Flexible(child: bubble),
+            ])
+          : bubble,
     );
   }
 }

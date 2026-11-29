@@ -211,7 +211,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                         for (final m in b.members)
                           DropdownMenuItem(
                             value: m.id,
-                            child: Row(children: [Avatar(m.name, size: 26), const SizedBox(width: 8), Text(m.isMe ? '${m.name} (вы)' : m.name)]),
+                            child: Row(children: [Avatar(m.name, size: 26, device: m.device), const SizedBox(width: 8), Text(m.isMe ? '${m.name} (вы)' : m.name)]),
                           ),
                       ],
                       onChanged: (v) => setState(() => _payer = v),

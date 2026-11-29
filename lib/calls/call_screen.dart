@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -49,6 +51,10 @@ class _CallScreenState extends State<CallScreen> {
         await room.localParticipant?.setCameraEnabled(true);
         _cam = true;
       }
+      // видеозвонок — громкая связь, голосовой — тоже громко по умолчанию (можно переключить)
+      try {
+        await Hardware.instance.setSpeakerphoneOn(_speaker);
+      } catch (_) {}
     } catch (e) {
       _error = 'Не удалось подключиться: $e';
     }
@@ -56,7 +62,9 @@ class _CallScreenState extends State<CallScreen> {
   }
 
   void _onRoom() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    if (_controls && _hideTimer == null) _autoHide();
   }
 
   Future<void> _toggleMic() async {
@@ -79,6 +87,7 @@ class _CallScreenState extends State<CallScreen> {
 
   @override
   void dispose() {
+    _hideTimer?.cancel();
     if (_s.calls.activeRoom == widget.room) _s.calls.activeRoom = null;
     _room?.removeListener(_onRoom);
     _room?.disconnect();
@@ -86,79 +95,204 @@ class _CallScreenState extends State<CallScreen> {
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final room = _room;
-    final tiles = <Widget>[];
-    if (room != null) {
-      final me = room.localParticipant;
-      if (me != null) tiles.add(_tile(me, 'Вы'));
-      for (final p in room.remoteParticipants.values) {
-        tiles.add(_tile(p, p.name.isNotEmpty ? p.name : p.identity));
-      }
-    }
-    final others = room?.remoteParticipants.length ?? 0;
-    return Scaffold(
-      backgroundColor: const Color(0xFF101816),
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        foregroundColor: Colors.white,
-        title: Text(widget.title),
-        automaticallyImplyLeading: false,
-      ),
-      body: SafeArea(
-        child: Column(children: [
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(
-              _error ??
-                  (_connecting
-                      ? 'Подключаюсь…'
-                      : others == 0
-                          ? 'Ждём остальных…'
-                          : 'В звонке: ${others + 1}'),
-              style: const TextStyle(color: Colors.white70),
-              textAlign: TextAlign.center,
-            ),
-          ),
-          Expanded(
-            child: GridView.count(
-              crossAxisCount: tiles.length <= 1 ? 1 : 2,
-              padding: const EdgeInsets.all(8),
-              mainAxisSpacing: 8,
-              crossAxisSpacing: 8,
-              childAspectRatio: tiles.length <= 2 ? 0.75 : 1,
-              children: tiles,
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-            child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-              _round(_mic ? Icons.mic : Icons.mic_off, _mic ? 'Выключить микрофон' : 'Включить микрофон', _toggleMic),
-              _round(_cam ? Icons.videocam : Icons.videocam_off, _cam ? 'Выключить камеру' : 'Включить камеру', _toggleCam),
-              _round(Icons.call_end, 'Завершить', _hangUp, color: sosColor(context)),
-            ]),
-          ),
-        ]),
-      ),
-    );
+  // ---------------- вид как в мессенджерах ----------------
+  bool _controls = true; // кнопки видны; нажатие на экран прячет/показывает
+  Timer? _hideTimer;
+  bool _swapped = false; // вдвоём: нажатие на маленькое окно меняет местами
+  Offset? _pip; // где маленькое окно (перетаскивается)
+  bool _speaker = true;
+  bool _front = true;
+
+  void _tapScreen() {
+    setState(() => _controls = !_controls);
+    _autoHide();
   }
 
-  Widget _tile(Participant p, String name) {
-    final video = p.videoTrackPublications.map((t) => t.track).whereType<VideoTrack>().firstOrNull;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
+  void _autoHide() {
+    _hideTimer?.cancel();
+    if (!_controls || !_anyVideo) return;
+    _hideTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted) setState(() => _controls = false);
+    });
+  }
+
+  bool get _anyVideo {
+    final r = _room;
+    if (r == null) return false;
+    return <Participant>[if (r.localParticipant != null) r.localParticipant!, ...r.remoteParticipants.values].any((p) => _videoOf(p) != null);
+  }
+
+  VideoTrack? _videoOf(Participant p) =>
+      p.videoTrackPublications.where((t) => !t.muted).map((t) => t.track).whereType<VideoTrack>().firstOrNull;
+
+  Future<void> _toggleSpeaker() async {
+    _speaker = !_speaker;
+    try {
+      await Hardware.instance.setSpeakerphoneOn(_speaker);
+    } catch (_) {}
+    setState(() {});
+  }
+
+  Future<void> _flipCamera() async {
+    final t = _room?.localParticipant?.videoTrackPublications.map((p) => p.track).whereType<LocalVideoTrack>().firstOrNull;
+    if (t == null) return;
+    _front = !_front;
+    try {
+      await t.setCameraPosition(_front ? CameraPosition.front : CameraPosition.back);
+    } catch (_) {}
+    setState(() {});
+  }
+
+  String _nameOf(Participant p) => p is LocalParticipant ? 'Вы' : (p.name.isNotEmpty ? p.name : 'Участник');
+
+  /// Плитка участника: видео или аватарка; говорящий подсвечен.
+  Widget _view(Participant p, {bool small = false, bool label = true}) {
+    final video = _videoOf(p);
+    final name = _nameOf(p);
+    final avatarName = p is LocalParticipant ? _s.myName : name;
+    return Container(
+      decoration: BoxDecoration(
         color: const Color(0xFF1E2A27),
-        child: Stack(fit: StackFit.expand, children: [
-          if (video != null) VideoTrackRenderer(video) else Center(child: Avatar(name, size: 72)),
+        borderRadius: BorderRadius.circular(small ? 14 : 0),
+        border: p.isSpeaking ? Border.all(color: const Color(0xFF2BB3A3), width: 3) : null,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(fit: StackFit.expand, children: [
+        if (video != null)
+          VideoTrackRenderer(video, fit: VideoViewFit.cover)
+        else
+          Center(
+            child: Container(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                boxShadow: p.isSpeaking ? [const BoxShadow(color: Color(0xFF2BB3A3), blurRadius: 18, spreadRadius: 4)] : null,
+              ),
+              child: Avatar(avatarName, size: small ? 48 : 96, device: p.identity),
+            ),
+          ),
+        if (label && !small)
           Positioned(
-            left: 8,
-            bottom: 8,
+            left: 10,
+            bottom: 10,
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(8)),
-              child: Text(name, style: const TextStyle(color: Colors.white, fontSize: 13)),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                if (!p.isMicrophoneEnabled()) const Padding(padding: EdgeInsets.only(right: 4), child: Icon(Icons.mic_off, size: 14, color: Colors.white)),
+                Text(name, style: const TextStyle(color: Colors.white, fontSize: 13)),
+              ]),
+            ),
+          ),
+      ]),
+    );
+  }
+
+  /// Голосовой звонок: аватарки, говорящий подсвечен.
+  Widget _audioGrid(List<Participant> all) => Center(
+        child: Wrap(spacing: 24, runSpacing: 24, alignment: WrapAlignment.center, children: [
+          for (final p in all)
+            Column(mainAxisSize: MainAxisSize.min, children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(color: p.isSpeaking ? const Color(0xFF2BB3A3) : Colors.transparent, width: 3),
+                ),
+                child: Avatar(p is LocalParticipant ? _s.myName : _nameOf(p), size: all.length <= 2 ? 110 : 76, device: p.identity),
+              ),
+              const SizedBox(height: 8),
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                if (!p.isMicrophoneEnabled()) const Icon(Icons.mic_off, size: 14, color: Colors.white70),
+                Text(' ${_nameOf(p)}', style: const TextStyle(color: Colors.white)),
+              ]),
+            ]),
+        ]),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final room = _room;
+    final me = room?.localParticipant;
+    final remotes = room?.remoteParticipants.values.toList() ?? <RemoteParticipant>[];
+    final all = <Participant>[if (me != null) me, ...remotes];
+    final size = MediaQuery.of(context).size;
+    final status = _error ??
+        (_connecting
+            ? 'Подключаюсь…'
+            : remotes.isEmpty
+                ? 'Ждём остальных…'
+                : remotes.length == 1
+                    ? (_anyVideo ? '' : 'Идёт звонок')
+                    : 'В звонке: ${remotes.length + 1}');
+
+    Widget stage;
+    if (!_anyVideo || me == null) {
+      stage = _audioGrid(all);
+    } else if (remotes.length <= 1) {
+      // вдвоём: собеседник на весь экран, я — маленьким окошком (нажатие меняет местами)
+      final Participant big = remotes.isEmpty ? me : (_swapped ? me : remotes.first);
+      final Participant? small = remotes.isEmpty ? null : (_swapped ? remotes.first : me);
+      stage = Stack(children: [
+        Positioned.fill(child: _view(big, label: remotes.isNotEmpty)),
+        if (small != null) _pipWindow(small, size),
+      ]);
+    } else {
+      // группа: сетка собеседников, я — маленьким окошком
+      final cols = remotes.length <= 2 ? 1 : 2;
+      stage = Stack(children: [
+        Positioned.fill(
+          child: GridView.count(
+            crossAxisCount: cols,
+            padding: EdgeInsets.zero,
+            mainAxisSpacing: 2,
+            crossAxisSpacing: 2,
+            childAspectRatio: cols == 1 ? size.width / ((size.height - 1) / remotes.length) : (size.width / 2) / (size.height / ((remotes.length + 1) ~/ 2)),
+            children: [for (final p in remotes) _view(p)],
+          ),
+        ),
+        _pipWindow(me, size),
+      ]);
+    }
+
+    return Scaffold(
+      backgroundColor: const Color(0xFF101816),
+      body: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _tapScreen,
+        child: Stack(children: [
+          Positioned.fill(child: stage),
+          // шапка
+          AnimatedPositioned(
+            duration: const Duration(milliseconds: 200),
+            top: _controls ? 0 : -140,
+            left: 0,
+            right: 0,
+            child: Container(
+              padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + 12, 16, 16),
+              decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Colors.black54, Colors.transparent])),
+              child: Column(children: [
+                Text(widget.title, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w600), textAlign: TextAlign.center),
+                if (status.isNotEmpty) Text(status, style: const TextStyle(color: Colors.white70), textAlign: TextAlign.center),
+              ]),
+            ),
+          ),
+          // кнопки
+          AnimatedPositioned(
+            duration: const Duration(milliseconds: 200),
+            bottom: _controls ? 0 : -160,
+            left: 0,
+            right: 0,
+            child: Container(
+              padding: EdgeInsets.fromLTRB(12, 24, 12, MediaQuery.of(context).padding.bottom + 20),
+              decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.bottomCenter, end: Alignment.topCenter, colors: [Colors.black54, Colors.transparent])),
+              child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                _round(_mic ? Icons.mic : Icons.mic_off, _mic ? 'Выключить микрофон' : 'Включить микрофон', _toggleMic, on: _mic),
+                _round(_cam ? Icons.videocam : Icons.videocam_off, _cam ? 'Выключить камеру' : 'Включить камеру', _toggleCam, on: _cam),
+                if (_cam) _round(Icons.cameraswitch_outlined, 'Переключить камеру', _flipCamera),
+                _round(_speaker ? Icons.volume_up : Icons.hearing, _speaker ? 'Динамик' : 'Телефон у уха', _toggleSpeaker, on: _speaker),
+                _round(Icons.call_end, 'Завершить', _hangUp, color: sosColor(context)),
+              ]),
             ),
           ),
         ]),
@@ -166,22 +300,48 @@ class _CallScreenState extends State<CallScreen> {
     );
   }
 
-  Widget _round(IconData icon, String tip, VoidCallback onTap, {Color? color}) => IconButton.filled(
-        iconSize: 30,
+  /// Маленькое окно: перетаскивается пальцем, нажатие — поменять местами (вдвоём).
+  Widget _pipWindow(Participant p, Size size) {
+    const w = 108.0, h = 160.0;
+    final pos = _pip ?? Offset(size.width - w - 14, MediaQuery.of(context).padding.top + 70);
+    return Positioned(
+      left: pos.dx.clamp(8, size.width - w - 8),
+      top: pos.dy.clamp(8, size.height - h - 8),
+      child: GestureDetector(
+        onTap: () => setState(() => _swapped = !_swapped),
+        onPanUpdate: (d) => setState(() => _pip = (_pip ?? pos) + d.delta),
+        child: SizedBox(
+          width: w,
+          height: h,
+          child: DecoratedBox(
+            decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 8)]),
+            child: _view(p, small: true),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _round(IconData icon, String tip, VoidCallback onTap, {Color? color, bool on = true}) => IconButton.filled(
+        iconSize: 26,
         style: IconButton.styleFrom(
-          backgroundColor: color ?? Colors.white24,
-          foregroundColor: Colors.white,
-          minimumSize: const Size(64, 64),
+          backgroundColor: color ?? (on ? Colors.white24 : Colors.white),
+          foregroundColor: color != null ? Colors.white : (on ? Colors.white : Colors.black87),
+          minimumSize: const Size(56, 56),
         ),
         tooltip: tip,
         icon: Icon(icon),
-        onPressed: onTap,
+        onPressed: () {
+          onTap();
+          _autoHide();
+        },
       );
 }
 
 /// Входящий звонок: ответить (без видео или с видео) или отклонить.
 class IncomingCallScreen extends StatelessWidget {
-  const IncomingCallScreen({super.key, required this.tripId, required this.tripName, required this.room, required this.name, required this.video});
+  const IncomingCallScreen({super.key, required this.tripId, required this.tripName, required this.room, required this.name, required this.video, this.device});
+  final String? device;
   final String tripId;
   final String tripName;
   final String room;
@@ -204,7 +364,7 @@ class IncomingCallScreen extends StatelessWidget {
           padding: const EdgeInsets.all(24),
           child: Column(children: [
             const Spacer(),
-            Avatar(name, size: 96),
+            Avatar(name, size: 96, device: device),
             const SizedBox(height: 16),
             Text(name, style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w600)),
             const SizedBox(height: 6),
