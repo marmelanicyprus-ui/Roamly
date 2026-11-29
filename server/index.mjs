@@ -16,7 +16,10 @@
 //   GET  /health
 //   POST /call-token {t, room, id, name}  →  {url, token}   пропуск в звонок LiveKit
 //   POST /call-active {t, room}           →  {active}       есть ли кто-то в звонке
-//   PUT|GET /blob/<hash>/<id>              вложения (зашифрованы ключом поездки), хранятся 30 дней
+//   POST /blob-have {t, dev, ids}          вложения получены (когда у всех — удаляются)
+//   POST /trip-finished {t, at}            поездка завершена (вложения живут ещё 8 дней)
+//   PUT|GET /blob/<hash>/<id>              вложения (зашифрованы ключом поездки): пока не получили все,
+//                                          но не дольше 8 дней после завершения поездки (без завершения — 30 дней)
 //   GET  /tiles/z/x/y.png                  карта
 //   POST /features {dev, keys}           →  какие функции Premium / выключены (админка)
 //   POST /report {dev, t, reason, text, author, authorDev}   жалоба
@@ -428,6 +431,25 @@ const http = createServer(async (req, res) => {
     // Комната всегда привязана к поездке: чужую комнату по хешу другой поездки не открыть.
     return json(200, { url: LK_URL, token: livekitToken({ room: `${b.t}-${b.room}`, id: b.id, name }) });
   }
+  if (req.method === 'POST' && req.url === '/blob-have') {
+    // телефон получил вложения (с сервера или рядом): когда получили все — удаляем
+    const b = await readJson(req, 32768);
+    if (!b || !HASH_RE.test(b.t) || typeof b.dev !== 'string' || b.dev.length > 64 || !Array.isArray(b.ids)) return json(400, { error: 'bad request' });
+    for (const n of b.ids.slice(0, 200)) {
+      if (typeof n !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(n)) continue;
+      qb.have.run(b.t, n, b.dev);
+      await maybeDropBlob(b.t, n);
+    }
+    return json(200, { ok: true });
+  }
+  if (req.method === 'POST' && req.url === '/trip-finished') {
+    // поездка завершена: вложения хранятся ещё 8 дней (ТЗ 6.12)
+    const b = await readJson(req);
+    const at = Number(b?.at);
+    if (!b || !HASH_RE.test(b.t) || !Number.isFinite(at) || at <= 0 || at > Date.now() + 864e5) return json(400, { error: 'bad request' });
+    qb.finished.run(b.t, Math.round(at));
+    return json(200, { ok: true, until: Math.round(at) + AFTER_FINISH });
+  }
   if (req.method === 'POST' && req.url === '/call-active') {
     // есть ли кто-то в звонке — чтобы не входить в пустую комнату давно закончившегося звонка
     const b = await readJson(req);
@@ -445,7 +467,40 @@ const http = createServer(async (req, res) => {
 // ---------- вложения ----------
 const BLOB_DIR = `${DATA}/blobs`;
 const BLOB_MAX = 60 * 1024 * 1024;
-const BLOB_TTL = 30 * 24 * 3600 * 1000;
+const BLOB_TTL = 30 * 24 * 3600 * 1000; // предел для поездок, о завершении которых сервер не узнал
+const AFTER_FINISH = 8 * 24 * 3600 * 1000; // ТЗ 6.12: день на фото + 7 дней на скачивание
+// Кто загрузил вложение и кто его уже получил: когда получили все участники — файл удаляется сразу (как в WhatsApp).
+db.exec(`
+  CREATE TABLE IF NOT EXISTS blob_owner (trip TEXT, name TEXT, dev TEXT, PRIMARY KEY (trip, name));
+  CREATE TABLE IF NOT EXISTS blob_have (trip TEXT, name TEXT, dev TEXT, PRIMARY KEY (trip, name, dev));
+  CREATE TABLE IF NOT EXISTS trip_finished (trip TEXT PRIMARY KEY, at INTEGER);
+`);
+const qb = {
+  owner: db.prepare('INSERT OR REPLACE INTO blob_owner (trip, name, dev) VALUES (?, ?, ?)'),
+  have: db.prepare('INSERT OR IGNORE INTO blob_have (trip, name, dev) VALUES (?, ?, ?)'),
+  ownerOf: db.prepare('SELECT dev FROM blob_owner WHERE trip = ? AND name = ?'),
+  haveCount: db.prepare('SELECT COUNT(DISTINCT dev) AS n FROM blob_have WHERE trip = ? AND name = ? AND dev != ?'),
+  members: db.prepare('SELECT COUNT(*) AS n FROM device_trips WHERE trip = ?'),
+  forget: db.prepare('DELETE FROM blob_have WHERE trip = ? AND name = ?'),
+  forgetOwner: db.prepare('DELETE FROM blob_owner WHERE trip = ? AND name = ?'),
+  finished: db.prepare('INSERT INTO trip_finished (trip, at) VALUES (?, ?) ON CONFLICT(trip) DO UPDATE SET at = MIN(at, excluded.at)'),
+  finishedAt: db.prepare('SELECT at FROM trip_finished WHERE trip = ?'),
+  dropTrip: db.prepare('DELETE FROM blob_have WHERE trip = ?'),
+  dropTripOwner: db.prepare('DELETE FROM blob_owner WHERE trip = ?'),
+};
+
+/** Все участники (кроме загрузившего) получили вложение — удалить с сервера. */
+async function maybeDropBlob(trip, name) {
+  const owner = qb.ownerOf.get(trip, name)?.dev;
+  if (!owner) return; // не знаем, кто загрузил (до 0.15) — удалится по сроку
+  const members = qb.members.get(trip).n;
+  if (members < 2) return;
+  if (qb.haveCount.get(trip, name, owner).n >= members - 1) {
+    await unlink(`${BLOB_DIR}/${trip}/${name}`).catch(() => {});
+    qb.forget.run(trip, name);
+    qb.forgetOwner.run(trip, name);
+  }
+}
 async function blob(req, res, trip, id) {
   const dir = `${BLOB_DIR}/${trip}`;
   const file = `${dir}/${id}`;
@@ -486,6 +541,8 @@ async function blob(req, res, trip, id) {
     if (tooBig) return;
     try {
       await rename(tmp, file);
+      const dev = req.headers['x-dev'];
+      if (typeof dev === 'string' && dev.length <= 64) qb.owner.run(trip, id, dev);
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{"ok":true}');
     } catch (e) {
@@ -505,6 +562,14 @@ async function cleanBlobs() {
   try {
     for (const t of await readdir(BLOB_DIR)) {
       const dir = `${BLOB_DIR}/${t}`;
+      const fin = qb.finishedAt.get(t)?.at;
+      // поездка завершена больше 8 дней назад — всё её с сервера
+      if (fin && Date.now() - fin > AFTER_FINISH) {
+        await rm(dir, { recursive: true, force: true });
+        qb.dropTrip.run(t);
+        qb.dropTripOwner.run(t);
+        continue;
+      }
       let left = 0;
       for (const f of await readdir(dir)) {
         const st = await stat(`${dir}/${f}`);

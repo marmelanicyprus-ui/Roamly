@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'calls/call_service.dart';
 import 'data.dart';
 import 'features.dart';
+import 'trip_end/trip_end.dart' show tripEndAutopilot;
 import 'geo/location_service.dart';
 import 'geo/offline_maps.dart';
 import 'media/media_service.dart';
@@ -92,7 +95,11 @@ class AppState extends ChangeNotifier {
     server.setEnabled(traffic != TrafficMode.roaming);
     location.start();
     features.start(online: () => traffic != TrafficMode.roaming);
+    _tripEnd ??= Timer.periodic(const Duration(minutes: 30), (_) => tripEndAutopilot(this).catchError((_) {}));
+    Future.delayed(const Duration(seconds: 20), () => tripEndAutopilot(this).catchError((_) {}));
   }
+
+  Timer? _tripEnd;
 
   String myName = '';
 

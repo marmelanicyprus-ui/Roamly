@@ -321,7 +321,7 @@ class MediaService extends ChangeNotifier {
       final plain = await File(path).readAsBytes();
       final k = await _key(m.tripId).extractBytes();
       final enc = await compute(_encrypt, [Uint8List.fromList(k), plain]);
-      final r = await http.put(_blobUri(m, part), body: enc, headers: {'content-type': 'application/octet-stream'});
+      final r = await http.put(_blobUri(m, part), body: enc, headers: {'content-type': 'application/octet-stream', 'x-dev': repo.deviceId});
       if (r.statusCode != 200) throw 'сервер ответил ${r.statusCode}';
     } finally {
       active.remove(key);
@@ -382,12 +382,38 @@ class MediaService extends ChangeNotifier {
     _failed.remove('$mediaId:$part');
     active.remove('$mediaId:$part');
     await repo.setMediaFile(mediaId, part, dest);
+    _have(m.tripId, '$mediaId.$part');
     notifyListeners();
     return true;
   }
 
+  // «Вложение получено» — серверу (ТЗ 6.12): когда скачали все участники, он сразу удаляет файл.
+  final Map<String, Set<String>> _haveQueue = {};
+  Timer? _haveTimer;
+
+  void _have(String tripId, String name) {
+    (_haveQueue[NearbySync.tripHash(tripId)] ??= {}).add(name);
+    _haveTimer?.cancel();
+    _haveTimer = Timer(const Duration(seconds: 5), _flushHave);
+  }
+
+  Future<void> _flushHave() async {
+    if (!serverOn() || _haveQueue.isEmpty) return;
+    final batch = Map.of(_haveQueue);
+    _haveQueue.clear();
+    for (final e in batch.entries) {
+      try {
+        await http.post(Uri.https(serverHost, '/blob-have'),
+            headers: {'content-type': 'application/json'}, body: jsonEncode({'t': e.key, 'dev': repo.deviceId, 'ids': e.value.take(200).toList()}));
+      } catch (_) {
+        (_haveQueue[e.key] ??= {}).addAll(e.value); // нет связи — отправим позже
+      }
+    }
+  }
+
   @override
   void dispose() {
+    _haveTimer?.cancel();
     _timer?.cancel();
     _soon?.cancel();
     super.dispose();

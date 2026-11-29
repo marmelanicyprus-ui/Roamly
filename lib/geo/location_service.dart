@@ -177,6 +177,7 @@ class LocationService extends ChangeNotifier {
       final mine = b.me;
       if (mine == null || b.trip.phase == 'archive' || b.trip.phase == 'past') continue;
       if (!await sharing(id)) continue;
+      if (await repo.isFinished(id)) continue; // поездка завершена — место больше не показываем
       final pos = MemberPos(p.latitude, p.longitude, p.accuracy, now.millisecondsSinceEpoch, _battery);
       (_pos[id] ??= {})[mine.id] = pos;
       final data = {'m': mine.id, ...pos.toJson()};

@@ -29,6 +29,11 @@ const featureKeys = {
   'home.favorites': 'Главная: избранное и закреп',
   'groups': 'Постоянные группы',
   'direct': 'Личные чаты',
+  'trip.finish': 'Завершение поездки',
+  'photos.collect': 'Сбор фото после поездки',
+  'photobook': 'Фотокнига (PDF)',
+  'photos.download_all': 'Скачать все фото поездки',
+  'calls.ring': 'Звонок как в телефоне (рингтон, экран поверх блокировки)',
 };
 
 class Features extends ChangeNotifier {

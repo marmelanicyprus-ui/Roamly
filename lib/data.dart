@@ -42,6 +42,10 @@ class Trip {
 
   /// Когда точку сбора поставили (мс) — для старых точек без срока.
   final int meetingTs;
+
+  /// Организатор завершил поездку у всех (мс; 0 — нет) и кто.
+  final int finishedAt;
+  final String? finishedBy;
   final DateTime created;
 
   /// 0 — поездка, 1 — личный чат на двоих, 2 — постоянная группа, 3 — «Мои заметки».
@@ -68,6 +72,8 @@ class Trip {
     this.meetingLng,
     this.meetingUntil = 0,
     this.meetingTs = 0,
+    this.finishedAt = 0,
+    this.finishedBy,
     required this.created,
     this.kind = 0,
   });
@@ -105,6 +111,8 @@ class Trip {
         meetingLng: (m['meeting_lng'] as num?)?.toDouble(),
         meetingUntil: (m['meeting_until'] as num?)?.toInt() ?? 0,
         meetingTs: (m['meeting_ts'] as num?)?.toInt() ?? 0,
+        finishedAt: (m['finished_at'] as num?)?.toInt() ?? 0,
+        finishedBy: m['finished_by'] as String?,
         created: DateTime.fromMillisecondsSinceEpoch(m['created'] as int),
         kind: (m['kind'] as int?) ?? 0,
       );
@@ -177,6 +185,18 @@ class Member {
         pub: m['pub'] as String?,
         nameTs: (m['name_ts'] as int?) ?? 0,
       );
+}
+
+/// Завершена ли поездка и сроки (ТЗ 6.12): день на фото → фотокнига → 7 дней → вложения удаляются с сервера.
+class FinishState {
+  final int at; // мс; 0 — не завершена
+  final bool forAll; // у всех (организатор или само), а не только у меня
+  final String? by;
+  final bool auto;
+  const FinishState(this.at, this.forAll, {this.by, this.auto = false});
+  bool get finished => at > 0;
+  DateTime get photobookAt => DateTime.fromMillisecondsSinceEpoch(at).add(const Duration(days: 1));
+  DateTime get deleteAt => DateTime.fromMillisecondsSinceEpoch(at).add(const Duration(days: 8));
 }
 
 /// Строка главной (см. Repo.homeRows).
@@ -633,7 +653,7 @@ class Repo extends ChangeNotifier {
     final dir = path == null ? await getDatabasesPath() : '';
     final db = await openDatabase(
       path ?? p.join(dir, 'roamly.db'),
-      version: 10,
+      version: 11,
       onUpgrade: (db, from, to) async {
         if (from < 2) {
           await db.execute('ALTER TABLE trips ADD COLUMN meeting_lat REAL');
@@ -670,13 +690,18 @@ class Repo extends ChangeNotifier {
           await db.execute('ALTER TABLE trips ADD COLUMN meeting_until INTEGER DEFAULT 0');
           await db.execute('ALTER TABLE pins ADD COLUMN until INTEGER DEFAULT 0');
         }
+        if (from < 11) {
+          await db.execute('ALTER TABLE trips ADD COLUMN finished_at INTEGER DEFAULT 0');
+          await db.execute('ALTER TABLE trips ADD COLUMN finished_by TEXT');
+        }
       },
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)');
         await db.execute('''CREATE TABLE trips (id TEXT PRIMARY KEY, name TEXT, type INTEGER,
           start_ms INTEGER, end_ms INTEGER, currency TEXT, child_percent INTEGER, archived INTEGER,
           meeting_text TEXT, meeting_time TEXT, created INTEGER, meeting_lat REAL, meeting_lng REAL,
-          meeting_ts INTEGER DEFAULT 0, kind INTEGER DEFAULT 0, meeting_until INTEGER DEFAULT 0)''');
+          meeting_ts INTEGER DEFAULT 0, kind INTEGER DEFAULT 0, meeting_until INTEGER DEFAULT 0,
+          finished_at INTEGER DEFAULT 0, finished_by TEXT)''');
         await db.execute('CREATE TABLE wallets (id TEXT PRIMARY KEY, trip_id TEXT, name TEXT)');
         await db.execute('''CREATE TABLE members (id TEXT PRIMARY KEY, trip_id TEXT, name TEXT,
           is_child INTEGER, wallet_id TEXT, is_me INTEGER, device TEXT, pub TEXT, name_ts INTEGER DEFAULT 0)''');
@@ -1154,6 +1179,22 @@ class Repo extends ChangeNotifier {
         );
         // «звонок завершён» мог прийти раньше самого звонка
         if (callN > 0) await _replay(tx, e.tripId, 'call.end', (x) => x['room'] == d['room']);
+      case 'trip.finish':
+        // организатор завершил поездку у всех: побеждает самое раннее завершение
+        await tx.rawUpdate('UPDATE trips SET finished_at = ?, finished_by = ? WHERE id = ? AND (finished_at IS NULL OR finished_at = 0 OR finished_at > ?)',
+            [e.ts, d['name'], e.tripId, e.ts]);
+        await tx.insert(
+          'messages',
+          Message(
+            id: 'm-${e.id}',
+            tripId: e.tripId,
+            kind: MsgKind.system,
+            text: '🏁 ${d['name'] ?? ''} завершил(а) поездку. День на фото — потом фотокнига',
+            created: DateTime.fromMillisecondsSinceEpoch(e.ts),
+            channel: 1,
+          ).toMap(),
+          conflictAlgorithm: ignore,
+        );
       case 'call.end':
         // звонок закончился: строка в чате «Пропущенный звонок · перезвонить» вместо «войти»
         final room = d['room'] as String?;
@@ -1458,6 +1499,14 @@ class Repo extends ChangeNotifier {
   Future<void> _expireMeeting(Trip trip, List<Member> members) async {
     if (trip.meetingText == null) return;
     final now = DateTime.now().millisecondsSinceEpoch;
+    if ((await finishState(trip)).finished) {
+      // поездка завершена — точки сбора больше нет
+      trip.meetingText = null;
+      trip.meetingTime = null;
+      trip.meetingLat = null;
+      trip.meetingLng = null;
+      return;
+    }
     // старые точки (до 0.14.0, без срока) — через сутки после того, как поставили
     final until = trip.meetingUntil > 0 ? trip.meetingUntil : (trip.meetingTs > 0 ? trip.meetingTs + 86400000 : 0);
     var gone = until > 0 && now >= until;
@@ -1889,6 +1938,8 @@ class Repo extends ChangeNotifier {
   /// Действующие метки (с истёкшим сроком на карте не показываются; строка в «Важном» остаётся).
   Future<List<MapPin>> pins(String tripId) async {
     final now = DateTime.now().millisecondsSinceEpoch;
+    final tr = await _db.query('trips', where: 'id = ?', whereArgs: [tripId]);
+    if (tr.isNotEmpty && (await finishState(Trip.fromMap(tr.first))).finished) return []; // завершена — меток нет
     // старые метки (без срока) — сутки с момента, когда поставили
     final r = await _db.query('pins',
         where: 'trip_id = ? AND (until > ? OR ((until IS NULL OR until = 0) AND created > ?))',
@@ -2003,6 +2054,62 @@ class Repo extends ChangeNotifier {
     }
     if (!files.containsKey(media.main)) throw 'Файл вложения не найден на телефоне';
     await addMedia(copy, files);
+  }
+
+  // ---------- завершение поездки и фотокнига (ТЗ 6.12) ----------
+
+  /// Телефон организатора — того, кто создал поездку (первая запись в журнале).
+  Future<String?> organizerDevice(String tripId) async {
+    final r = await _db.query('events', columns: ['device'], where: 'trip_id = ?', whereArgs: [tripId], orderBy: 'ts ASC, seq ASC', limit: 1);
+    return r.firstOrNull?['device'] as String?;
+  }
+
+  Future<bool> isOrganizer(String tripId) async => await organizerDevice(tripId) == deviceId;
+
+  /// Состояние завершения: у всех (запись организатора), только у себя или само через 3 дня после окончания.
+  Future<FinishState> finishState(Trip t) async {
+    if (!t.isTrip) return const FinishState(0, false);
+    if (t.finishedAt > 0) return FinishState(t.finishedAt, true, by: t.finishedBy);
+    final mine = int.tryParse(await getSetting('finish_me:${t.id}') ?? '') ?? 0;
+    if (mine > 0) return FinishState(mine, false);
+    final auto = DateTime(t.end.year, t.end.month, t.end.day).add(const Duration(days: 4)).millisecondsSinceEpoch;
+    if (DateTime.now().millisecondsSinceEpoch >= auto) return FinishState(auto, true, auto: true);
+    return const FinishState(0, false);
+  }
+
+  Future<bool> isFinished(String tripId) async {
+    final r = await _db.query('trips', where: 'id = ?', whereArgs: [tripId]);
+    return r.isNotEmpty && (await finishState(Trip.fromMap(r.first))).finished;
+  }
+
+  /// Завершить: [forAll] — у всех (организатор), иначе только у себя.
+  Future<void> finishTrip(Trip t, String byName, {required bool forAll}) async {
+    if (forAll) {
+      await _one(t.id, 'trip.finish', {'name': byName});
+    } else {
+      await setSetting('finish_me:${t.id}', '${DateTime.now().millisecondsSinceEpoch}');
+      notifyListeners();
+    }
+  }
+
+  /// Фотокнига этой поездки (последняя): вложение-файл и сколько фото в неё вошло.
+  Future<(Media?, int)> photobook(String tripId) async {
+    final id = await getSetting('photobook:$tripId');
+    final count = int.tryParse(await getSetting('photobook_n:$tripId') ?? '') ?? 0;
+    if (id != null) {
+      final m = await media(id);
+      if (m != null) return (m, count);
+    }
+    // фотокнига пришла от организатора — ищем файл с таким именем
+    final r = await _db.query('media',
+        where: "trip_id = ? AND kind = ? AND name LIKE 'Фотокнига%'", whereArgs: [tripId, MediaKind.file.index], orderBy: 'created DESC', limit: 1);
+    return (r.isEmpty ? null : Media.fromMap(r.first), count);
+  }
+
+  Future<void> setPhotobook(String tripId, String mediaId, int photos) async {
+    await setSetting('photobook:$tripId', mediaId);
+    await setSetting('photobook_n:$tripId', '$photos');
+    notifyListeners();
   }
 
   // ---------- главная: всё одним заходом ----------

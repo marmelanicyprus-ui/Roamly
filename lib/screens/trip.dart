@@ -14,6 +14,7 @@ import 'invite.dart';
 import 'live_map.dart';
 import 'photos.dart';
 import 'sos.dart';
+import '../trip_end/trip_end.dart';
 import 'pick_chat.dart' show chatIcon;
 import 'people.dart' show addPeopleTo;
 
@@ -237,6 +238,12 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
       Navigator.push(context, MaterialPageRoute(builder: (_) => InviteScreen(tripId: b.trip.id)));
     } else if (v == 'members') {
       showMembers(context, b);
+    } else if (v == 'finish') {
+      if (await repo.isFinished(b.trip.id)) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Поездка уже завершена')));
+      } else if (mounted) {
+        confirmFinish(context, b);
+      }
     } else if (v == 'archive') {
       b.trip.archived = !b.trip.archived;
       await repo.updateTrip(b.trip);
@@ -345,6 +352,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
                 ..._chatMenuItems(),
                 const PopupMenuItem(value: 'members', child: Text('Участники · написать лично')),
                 const PopupMenuItem(value: 'invite', child: Text('Пригласить по QR')),
+                const PopupMenuItem(value: 'finish', child: Text('Завершить поездку')),
                 PopupMenuItem(value: 'archive', child: Text(b.trip.archived ? 'Вернуть из архива' : 'В архив')),
                 const PopupMenuItem(value: 'delete', child: Text('Удалить поездку')),
               ],
@@ -371,13 +379,18 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
             ],
           ),
         ),
-        body: TabBarView(children: [
-          ChatTab(b: b, channel: 1, search: _search),
-          ChatTab(b: b, search: _search),
-          LiveMapTab(b: b),
-          ExpensesTab(b: b),
-          PhotosTab(b: b),
-          PlanTab(b: b),
+        body: Column(children: [
+          TripEndBanner(b: b),
+          Expanded(
+            child: TabBarView(children: [
+              ChatTab(b: b, channel: 1, search: _search),
+              ChatTab(b: b, search: _search),
+              LiveMapTab(b: b),
+              ExpensesTab(b: b),
+              PhotosTab(b: b),
+              PlanTab(b: b),
+            ]),
+          ),
         ]),
       ),
     );
@@ -466,14 +479,17 @@ class ExpensesTab extends StatefulWidget {
 class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab> {
   List<Expense> _ex = [];
   List<Transfer> _tr = [];
+  bool _done = false; // поездка завершена — только чтение
 
   @override
   Future<void> reload() async {
     final ex = await repo.expenses(widget.b.trip.id);
     final tr = await repo.transfers(widget.b.trip.id);
+    final done = await repo.isFinished(widget.b.trip.id);
     if (mounted) setState(() {
       _ex = ex;
       _tr = tr;
+      _done = done;
     });
   }
 
@@ -568,7 +584,7 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
                     subtitle: Text('${b.member(e.payerId)?.name ?? '—'} · ${_modeLabel(e.mode)}'
                         '${e.currency != cur ? ' · ${money(e.amountCents, e.currency)}' : ''}'),
                     trailing: Text(money(e.tripCents, cur), style: const TextStyle(fontWeight: FontWeight.w600)),
-                    onLongPress: () async {
+                    onLongPress: _done ? null : () async {
                       final ok = await showDialog<bool>(
                         context: context,
                         builder: (ctx) => AlertDialog(
@@ -587,7 +603,9 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
             ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: _done
+          ? null
+          : FloatingActionButton.extended(
         heroTag: 'addExpense',
         onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AddExpenseScreen(tripId: b.trip.id))),
         icon: const Icon(Icons.add),
@@ -614,13 +632,18 @@ class PlanTab extends StatefulWidget {
 
 class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
   List<PlanItem> _items = [];
+  bool _done = false; // поездка завершена — только чтение
   late DateTime _day;
   bool _dayInit = false;
 
   @override
   Future<void> reload() async {
     final items = await repo.plan(widget.b.trip.id);
-    if (mounted) setState(() => _items = items);
+    final done = await repo.isFinished(widget.b.trip.id);
+    if (mounted) setState(() {
+      _items = items;
+      _done = done;
+    });
   }
 
   List<DateTime> get _days {
@@ -728,12 +751,13 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
                         for (final i in dayItems)
                           CheckboxListTile(
                             value: i.done,
-                            onChanged: (_) => repo.togglePlanItem(i),
+                            onChanged: _done ? null : (_) => repo.togglePlanItem(i),
                             controlAffinity: ListTileControlAffinity.leading,
                             title: Text(i.title, style: TextStyle(decoration: i.done ? TextDecoration.lineThrough : null)),
                             secondary: Row(mainAxisSize: MainAxisSize.min, children: [
                               Text(i.time, style: TextStyle(color: cs.onSurfaceVariant, fontWeight: FontWeight.w600)),
-                              IconButton(icon: const Icon(Icons.delete_outline), tooltip: 'Удалить', onPressed: () => repo.deletePlanItem(i.id)),
+                              if (!_done)
+                                IconButton(icon: const Icon(Icons.delete_outline), tooltip: 'Удалить', onPressed: () => repo.deletePlanItem(i.id)),
                             ]),
                           ),
                       ]),
@@ -742,7 +766,9 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
                 ),
         ),
       ]),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: _done
+          ? null
+          : FloatingActionButton.extended(
         heroTag: 'addPlan',
         onPressed: _add,
         icon: const Icon(Icons.add),

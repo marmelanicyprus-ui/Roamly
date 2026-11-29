@@ -10,7 +10,12 @@ late Directory tmp;
 var n = 0;
 Future<Repo> phone() => Repo.open(path: '${tmp.path}/p${n++}.db');
 
-Trip trip(String id) => Trip(id: id, name: 'Тест', type: TripType.hike, start: DateTime(2026, 1, 1), end: DateTime(2026, 1, 5), created: DateTime(2026, 1, 1));
+/// Идущая сейчас поездка (прошедшая считается завершённой сама — без точки сбора и меток).
+Trip trip(String id) {
+  final d = DateTime.now();
+  final today = DateTime(d.year, d.month, d.day);
+  return Trip(id: id, name: 'Тест', type: TripType.hike, start: today.subtract(const Duration(days: 1)), end: today.add(const Duration(days: 3)), created: today);
+}
 
 /// Всё, что видит пользователь, — в одну строку для сравнения.
 Future<String> snapshot(Repo r, String tripId) async {
@@ -48,7 +53,7 @@ void main() {
     final b0 = await a.bundle(id);
     await a.setMeeting(b0.trip, 'У причала', '10:00', me.id);
     await a.setMeeting(b0.trip, 'У кафе', '11:00', me.id);
-    final item = PlanItem(id: newId(), tripId: id, day: DateTime(2026, 1, 2), time: '09:00', title: 'Завтрак');
+    final item = PlanItem(id: newId(), tripId: id, day: DateTime.now(), time: '09:00', title: 'Завтрак');
     await a.addPlanItem(item);
     await a.togglePlanItem(item);
     final ex = Expense(
@@ -160,5 +165,35 @@ void main() {
     expect((await a.bundle(id)).trip.meetingText, 'Порт');
     await a.clearMeeting(b.trip, me.id, 'Аня');
     expect((await a.bundle(id)).trip.meetingText, isNull);
+  });
+
+  test('завершение: у всех — записью организатора, у себя — только локально, само — через 3 дня', () async {
+    final a = await phone();
+    final id = newId();
+    final w = Wallet(id: newId(), tripId: id, name: 'w');
+    final me = Member(id: newId(), tripId: id, name: 'Аня', isChild: false, walletId: w.id, isMe: true, device: a.deviceId);
+    final now = DateTime.now();
+    final t = Trip(id: id, name: 'Т', type: TripType.hike, start: now.subtract(const Duration(days: 2)), end: now.add(const Duration(days: 2)), created: now);
+    await a.createTrip(t, [w], [me]);
+    expect(await a.isOrganizer(id), isTrue);
+    expect((await a.finishState((await a.bundle(id)).trip)).finished, isFalse);
+    // у себя
+    await a.finishTrip(t, 'Аня', forAll: false);
+    var st = await a.finishState((await a.bundle(id)).trip);
+    expect(st.finished && !st.forAll, isTrue);
+    // у всех
+    await a.finishTrip(t, 'Аня', forAll: true);
+    st = await a.finishState((await a.bundle(id)).trip);
+    expect(st.finished && st.forAll, isTrue);
+    expect(st.deleteAt.difference(DateTime.fromMillisecondsSinceEpoch(st.at)).inDays, 8);
+    expect(await a.isFinished(id), isTrue);
+    expect(await a.pins(id), isEmpty);
+    // само: поездка, закончившаяся 5 дней назад
+    final id2 = newId();
+    final w2 = Wallet(id: newId(), tripId: id2, name: 'w');
+    await a.createTrip(Trip(id: id2, name: 'Старая', type: TripType.hike, start: now.subtract(const Duration(days: 9)), end: now.subtract(const Duration(days: 5)), created: now),
+        [w2], [Member(id: newId(), tripId: id2, name: 'Аня', isChild: false, walletId: w2.id, isMe: true)]);
+    st = await a.finishState((await a.bundle(id2)).trip);
+    expect(st.finished && st.forAll && st.auto, isTrue);
   });
 }
