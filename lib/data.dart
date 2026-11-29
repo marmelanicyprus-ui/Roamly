@@ -1,6 +1,7 @@
 // Локальное хранилище Roamly offline: всё лежит на телефоне (SQLite).
 // Каждое изменение — запись в журнале (таблица events). Телефоны обмениваются записями,
 // которых нет у другого (sync/nearby_sync.dart), и применяют их через Repo._apply.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -35,6 +36,12 @@ class Trip {
   String? meetingTime;
   double? meetingLat;
   double? meetingLng;
+
+  /// До какого времени живёт точка сбора (мс; 0 — без срока, для старых записей).
+  int meetingUntil;
+
+  /// Когда точку сбора поставили (мс) — для старых точек без срока.
+  final int meetingTs;
   final DateTime created;
 
   /// 0 — поездка, 1 — личный чат на двоих, 2 — постоянная группа, 3 — «Мои заметки».
@@ -59,6 +66,8 @@ class Trip {
     this.meetingTime,
     this.meetingLat,
     this.meetingLng,
+    this.meetingUntil = 0,
+    this.meetingTs = 0,
     required this.created,
     this.kind = 0,
   });
@@ -76,6 +85,7 @@ class Trip {
         'meeting_time': meetingTime,
         'meeting_lat': meetingLat,
         'meeting_lng': meetingLng,
+        'meeting_until': meetingUntil,
         'created': created.millisecondsSinceEpoch,
         'kind': kind,
       };
@@ -93,6 +103,8 @@ class Trip {
         meetingTime: m['meeting_time'] as String?,
         meetingLat: (m['meeting_lat'] as num?)?.toDouble(),
         meetingLng: (m['meeting_lng'] as num?)?.toDouble(),
+        meetingUntil: (m['meeting_until'] as num?)?.toInt() ?? 0,
+        meetingTs: (m['meeting_ts'] as num?)?.toInt() ?? 0,
         created: DateTime.fromMillisecondsSinceEpoch(m['created'] as int),
         kind: (m['kind'] as int?) ?? 0,
       );
@@ -187,7 +199,8 @@ class MapPin {
   final double lng;
   final String text;
   final DateTime created;
-  MapPin(this.id, this.tripId, this.authorId, this.lat, this.lng, this.text, this.created);
+  final int until; // мс, когда исчезнет (0 — без срока)
+  MapPin(this.id, this.tripId, this.authorId, this.lat, this.lng, this.text, this.created, [this.until = 0]);
   static MapPin fromMap(Map<String, Object?> m) => MapPin(
         m['id'] as String,
         m['trip_id'] as String,
@@ -196,6 +209,7 @@ class MapPin {
         (m['lng'] as num).toDouble(),
         (m['text'] as String?) ?? '',
         DateTime.fromMillisecondsSinceEpoch((m['created'] as num).toInt()),
+        (m['until'] as num?)?.toInt() ?? 0,
       );
 }
 
@@ -619,7 +633,7 @@ class Repo extends ChangeNotifier {
     final dir = path == null ? await getDatabasesPath() : '';
     final db = await openDatabase(
       path ?? p.join(dir, 'roamly.db'),
-      version: 9,
+      version: 10,
       onUpgrade: (db, from, to) async {
         if (from < 2) {
           await db.execute('ALTER TABLE trips ADD COLUMN meeting_lat REAL');
@@ -652,13 +666,17 @@ class Repo extends ChangeNotifier {
           await db.execute('ALTER TABLE members ADD COLUMN name_ts INTEGER DEFAULT 0');
           await _createV9Tables(db);
         }
+        if (from < 10) {
+          await db.execute('ALTER TABLE trips ADD COLUMN meeting_until INTEGER DEFAULT 0');
+          await db.execute('ALTER TABLE pins ADD COLUMN until INTEGER DEFAULT 0');
+        }
       },
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)');
         await db.execute('''CREATE TABLE trips (id TEXT PRIMARY KEY, name TEXT, type INTEGER,
           start_ms INTEGER, end_ms INTEGER, currency TEXT, child_percent INTEGER, archived INTEGER,
           meeting_text TEXT, meeting_time TEXT, created INTEGER, meeting_lat REAL, meeting_lng REAL,
-          meeting_ts INTEGER DEFAULT 0, kind INTEGER DEFAULT 0)''');
+          meeting_ts INTEGER DEFAULT 0, kind INTEGER DEFAULT 0, meeting_until INTEGER DEFAULT 0)''');
         await db.execute('CREATE TABLE wallets (id TEXT PRIMARY KEY, trip_id TEXT, name TEXT)');
         await db.execute('''CREATE TABLE members (id TEXT PRIMARY KEY, trip_id TEXT, name TEXT,
           is_child INTEGER, wallet_id TEXT, is_me INTEGER, device TEXT, pub TEXT, name_ts INTEGER DEFAULT 0)''');
@@ -701,7 +719,7 @@ class Repo extends ChangeNotifier {
     await db.execute('CREATE TABLE avatars (device TEXT PRIMARY KEY, img TEXT, ts INTEGER)');
     // метки на карте
     await db.execute('''CREATE TABLE pins (id TEXT PRIMARY KEY, trip_id TEXT, author_id TEXT, lat REAL, lng REAL,
-      text TEXT, created INTEGER)''');
+      text TEXT, created INTEGER, until INTEGER DEFAULT 0)''');
   }
 
   static Future<void> _createSyncTables(Database db) async {
@@ -969,6 +987,7 @@ class Repo extends ChangeNotifier {
               'lng': d['lng'],
               'text': d['text'],
               'created': e.ts,
+              'until': (d['until'] as num?)?.toInt() ?? 0,
             },
             conflictAlgorithm: ignore);
         if (n > 0) {
@@ -988,12 +1007,26 @@ class Repo extends ChangeNotifier {
           );
         }
       case 'pin.del':
+        // убрать метку может любой участник (пока нет ролей, ТЗ 6.11); в «Важном» видно, кто убрал
         final id = d['id'] as String;
-        final own = await tx.query('pins', columns: ['author_id'], where: 'id = ?', whereArgs: [id]);
-        if (own.isNotEmpty && own.first['author_id'] != d['author']) return;
         await tx.insert('deleted', {'id': id, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
+        final had = await tx.query('pins', columns: ['text'], where: 'id = ?', whereArgs: [id]);
         await tx.delete('pins', where: 'id = ?', whereArgs: [id]);
         await tx.delete('messages', where: 'ref_id = ?', whereArgs: ['pin:$id']);
+        if (d['by'] != null) {
+          await tx.insert(
+            'messages',
+            Message(
+              id: 'm-${e.id}',
+              tripId: e.tripId,
+              kind: MsgKind.system,
+              text: '📌 ${d['by']} убрал(а) метку${had.isEmpty ? '' : ' «${had.first['text']}»'}',
+              created: DateTime.fromMillisecondsSinceEpoch(e.ts),
+              channel: 1,
+            ).toMap(),
+            conflictAlgorithm: ignore,
+          );
+        }
       case 'rcpt':
         await tx.insert('receipts', {'trip_id': e.tripId, 'device': e.device, 'member_id': d['member']},
             conflictAlgorithm: ignore);
@@ -1004,19 +1037,36 @@ class Repo extends ChangeNotifier {
       case 'dm':
         break; // приглашение в личный чат открывает DirectService (нужен закрытый ключ)
       case 'meeting':
-        // побеждает самая поздняя точка сбора
+        // побеждает самая поздняя точка сбора; «снять» — та же запись с clear
+        final clear = d['clear'] == true;
         await tx.update(
           'trips',
           {
-            'meeting_text': d['text'],
-            'meeting_time': d['time'],
-            'meeting_lat': d['lat'],
-            'meeting_lng': d['lng'],
+            'meeting_text': clear ? null : d['text'],
+            'meeting_time': clear ? null : d['time'],
+            'meeting_lat': clear ? null : d['lat'],
+            'meeting_lng': clear ? null : d['lng'],
+            'meeting_until': clear ? 0 : ((d['until'] as num?)?.toInt() ?? 0),
             'meeting_ts': e.ts,
           },
           where: 'id = ? AND (meeting_ts IS NULL OR meeting_ts < ?)',
           whereArgs: [e.tripId, e.ts],
         );
+        if (clear) {
+          await tx.insert(
+            'messages',
+            Message(
+              id: 'm-${e.id}',
+              tripId: e.tripId,
+              kind: MsgKind.system,
+              text: '📍 ${d['name'] ?? ''} снял(а) точку сбора',
+              created: DateTime.fromMillisecondsSinceEpoch(e.ts),
+              channel: 1,
+            ).toMap(),
+            conflictAlgorithm: ignore,
+          );
+          return;
+        }
         await tx.insert(
           'messages',
           Message(
@@ -1397,11 +1447,37 @@ class Repo extends ChangeNotifier {
     final t = await _db.query('trips', where: 'id = ?', whereArgs: [tripId]);
     final w = await _db.query('wallets', where: 'trip_id = ?', whereArgs: [tripId]);
     final m = await _db.query('members', where: 'trip_id = ?', whereArgs: [tripId]);
-    return TripBundle(
-      Trip.fromMap(t.first),
-      w.map(Wallet.fromMap).toList(),
-      m.map(Member.fromMap).toList(),
-    );
+    final trip = Trip.fromMap(t.first);
+    final members = m.map(Member.fromMap).toList();
+    await _expireMeeting(trip, members);
+    return TripBundle(trip, w.map(Wallet.fromMap).toList(), members);
+  }
+
+  /// Точка сбора живёт до «время сбора + N часов» или пока все не на месте — потом пропадает
+  /// у всех одинаково (каждый телефон считает сам, записи не нужны).
+  Future<void> _expireMeeting(Trip trip, List<Member> members) async {
+    if (trip.meetingText == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    // старые точки (до 0.14.0, без срока) — через сутки после того, как поставили
+    final until = trip.meetingUntil > 0 ? trip.meetingUntil : (trip.meetingTs > 0 ? trip.meetingTs + 86400000 : 0);
+    var gone = until > 0 && now >= until;
+    if (!gone && trip.meetingLat != null) {
+      // все, у кого есть телефон, на месте
+      final withPhone = {for (final x in members) if (x.device != null) x.id};
+      if (withPhone.length > 1) {
+        final key = '${trip.meetingLat},${trip.meetingLng},${trip.meetingTime}';
+        final here = await arrivals(trip.id, key);
+        gone = withPhone.every(here.contains);
+      }
+    }
+    if (gone) {
+      trip.meetingText = null;
+      trip.meetingTime = null;
+      trip.meetingLat = null;
+      trip.meetingLng = null;
+    } else if (until > now) {
+      _wakeAt(until);
+    }
   }
 
   Future<void> createTrip(Trip trip, List<Wallet> wallets, List<Member> members, {String? systemText}) async {
@@ -1534,12 +1610,24 @@ class Repo extends ChangeNotifier {
     await _one(m.tripId, 'msg', {...m.toMap(), if (at.isNotEmpty) 'at': at});
   }
 
-  Future<void> setMeeting(Trip trip, String text, String time, String? authorId, {double? lat, double? lng}) async {
+  /// [until] — до какого времени живёт точка (мс): время сбора + выбранное число часов.
+  Future<void> setMeeting(Trip trip, String text, String time, String? authorId, {double? lat, double? lng, int until = 0}) async {
     trip.meetingText = text;
     trip.meetingTime = time;
     trip.meetingLat = lat;
     trip.meetingLng = lng;
-    await _one(trip.id, 'meeting', {'text': text, 'time': time, 'lat': lat, 'lng': lng, 'author': authorId});
+    trip.meetingUntil = until;
+    await _one(trip.id, 'meeting', {'text': text, 'time': time, 'lat': lat, 'lng': lng, 'author': authorId, if (until > 0) 'until': until});
+  }
+
+  /// Снять точку сбора у всех.
+  Future<void> clearMeeting(Trip trip, String? authorId, String name) async {
+    trip.meetingText = null;
+    trip.meetingTime = null;
+    trip.meetingLat = null;
+    trip.meetingLng = null;
+    trip.meetingUntil = 0;
+    await _one(trip.id, 'meeting', {'clear': true, 'author': authorId, 'name': name});
   }
 
   // ---------- расходы ----------
@@ -1798,13 +1886,39 @@ class Repo extends ChangeNotifier {
   }
 
   // ---------- метки на карте ----------
-  Future<List<MapPin>> pins(String tripId) async =>
-      (await _db.query('pins', where: 'trip_id = ?', whereArgs: [tripId], orderBy: 'created ASC')).map(MapPin.fromMap).toList();
+  /// Действующие метки (с истёкшим сроком на карте не показываются; строка в «Важном» остаётся).
+  Future<List<MapPin>> pins(String tripId) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    // старые метки (без срока) — сутки с момента, когда поставили
+    final r = await _db.query('pins',
+        where: 'trip_id = ? AND (until > ? OR ((until IS NULL OR until = 0) AND created > ?))',
+        whereArgs: [tripId, now, now - 86400000],
+        orderBy: 'created ASC');
+    final list = r.map(MapPin.fromMap).toList();
+    final next = [for (final x in r) (x['until'] as int?) ?? 0].where((u) => u > now);
+    if (next.isNotEmpty) _wakeAt(next.reduce((a, b) => a < b ? a : b));
+    return list;
+  }
 
-  Future<void> addPin(String tripId, {required String? authorId, required String authorName, required double lat, required double lng, required String text}) =>
-      _one(tripId, 'pin', {'id': newId(), 'author': authorId, 'name': authorName, 'lat': lat, 'lng': lng, 'text': text});
+  /// [until] — когда метка исчезнет (мс).
+  Future<void> addPin(String tripId,
+          {required String? authorId, required String authorName, required double lat, required double lng, required String text, required int until}) =>
+      _one(tripId, 'pin', {'id': newId(), 'author': authorId, 'name': authorName, 'lat': lat, 'lng': lng, 'text': text, 'until': until});
 
-  Future<void> deletePin(MapPin p) => _one(p.tripId, 'pin.del', {'id': p.id, 'author': p.authorId});
+  Future<void> deletePin(MapPin p, {required String byName}) => _one(p.tripId, 'pin.del', {'id': p.id, 'author': p.authorId, 'by': byName});
+
+  Timer? _wake;
+  int _wakeTs = 0;
+
+  /// Перерисовать экраны в момент, когда истекает точка сбора или метка.
+  void _wakeAt(int ts) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (ts <= now) return;
+    if (_wake != null && _wakeTs > now && _wakeTs <= ts) return;
+    _wake?.cancel();
+    _wakeTs = ts;
+    _wake = Timer(Duration(milliseconds: ts - now + 500), notifyListeners);
+  }
 
   // ---------- непрочитанное ----------
 

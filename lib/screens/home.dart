@@ -780,7 +780,7 @@ class _Menu extends StatelessWidget {
                 subtitle: Text(u.error ??
                     (u.available != null
                         ? 'Есть версия ${u.available!.version}'
-                        : (u.current.isEmpty ? 'Установлена 0.13.0' : 'Установлена ${u.current} — последняя'))),
+                        : (u.current.isEmpty ? 'Установлена 0.14.0' : 'Установлена ${u.current} — последняя'))),
                 onTap: () async {
                   final has = await u.check(force: true);
                   if (has) {
@@ -842,7 +842,7 @@ class _Menu extends StatelessWidget {
           const Divider(height: 24),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-            child: Text('Roamly offline 0.13.0 · данные на телефонах, сервер только передаёт',
+            child: Text('Roamly offline 0.14.0 · данные на телефонах, сервер только передаёт',
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           ),
         ],

@@ -15,6 +15,7 @@ import '../geo/offline_maps.dart';
 import '../geo/open_in.dart';
 import '../theme.dart';
 import 'trip.dart' show openDirect;
+import 'meeting.dart' show editMeeting;
 
 String _hex(Color c) => '#${(c.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
 
@@ -294,33 +295,59 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     final s = App.read(context);
     if (!s.features.check(context, 'map.pins')) return;
     final c = TextEditingController();
+    final now = DateTime.now();
+    final endOfDay = DateTime(now.year, now.month, now.day, 23, 59);
+    final endOfTrip = DateTime(widget.b.trip.end.year, widget.b.trip.end.month, widget.b.trip.end.day, 23, 59);
+    final lives = <(String, DateTime)>[
+      ('1 час', now.add(const Duration(hours: 1))),
+      ('3 часа', now.add(const Duration(hours: 3))),
+      ('до конца дня', endOfDay),
+      if (widget.b.trip.isTrip && endOfTrip.isAfter(endOfDay)) ('до конца поездки', endOfTrip),
+    ];
+    var life = 2; // по умолчанию — до конца дня
     final text = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Метка на карте'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(
-            controller: c,
-            autofocus: true,
-            maxLength: 80,
-            textCapitalization: TextCapitalization.sentences,
-            decoration: const InputDecoration(hintText: 'Комментарий'),
-          ),
-          Wrap(spacing: 6, children: [
-            for (final q in ['Сбор здесь', 'Иду сюда', 'Хорошее место', 'Парковка'])
-              ActionChip(label: Text(q), onPressed: () => Navigator.pop(ctx, q)),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: const Text('Метка на карте'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            TextField(
+              controller: c,
+              autofocus: true,
+              maxLength: 80,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(hintText: 'Комментарий'),
+            ),
+            Wrap(spacing: 6, children: [
+              for (final q in ['Иду сюда', 'Хорошее место', 'Парковка', 'Вода', 'Осторожно'])
+                ActionChip(label: Text(q), onPressed: () => setD(() => c.text = q)),
+            ]),
+            const SizedBox(height: 10),
+            const Text('Сколько висит', style: TextStyle(fontSize: 13)),
+            Wrap(spacing: 6, children: [
+              for (var i = 0; i < lives.length; i++)
+                ChoiceChip(label: Text(lives[i].$1), selected: life == i, showCheckmark: false, onSelected: (_) => setD(() => life = i)),
+            ]),
+            const SizedBox(height: 6),
+            const Text('Сбор для всех — это «Точка сбора» (в меню чата «Прикрепить»): у неё время и «кто на месте».',
+                style: TextStyle(fontSize: 12)),
           ]),
-        ]),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Поставить')),
-        ],
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Поставить')),
+          ],
+        ),
       ),
     );
     if (text == null) return;
     final me = widget.b.me;
     await s.repo.addPin(widget.b.trip.id,
-        authorId: me?.id, authorName: me?.name ?? s.myName, lat: g.latitude, lng: g.longitude, text: text.trim().isEmpty ? 'Метка' : text.trim());
+        authorId: me?.id,
+        authorName: me?.name ?? s.myName,
+        lat: g.latitude,
+        lng: g.longitude,
+        text: text.trim().isEmpty ? 'Метка' : text.trim(),
+        until: lives[life].$2.millisecondsSinceEpoch);
   }
 
   void _pinSheet(String id) {
@@ -330,7 +357,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     final author = widget.b.member(pin.authorId);
     final me = _loc!.me;
     final dist = me == null ? null : distanceM(me.latitude, me.longitude, pin.lat, pin.lng);
-    final mine = author?.isMe ?? false;
+    final until = pin.until == 0 ? null : DateTime.fromMillisecondsSinceEpoch(pin.until);
     showModalBottomSheet(
       context: context,
       showDragHandle: true,
@@ -339,7 +366,12 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
           ListTile(
             leading: const Icon(Icons.push_pin, color: Color(0xFF7C3AED)),
             title: Text(pin.text, style: const TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: Text([author?.name ?? '—', if (dist != null) distanceText(dist), ageText(DateTime.now().difference(pin.created))].join(' · ')),
+            subtitle: Text([
+              author?.name ?? '—',
+              if (dist != null) distanceText(dist),
+              ageText(DateTime.now().difference(pin.created)),
+              if (until != null) 'висит до ${until.day == DateTime.now().day ? '' : '${until.day}.${until.month.toString().padLeft(2, '0')} '}${until.hour.toString().padLeft(2, '0')}:${until.minute.toString().padLeft(2, '0')}',
+            ].join(' · ')),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -353,15 +385,15 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
               },
             ),
           ),
-          if (mine)
-            ListTile(
-              leading: const Icon(Icons.delete_outline),
-              title: const Text('Убрать метку у всех'),
-              onTap: () {
-                Navigator.pop(ctx);
-                s.repo.deletePin(pin);
-              },
-            ),
+          ListTile(
+            leading: const Icon(Icons.delete_outline),
+            title: const Text('Убрать метку у всех'),
+            subtitle: const Text('В «Важном» будет видно, кто убрал'),
+            onTap: () {
+              Navigator.pop(ctx);
+              s.repo.deletePin(pin, byName: widget.b.me?.name ?? s.myName);
+            },
+          ),
           const SizedBox(height: 8),
         ]),
       ),
@@ -465,6 +497,8 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             title: Text(t.meetingText ?? 'Точка сбора', style: const TextStyle(fontWeight: FontWeight.w600)),
             subtitle: Text([
               if (t.meetingTime != null) 'в ${t.meetingTime}',
+              if (t.meetingUntil > 0)
+                'висит до ${DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).hour.toString().padLeft(2, '0')}:${DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).minute.toString().padLeft(2, '0')}',
               if (dist != null) 'до неё ${distanceText(dist)}',
               names.isEmpty ? 'пока никто не на месте' : 'на месте: ${names.join(', ')}',
             ].join(' · ')),
@@ -479,6 +513,14 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
                 s.location.markArrived(widget.b);
               },
             ),
+          ListTile(
+            leading: const Icon(Icons.edit_location_alt_outlined),
+            title: const Text('Изменить или снять точку сбора'),
+            onTap: () {
+              Navigator.pop(ctx);
+              editMeeting(context, widget.b);
+            },
+          ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: FilledButton.icon(

@@ -55,7 +55,7 @@ void main() {
         id: newId(), tripId: id, title: 'Ужин', category: 'food', amountCents: 5000, currency: 'EUR', rate: 1, tripCents: 5000,
         payerId: me.id, mode: SplitMode.equal, created: DateTime.now(), parts: {w.id: 5000});
     await a.addExpense(ex, me.id);
-    await a.addPin(id, authorId: me.id, authorName: 'Аня', lat: 34.9, lng: 33.6, text: 'Сбор здесь');
+    await a.addPin(id, authorId: me.id, authorName: 'Аня', lat: 34.9, lng: 33.6, text: 'Сбор здесь', until: DateTime.now().add(const Duration(hours: 5)).millisecondsSinceEpoch);
     await a.emitEvent(id, 'ident', {'member': me.id, 'device': a.deviceId, 'pub': 'k', 'name': 'Анна', 'wallet': {'id': w.id, 'name': w.name}});
 
     final events = await a.missingFor(id, {});
@@ -132,5 +132,33 @@ void main() {
     expect(line.refId, 'callx:r1:0');
     expect(line.text, contains('Пропущенный звонок от Боб'));
     expect(await a.callEnded(id, 'r1'), isTrue);
+  });
+
+  test('точка сбора пропадает после срока или когда все на месте', () async {
+    final a = await phone();
+    final id = newId();
+    final w = Wallet(id: newId(), tripId: id, name: 'w');
+    final me = Member(id: newId(), tripId: id, name: 'Аня', isChild: false, walletId: w.id, isMe: true, device: a.deviceId);
+    final bob = Member(id: newId(), tripId: id, name: 'Боб', isChild: false, walletId: w.id, device: 'dev-bob');
+    await a.createTrip(trip(id), [w], [me, bob]);
+    var b = await a.bundle(id);
+    final now = DateTime.now();
+    await a.setMeeting(b.trip, 'Кафе', '18:00', me.id, lat: 1, lng: 2, until: now.add(const Duration(hours: 1)).millisecondsSinceEpoch);
+    expect((await a.bundle(id)).trip.meetingText, 'Кафе');
+    // все на месте — точка пропала
+    final key = '1.0,2.0,18:00';
+    for (final m in [me, bob]) {
+      await a.ingest([SyncEvent(newId(), id, 'dev-${m.id}', 1, now.millisecondsSinceEpoch, 'arrived', {'member': m.id, 'key': key, 'name': m.name})]);
+    }
+    expect((await a.bundle(id)).trip.meetingText, isNull);
+    // срок вышел
+    b = await a.bundle(id);
+    await a.setMeeting(b.trip, 'Пляж', '10:00', me.id, until: now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch);
+    expect((await a.bundle(id)).trip.meetingText, isNull);
+    // снять
+    await a.setMeeting(b.trip, 'Порт', '12:00', me.id, until: now.add(const Duration(hours: 2)).millisecondsSinceEpoch);
+    expect((await a.bundle(id)).trip.meetingText, 'Порт');
+    await a.clearMeeting(b.trip, me.id, 'Аня');
+    expect((await a.bundle(id)).trip.meetingText, isNull);
   });
 }

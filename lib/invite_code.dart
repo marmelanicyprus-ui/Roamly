@@ -23,7 +23,7 @@ String buildInviteLink(TripBundle b, {bool asChild = false}) {
     't': [t.id, t.name, t.type.index, t.start.millisecondsSinceEpoch, t.end.millisecondsSinceEpoch, t.currency, t.childPercent],
     'w': [for (final w in b.wallets) [w.id, w.name]],
     'm': [for (final m in b.members) [m.id, m.name, m.isChild ? 1 : 0, walletIdx[m.walletId] ?? 0]],
-    if (t.meetingText != null) 'p': [t.meetingText, t.meetingTime, t.meetingLat, t.meetingLng],
+    if (t.meetingText != null) 'p': [t.meetingText, t.meetingTime, t.meetingLat, t.meetingLng, t.meetingUntil],
     if (t.kind != 0) 'k': t.kind,
   };
   final d = base64Url.encode(utf8.encode(jsonEncode(data))).replaceAll('=', '');
@@ -60,6 +60,7 @@ InvitePayload? parseInvite(String raw) {
       trip.meetingTime = p[1] as String?;
       trip.meetingLat = (p[2] as num?)?.toDouble();
       trip.meetingLng = (p[3] as num?)?.toDouble();
+      trip.meetingUntil = p.length > 4 ? ((p[4] as num?)?.toInt() ?? 0) : 0;
     }
     final wallets = [
       for (final w in j['w'] as List) Wallet(id: (w as List)[0] as String, tripId: trip.id, name: w[1] as String),

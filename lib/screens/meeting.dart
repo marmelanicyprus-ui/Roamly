@@ -183,7 +183,9 @@ Future<void> editMeeting(BuildContext context, TripBundle b) async {
     time = TimeOfDay(hour: int.tryParse(parts[0]) ?? time.hour, minute: int.tryParse(parts[1]) ?? time.minute);
   }
   LatLng? point = t.meetingLat == null ? null : LatLng(t.meetingLat!, t.meetingLng!);
-  final ok = await showDialog<bool>(
+  var hours = 1.0; // сколько точка живёт после времени сбора [Решено: по умолчанию 1 час]
+  final s = App.read(context);
+  final ok = await showDialog<String>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setD) => AlertDialog(
@@ -200,6 +202,14 @@ Future<void> editMeeting(BuildContext context, TripBundle b) async {
             },
           ),
           const SizedBox(height: 8),
+          const SizedBox(height: 10),
+          const Text('Сколько висит после времени сбора', style: TextStyle(fontSize: 13)),
+          Wrap(spacing: 6, children: [
+            for (final (label, h) in [('30 мин', 0.5), ('1 час', 1.0), ('2 часа', 2.0), ('3 часа', 3.0)])
+              ChoiceChip(label: Text(label), selected: hours == h, showCheckmark: false, onSelected: (_) => setD(() => hours = h)),
+          ]),
+          const Text('Пропадёт раньше, если все уже на месте.', style: TextStyle(fontSize: 12)),
+          const SizedBox(height: 8),
           OutlinedButton.icon(
             icon: Icon(point == null ? Icons.add_location_alt_outlined : Icons.check_circle_outline),
             label: Text(point == null ? 'Отметить на карте' : 'На карте: ${point!.latitude.toStringAsFixed(4)}, ${point!.longitude.toStringAsFixed(4)}'),
@@ -210,19 +220,30 @@ Future<void> editMeeting(BuildContext context, TripBundle b) async {
           ),
         ]),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Закрепить')),
+          if (t.meetingText != null)
+            TextButton(onPressed: () => Navigator.pop(ctx, 'clear'), child: Text('Снять', style: TextStyle(color: Theme.of(ctx).colorScheme.error))),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, 'ok'), child: const Text('Закрепить')),
         ],
       ),
     ),
   );
-  if (ok != true) return;
+  if (ok == 'clear') {
+    await repo.clearMeeting(t, b.me?.id, b.me?.name ?? s.myName);
+    return;
+  }
+  if (ok != 'ok') return;
   var text = place.text.trim();
   if (text.isEmpty && point == null) return;
   if (text.isEmpty) text = 'Точка на карте';
   final hh = time.hour.toString().padLeft(2, '0');
   final mm = time.minute.toString().padLeft(2, '0');
-  await repo.setMeeting(t, text, '$hh:$mm', b.me?.id, lat: point?.latitude, lng: point?.longitude);
+  // время сбора — сегодня; если оно уже прошло больше чем на 12 часов — значит, завтра
+  final now = DateTime.now();
+  var at = DateTime(now.year, now.month, now.day, time.hour, time.minute);
+  if (at.isBefore(now.subtract(const Duration(hours: 12)))) at = at.add(const Duration(days: 1));
+  final until = at.add(Duration(minutes: (hours * 60).round())).millisecondsSinceEpoch;
+  await repo.setMeeting(t, text, '$hh:$mm', b.me?.id, lat: point?.latitude, lng: point?.longitude, until: until);
 }
 
 /// Вкладка «Карта» поездки: точка сбора и я.

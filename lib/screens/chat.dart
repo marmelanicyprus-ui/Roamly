@@ -674,7 +674,9 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
               dense: true,
               leading: Icon(Icons.flag_outlined, color: cs.primary),
               title: Text('Точка сбора · ${t.meetingTime ?? ''}', style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
-              subtitle: Text(t.meetingText!),
+              subtitle: Text(t.meetingUntil > 0
+                  ? '${t.meetingText!} · висит до ${DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).hour.toString().padLeft(2, '0')}:${DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).minute.toString().padLeft(2, '0')}'
+                  : t.meetingText!),
               trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                 if (t.meetingLat != null)
                   IconButton(
