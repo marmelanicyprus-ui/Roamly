@@ -45,7 +45,7 @@ dependencies:
   battery_plus: '>=6.0.0 <8.0.0'
   ota_update: ^7.1.0
   package_info_plus: '>=8.0.0 <10.0.0'
-  flutter_local_notifications: ^23.0.0
+  flutter_local_notifications: 22.3.3 # 23.x требует compileSdk 37 (androidx.core 1.19)
   proximity_screen_lock: ^2.3.0
 
 dev_dependencies:
