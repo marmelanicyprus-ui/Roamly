@@ -49,6 +49,13 @@ jobs:
           pb "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string roamly"
           pb "Add :LSApplicationQueriesSchemes array"
           i=0; for sc in tel sms comgooglemaps waze yandexnavi maps https; do pb "Add :LSApplicationQueriesSchemes:$i string $sc"; i=$((i+1)); done
+      - run: flutter pub get
+      - name: Podfile (iOS 15.5 для ML Kit, разрешения permission_handler)
+        run: |
+          flutter build ios --config-only --release --no-codesign || true
+          ls ios
+          FR=$(dirname $(dirname $(which flutter)))
+          if [ ! -f ios/Podfile ]; then cp "$FR/packages/flutter_tools/templates/cocoapods/Podfile-ios" ios/Podfile; fi
           # ML Kit требует iOS 15.5; permission_handler — включить нужные разрешения
           sed -i '' "s/^# platform :ios.*/platform :ios, '15.5'/" ios/Podfile
           grep -q "^platform :ios" ios/Podfile || sed -i '' "1s/^/platform :ios, '15.5'\n/" ios/Podfile
@@ -70,7 +77,7 @@ jobs:
           ruby -e 's=File.read("ios/Podfile"); parts=s.split(/^post_install do \|installer\|/); if parts.size>2 then first=parts[0]; last=parts[-1]; mid=parts[1].sub(/\A.*?^end\n/m,""); File.write("ios/Podfile", first+mid+"post_install do |installer|"+last) end'
           sed -i '' "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 15.5;/g" ios/Runner.xcodeproj/project.pbxproj
           cat ios/Podfile
-      - run: flutter pub get
+          cd ios && pod install --repo-update
       - name: Build (без подписи)
         run: flutter build ios --release --no-codesign
       - name: IPA
