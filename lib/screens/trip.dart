@@ -17,6 +17,7 @@ import 'sos.dart';
 import '../trip_end/trip_end.dart';
 import 'pick_chat.dart' show chatIcon;
 import 'people.dart' show addPeopleTo;
+import 'avatar_edit.dart' show editTripAvatar;
 
 /// Подписка экрана на изменения хранилища.
 mixin RepoListener<T extends StatefulWidget> on State<T> {
@@ -65,6 +66,10 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
       final unread = await repo.unreadImportant(widget.tripId);
       final muted = await repo.isMuted(widget.tripId);
       final hide = await repo.hideMedia(widget.tripId);
+      if (b.trip.isDirect && mounted) {
+        final peer = b.members.where((m) => !m.isMe && m.device != null).firstOrNull;
+        if (peer != null) App.read(context).server.askSeen([peer.device!]);
+      }
       if (mounted) {
         setState(() {
           _b = b;
@@ -158,7 +163,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
               : AppBar(
                   titleSpacing: 0,
                   title: Row(children: [
-                    chatIcon(b.trip, b.trip.name),
+                    GestureDetector(onTap: () => editTripAvatar(context, b.trip, b.me?.name ?? App.read(context).myName), child: chatIcon(b.trip, b.trip.name)),
                     const SizedBox(width: 10),
                     const Expanded(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -189,7 +194,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
             : AppBar(
                 titleSpacing: 0,
                 title: Row(children: [
-                  chatIcon(b.trip, b.trip.name),
+                  GestureDetector(onTap: () => editTripAvatar(context, b.trip, b.me?.name ?? App.read(context).myName), child: chatIcon(b.trip, b.trip.name)),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -207,6 +212,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
                       ..._chatMenuItems(),
                       const PopupMenuItem(value: 'members', child: Text('Участники · написать лично')),
                       const PopupMenuItem(value: 'invite', child: Text('Пригласить по QR')),
+                      const PopupMenuItem(value: 'avatar', child: Text('Фото чата')),
                       PopupMenuItem(value: 'archive', child: Text(b.trip.archived ? 'Вернуть из архива' : 'В архив')),
                       const PopupMenuItem(value: 'delete', child: Text('Удалить группу с этого телефона')),
                     ],
@@ -238,6 +244,8 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
       Navigator.push(context, MaterialPageRoute(builder: (_) => InviteScreen(tripId: b.trip.id)));
     } else if (v == 'members') {
       showMembers(context, b);
+    } else if (v == 'avatar') {
+      editTripAvatar(context, b.trip, b.me?.name ?? App.read(context).myName);
     } else if (v == 'finish') {
       if (await repo.isFinished(b.trip.id)) {
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Поездка уже завершена')));
@@ -281,7 +289,22 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
               Text(name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis),
               peer?.device == null
                   ? Text('ещё не принял(а) приглашение', style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant))
-                  : SyncBadge(tripId: b.trip.id),
+                  : ListenableBuilder(
+                      listenable: App.of(context).server,
+                      builder: (context, _) {
+                        final srv = App.read(context).server;
+                        if (srv.typingIn(b.trip.id).contains(peer!.device)) {
+                          return Text('печатает…', style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.primary));
+                        }
+                        final seen = srv.seen[peer.device];
+                        if (seen == null) return SyncBadge(tripId: b.trip.id);
+                        final t = DateTime.fromMillisecondsSinceEpoch(seen);
+                        final text = seen == 0
+                            ? 'в сети'
+                            : 'был(а) ${DateUtils.isSameDay(t, DateTime.now()) ? 'в ${DateFormat('HH:mm').format(t)}' : DateFormat('d MMM в HH:mm', 'ru').format(t)}';
+                        return Text(text, style: TextStyle(fontSize: 12, color: seen == 0 ? Theme.of(context).colorScheme.primary : Theme.of(context).colorScheme.onSurfaceVariant));
+                      },
+                    ),
             ]),
           ),
         ]),
@@ -323,7 +346,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
         appBar: _searching ? _searchBar() : AppBar(
           titleSpacing: 0,
           title: Row(children: [
-            CircleAvatar(radius: 20, backgroundColor: tripColor(b.trip.type), child: Icon(tripIcon(b.trip.type), color: Colors.white, size: 20)),
+            GestureDetector(onTap: () => editTripAvatar(context, b.trip, b.me?.name ?? App.read(context).myName), child: chatIcon(b.trip, b.trip.name)),
             const SizedBox(width: 10),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -352,6 +375,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
                 ..._chatMenuItems(),
                 const PopupMenuItem(value: 'members', child: Text('Участники · написать лично')),
                 const PopupMenuItem(value: 'invite', child: Text('Пригласить по QR')),
+                      const PopupMenuItem(value: 'avatar', child: Text('Фото чата')),
                 const PopupMenuItem(value: 'finish', child: Text('Завершить поездку')),
                 PopupMenuItem(value: 'archive', child: Text(b.trip.archived ? 'Вернуть из архива' : 'В архив')),
                 const PopupMenuItem(value: 'delete', child: Text('Удалить поездку')),
@@ -398,8 +422,10 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
 }
 
 /// Участники поездки: написать лично или позвонить.
-void showMembers(BuildContext context, TripBundle b) {
+Future<void> showMembers(BuildContext context, TripBundle b) async {
   final others = b.members.where((m) => !m.isMe).toList();
+  final invited = await App.read(context).repo.invitedMembers(b.trip.id);
+  if (!context.mounted) return;
   showModalBottomSheet(
     context: context,
     showDragHandle: true,
@@ -408,9 +434,13 @@ void showMembers(BuildContext context, TripBundle b) {
         const ListTile(title: Text('Участники', style: TextStyle(fontWeight: FontWeight.w600))),
         for (final m in others)
           ListTile(
-            leading: Avatar(m.name, size: 40, device: m.device),
-            title: Text(m.name),
-            subtitle: Text(m.device == null ? 'без приложения или ещё не вступил(а)' : (m.isChild ? 'ребёнок' : 'в Roamly')),
+            leading: Opacity(opacity: invited.contains(m.id) ? 0.45 : 1, child: Avatar(m.name, size: 40, device: m.device)),
+            title: Text(m.name, style: invited.contains(m.id) ? TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant) : null),
+            subtitle: Text(invited.contains(m.id)
+                ? 'приглашён(а) — ещё не принял(а)'
+                : m.device == null
+                    ? 'без приложения или ещё не вступил(а)'
+                    : (m.isChild ? 'ребёнок' : 'в Roamly')),
             trailing: m.device == null
                 ? null
                 : Row(mainAxisSize: MainAxisSize.min, children: [

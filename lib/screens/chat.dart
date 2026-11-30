@@ -21,6 +21,7 @@ import '../theme.dart';
 import 'add_expense.dart';
 import 'meeting.dart';
 import 'pick_chat.dart';
+import 'sos.dart' show SosAlertScreen;
 import 'trip.dart' show RepoListener, startTripCall;
 
 const _reactionSet = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '👌'];
@@ -72,6 +73,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
     // пустое поле — вместо «отправить» кнопка микрофона; «@» — подсказка участников
     _text.addListener(() {
       if (mounted) setState(() {});
+      _onTyping();
     });
     widget.search?.addListener(_onSearch);
   }
@@ -112,6 +114,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
       _blocked = blocked;
       _request = request;
     });
+    _loadDraft();
     final st = App.read(context);
     if (st.foreground) repo.markSeen(id);
     // открыли чат — отметить «прочитано» (только если приложение на экране, а не за погасшим экраном)
@@ -124,6 +127,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
   void dispose() {
     widget.search?.removeListener(_onSearch);
     _recTick?.cancel();
+    _draftTimer?.cancel();
     _rec.dispose();
     _text.dispose();
     _scroll.dispose();
@@ -141,10 +145,52 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
     ];
   }
 
+  // ---------------- черновик и «печатает…» ----------------
+
+  Timer? _draftTimer;
+  bool _draftLoaded = false;
+  String get _draftKey => 'draft:${widget.b.trip.id}:${widget.channel}';
+
+  Future<void> _loadDraft() async {
+    if (_draftLoaded) return;
+    _draftLoaded = true;
+    final d = await repo.getSetting(_draftKey);
+    if (d != null && d.isNotEmpty && _text.text.isEmpty && mounted) _text.text = d;
+  }
+
+  void _onTyping() {
+    if (!_draftLoaded || _editing != null) return;
+    _draftTimer?.cancel();
+    _draftTimer = Timer(const Duration(milliseconds: 700), () => repo.setSetting(_draftKey, _text.text));
+    if (_text.text.trim().isNotEmpty && !widget.b.trip.isNotes) App.read(context).server.sendTyping(widget.b.trip.id);
+  }
+
+  /// «Моё место» одним сообщением: координаты, по нажатию — маршрут.
+  Future<void> _sendMyPlace() async {
+    final s = App.read(context);
+    final p = s.location.me;
+    if (p == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Место ещё не определено — включите геопозицию')));
+      return;
+    }
+    await repo.sendText(Message(
+      id: newId(),
+      tripId: widget.b.trip.id,
+      authorId: widget.b.me?.id,
+      kind: MsgKind.text,
+      text: '📍 Моё место',
+      refId: 'loc:${p.latitude.toStringAsFixed(6)},${p.longitude.toStringAsFixed(6)}',
+      created: DateTime.now(),
+      channel: widget.channel,
+    ));
+  }
+
   Future<void> _send() async {
     final t = _text.text.trim();
     if (t.isEmpty) return;
     _text.clear();
+    _draftTimer?.cancel();
+    repo.setSetting(_draftKey, '');
     final editing = _editing;
     if (editing != null) {
       setState(() => _editing = null);
@@ -234,6 +280,14 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
             _setMeeting();
           },
         ),
+      ListTile(
+        leading: const Icon(Icons.my_location),
+        title: const Text('Моё место'),
+        onTap: () {
+          Navigator.pop(context);
+          _sendMyPlace();
+        },
+      ),
       if (!widget.b.trip.isNotes)
       ListTile(
         leading: const Icon(Icons.poll_outlined),
@@ -739,6 +793,21 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
                 ),
             ]),
           ),
+        ListenableBuilder(
+          listenable: App.of(context).server,
+          builder: (context, _) {
+            final devs = App.read(context).server.typingIn(widget.b.trip.id);
+            final names = [for (final m in widget.b.members) if (!m.isMe && m.device != null && devs.contains(m.device)) m.name];
+            if (names.isEmpty) return const SizedBox.shrink();
+            return Container(
+              width: double.infinity,
+              color: cs.surface,
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+              child: Text(names.length == 1 ? '${names.first} печатает…' : '${names.join(', ')} печатают…',
+                  style: TextStyle(fontSize: 12, fontStyle: FontStyle.italic, color: cs.primary)),
+            );
+          },
+        ),
         if (_replyTo != null || _editing != null) _composeBanner(cs),
         Material(
           color: cs.surface,
@@ -1023,6 +1092,25 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
         ),
       );
     }
+    // тревога SOS: красная строка, нажатие — где он и маршрут
+    if (m.kind == MsgKind.system && (m.refId?.startsWith('sos:') ?? false)) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: ActionChip(
+            backgroundColor: const Color(0xFFB91C1C),
+            avatar: const Icon(Icons.sos, color: Colors.white),
+            label: Text('${m.text.replaceFirst('🆘 ', '')} · $time', style: const TextStyle(color: Colors.white)),
+            onPressed: () async {
+              final nav = Navigator.of(context);
+              final rows = await repo.activeSos(tripId: widget.b.trip.id);
+              final row = rows.where((x) => 'sos:${x['id']}' == m.refId).firstOrNull;
+              if (row != null) nav.push(MaterialPageRoute(builder: (_) => SosAlertScreen(tripId: widget.b.trip.id, sos: row)));
+            },
+          ),
+        ),
+      );
+    }
     // звонок закончился: «Пропущенный звонок · перезвонить»
     final ended = m.refId != null && m.refId!.startsWith('callx:') ? m.refId!.split(':') : null;
     if (m.kind == MsgKind.system && ended != null && ended.length == 3) {
@@ -1088,6 +1176,23 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
         MediaBubble(media: media, local: _local[media.id] ?? const {}, b: widget.b),
         if (media.caption != null && media.caption!.isNotEmpty)
           Padding(padding: const EdgeInsets.only(top: 6), child: Text(media.caption!, style: const TextStyle(fontSize: 15))),
+      ]);
+    } else if (m.refId?.startsWith('loc:') ?? false) {
+      final ll = m.refId!.substring(4).split(',');
+      final lat = double.tryParse(ll.first), lng = ll.length > 1 ? double.tryParse(ll[1]) : null;
+      body = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.location_on, color: cs.primary),
+          const SizedBox(width: 4),
+          Text(mine ? 'Моё место' : '${author?.name ?? ''}: место', style: const TextStyle(fontSize: 15)),
+        ]),
+        if (lat != null && lng != null)
+          TextButton.icon(
+            style: TextButton.styleFrom(padding: EdgeInsets.zero, visualDensity: VisualDensity.compact),
+            onPressed: () => showOpenIn(context, lat, lng, author?.name ?? 'Место'),
+            icon: const Icon(Icons.directions, size: 18),
+            label: const Text('Маршрут'),
+          ),
       ]);
     } else if (poll != null) {
       body = _pollBody(poll, cs);

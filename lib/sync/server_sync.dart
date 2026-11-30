@@ -165,6 +165,19 @@ class ServerSync extends ChangeNotifier {
       case 'blocked':
         blocked = true;
         notifyListeners();
+      case 'typing':
+        final tripId = _hashToTrip[m['t']];
+        final dev = m['dev'] as String?;
+        if (tripId == null || dev == null) return;
+        (typing[tripId] ??= {})[dev] = DateTime.now();
+        notifyListeners();
+        Timer(const Duration(seconds: 6), notifyListeners); // «печатает» гаснет само
+      case 'seen':
+        final devs = (m['devs'] as Map?) ?? const {};
+        for (final e in devs.entries) {
+          seen['${e.key}'] = (e.value as num).toInt();
+        }
+        notifyListeners();
       case 'welcome':
         // сервер принял телефон — если блокировку сняли, сразу убрать пометку
         if (blocked) {
@@ -202,6 +215,32 @@ class ServerSync extends ChangeNotifier {
         lastSync = DateTime.now();
         notifyListeners();
     }
+  }
+
+  /// «Печатает…»: беседа → телефон → когда пришло (живёт 6 с).
+  final Map<String, Map<String, DateTime>> typing = {};
+
+  /// «В сети / был(а)»: телефон → 0 (сейчас в сети) или время последнего появления (мс).
+  final Map<String, int> seen = {};
+  DateTime _lastTyping = DateTime(2000);
+
+  /// Я печатаю в беседе (не чаще раза в 4 с; только при интернете).
+  void sendTyping(String tripId) {
+    if (state != ServerState.online || DateTime.now().difference(_lastTyping) < const Duration(seconds: 4)) return;
+    _lastTyping = DateTime.now();
+    _send({'k': 'typing', 't': NearbySync.tripHash(tripId)});
+  }
+
+  /// Кто из этих телефонов печатает в беседе прямо сейчас.
+  Set<String> typingIn(String tripId) {
+    final now = DateTime.now();
+    return {for (final e in (typing[tripId] ?? const <String, DateTime>{}).entries) if (now.difference(e.value) < const Duration(seconds: 6)) e.key};
+  }
+
+  /// Спросить сервер, когда эти телефоны были в сети.
+  void askSeen(List<String> devs) {
+    if (state != ServerState.online || devs.isEmpty) return;
+    _send({'k': 'seen?', 'devs': devs});
   }
 
   /// id беседы по хешу (для уведомлений).
@@ -249,9 +288,9 @@ class ServerSync extends ChangeNotifier {
           'id': e.id,
           'b': await _encrypt(e),
           // подсказка серверу для push «входящий звонок» (сам звонок зашифрован)
-          if (e.type == 'call') 'n': 'call',
+          if (e.type == 'call' || e.type == 'sos') 'n': 'call', // тревога пробивает «без звука», как звонок
           if (e.type == 'call.end') 'n': 'callend', // сервер пришлёт «звонок закончился» — у остальных замолчит рингтон
-          if (const {'rcpt', 'ident', 'react', 'vote', 'msg.edit', 'msg.del', 'avatar', 'member', 'wallet', 'pin.del', 'media.del', 'plan.done', 'plan.del', 'expense.del', 'dm'}
+          if (const {'rcpt', 'ident', 'react', 'vote', 'msg.edit', 'msg.del', 'avatar', 'member', 'wallet', 'pin.del', 'media.del', 'plan.done', 'plan.del', 'expense.del', 'dm', 'invite.no', 'member.del'}
               .contains(e.type))
             'n': 'quiet', // без push
           if (e.type == 'msg' && e.data['at'] is List) 'at': e.data['at'], // упомянутые телефоны

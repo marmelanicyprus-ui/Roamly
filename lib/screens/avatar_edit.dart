@@ -12,36 +12,74 @@ import 'package:image_picker/image_picker.dart';
 import '../app_state.dart';
 import '../data.dart';
 
-/// Меню «Аватарка»: галерея, камера, убрать.
-Future<void> editAvatar(BuildContext context) async {
-  final s = App.read(context);
-  if (!s.features.check(context, 'avatar')) return;
-  final has = Avatars.of(s.repo.deviceId) != null;
+/// Выбрать фото (галерея или камера) и обрезать в круг. null — отмена, '' — «убрать».
+Future<String?> pickAvatarImage(BuildContext context, {required bool canRemove, String title = 'Аватарка', List<Widget> extra = const []}) async {
   final src = await showModalBottomSheet<String>(
     context: context,
     showDragHandle: true,
     builder: (ctx) => SafeArea(
       child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600))),
+        ...extra,
         ListTile(leading: const Icon(Icons.photo_library_outlined), title: const Text('Выбрать из галереи'), onTap: () => Navigator.pop(ctx, 'g')),
         ListTile(leading: const Icon(Icons.photo_camera_outlined), title: const Text('Сделать фото'), onTap: () => Navigator.pop(ctx, 'c')),
-        if (has) ListTile(leading: const Icon(Icons.delete_outline), title: const Text('Убрать аватарку'), onTap: () => Navigator.pop(ctx, 'x')),
+        if (canRemove) ListTile(leading: const Icon(Icons.delete_outline), title: const Text('Убрать'), onTap: () => Navigator.pop(ctx, 'x')),
       ]),
     ),
   );
-  if (src == null || !context.mounted) return;
-  if (src == 'x') {
-    await s.setAvatar(null);
-    return;
-  }
+  if (src == null || !context.mounted) return null;
+  if (src == 'x') return '';
   final x = await ImagePicker().pickImage(
     source: src == 'c' ? ImageSource.camera : ImageSource.gallery,
     preferredCameraDevice: CameraDevice.front,
     maxWidth: 1600,
     maxHeight: 1600,
   );
-  if (x == null || !context.mounted) return;
-  final b64 = await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => _CropScreen(path: x.path)));
-  if (b64 != null) await s.setAvatar(b64);
+  if (x == null || !context.mounted) return null;
+  return Navigator.push<String>(context, MaterialPageRoute(builder: (_) => _CropScreen(path: x.path)));
+}
+
+/// Меню «Аватарка»: галерея, камера, убрать.
+Future<void> editAvatar(BuildContext context) async {
+  final s = App.read(context);
+  if (!s.features.check(context, 'avatar')) return;
+  final b64 = await pickAvatarImage(context, canRemove: Avatars.of(s.repo.deviceId) != null);
+  if (b64 == null) return;
+  await s.setAvatar(b64.isEmpty ? null : b64);
+}
+
+/// Фото чата (ТЗ 5): создатель ставит общее (у всех), любой — своё «только для меня».
+Future<void> editTripAvatar(BuildContext context, Trip t, String myName) async {
+  final s = App.read(context);
+  if (!s.features.check(context, 'trip.avatar')) return;
+  final organizer = await s.repo.isOrganizer(t.id);
+  final mine = await s.repo.getSetting('my_trip_avatar:${t.id}');
+  if (!context.mounted) return;
+  var forAll = organizer;
+  final b64 = await pickAvatarImage(
+    context,
+    title: 'Фото чата',
+    canRemove: (mine != null && mine.isNotEmpty) || (organizer && t.avatar != null),
+    extra: [
+      if (organizer)
+        StatefulBuilder(
+          builder: (ctx, set) => SwitchListTile(
+            value: forAll,
+            onChanged: (v) => set(() => forAll = v),
+            title: Text(forAll ? 'Для всех участников' : 'Только для меня'),
+            subtitle: const Text('Вы создатель чата — можете сменить фото у всех'),
+          ),
+        )
+      else
+        const ListTile(dense: true, title: Text('Фото будет видно только вам: общее фото ставит создатель чата')),
+    ],
+  );
+  if (b64 == null) return;
+  if (forAll) {
+    await s.repo.setTripAvatar(t.id, b64, myName);
+  } else {
+    await s.repo.setMyTripAvatar(t.id, b64.isEmpty ? null : b64);
+  }
 }
 
 class _CropScreen extends StatefulWidget {

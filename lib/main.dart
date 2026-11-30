@@ -15,6 +15,7 @@ import 'screens/home.dart';
 import 'screens/join.dart';
 import 'screens/onboarding.dart';
 import 'screens/trip.dart';
+import 'screens/sos.dart' show SosAlertScreen;
 import 'theme.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
@@ -51,7 +52,8 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
       }).whenComplete(s.startSync);
       Future.delayed(const Duration(seconds: 5), s.updater.check);
       s.calls.incoming.addListener(_showIncoming);
-      Push.init(onMessage: s.server.poke, onOpen: _openByHash, onCall: _onCallTap).then((token) async {
+      s.calls.incomingSos.addListener(_showSos);
+      Push.init(onMessage: s.server.poke, onOpen: _openByHash, onCall: _onCallTap, onSos: (t) => _openSos(t.tripId, t.toRow())).then((token) async {
         if (token != null) s.server.setPushToken(token);
         // один раз: разрешить показывать звонок поверх блокировки (Android 14+ открывает настройки, если нельзя)
         if (await s.repo.getSetting('fsi_asked') != '1') {
@@ -106,6 +108,22 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
       s.direct.ensureIdent().catchError((_) => 0);
       s.updater.check();
     }
+  }
+
+  String? _shownSos;
+
+  void _showSos() {
+    final v = App.read(context).calls.incomingSos.value;
+    if (v == null) return;
+    App.read(context).calls.incomingSos.value = null;
+    _openSos(v.$1, v.$2);
+  }
+
+  void _openSos(String tripId, Map<String, Object?> sos) {
+    if (_shownSos == sos['id']) return;
+    _shownSos = sos['id'] as String?;
+    cancelSosNotification(sos['id'] as String? ?? '').catchError((_) {});
+    navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => SosAlertScreen(tripId: tripId, sos: sos)));
   }
 
   String? _shownRoom; // экран этого входящего уже открыт — не открывать второй

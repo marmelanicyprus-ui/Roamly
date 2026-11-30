@@ -104,6 +104,54 @@ Future<void> showCallNotification({
   );
 }
 
+/// Чужая тревога SOS: звонит как звонок (рингтон, экран поверх блокировки), в данных — где человек.
+Future<void> showSosNotification({required String tripId, required String sosId, required String name, double? lat, double? lng, int? battery, int? ts}) async {
+  final payload = 'sos|$tripId|$sosId|${name.replaceAll('|', ' ')}|${lat ?? ''}|${lng ?? ''}|${battery ?? ''}|${ts ?? DateTime.now().millisecondsSinceEpoch}';
+  await _local.show(
+    id: 'sos$sosId'.hashCode & 0x7fffffff,
+    title: '🆘 SOS: $name',
+    body: lat == null ? 'Тревога в группе — откройте Roamly' : 'Тревога в группе — нажмите, чтобы увидеть, где он и как добраться',
+    payload: payload,
+    notificationDetails: NotificationDetails(
+      android: AndroidNotificationDetails(
+        _callChannel.id,
+        _callChannel.name,
+        channelDescription: _callChannel.description,
+        importance: Importance.max,
+        priority: Priority.max,
+        category: AndroidNotificationCategory.alarm,
+        fullScreenIntent: true,
+        sound: _ringtone,
+        audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
+        additionalFlags: Int32List.fromList([4]),
+        vibrationPattern: Int64List.fromList([0, 500, 300, 500, 300, 500, 300, 500, 300, 500]),
+        enableVibration: true,
+        visibility: NotificationVisibility.public,
+        timeoutAfter: 60000,
+      ),
+    ),
+  );
+}
+
+Future<void> cancelSosNotification(String sosId) => _local.cancel(id: 'sos$sosId'.hashCode & 0x7fffffff);
+
+/// Нажали на тревогу: данные из уведомления.
+class SosTap {
+  final String tripId, sosId, name;
+  final double? lat, lng;
+  final int? battery;
+  final int ts;
+  SosTap(this.tripId, this.sosId, this.name, this.lat, this.lng, this.battery, this.ts);
+  static SosTap? parse(String? p) {
+    if (p == null || !p.startsWith('sos|')) return null;
+    final x = p.split('|');
+    if (x.length < 8) return null;
+    return SosTap(x[1], x[2], x[3], double.tryParse(x[4]), double.tryParse(x[5]), int.tryParse(x[6]), int.tryParse(x[7]) ?? 0);
+  }
+
+  Map<String, Object?> toRow() => {'id': sosId, 'name': name, 'lat': lat, 'lng': lng, 'battery': battery, 'ts': ts};
+}
+
 /// Звонок закончился или на него ответили — рингтон замолкает.
 Future<void> cancelCallNotification(String tripId) => _local.cancel(id: callNotificationId(_tripHash(tripId)));
 Future<void> _cancelCallByHash(String h) => _local.cancel(id: callNotificationId(h));
@@ -113,10 +161,17 @@ Future<void> _cancelCallByHash(String h) => _local.cancel(id: callNotificationId
 @pragma('vm:entry-point')
 void onCallActionBackground(NotificationResponse r) {}
 
+void Function(SosTap sos)? _onSos;
+
 Future<void> _initLocal({void Function(String tripId)? onTap, void Function(CallTap call)? onCall}) async {
   await _local.initialize(
     settings: const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')),
     onDidReceiveNotificationResponse: (r) {
+      final sos = SosTap.parse(r.payload);
+      if (sos != null) {
+        _onSos?.call(sos);
+        return;
+      }
       final call = CallTap.parse(r.payload, r.actionId);
       if (call != null) {
         onCall?.call(call);
@@ -192,6 +247,18 @@ Future<void> showPushNotification(Map<String, dynamic> data) async {
         final dev = e['d'] as String?;
         final blocked = (await db.query('kv', where: 'k = ?', whereArgs: ['blocked_devices'])).firstOrNull?['v'] as String?;
         if (dev != null && blocked != null && blocked.contains(dev)) return;
+        if (e['y'] == 'sos') {
+          await showSosNotification(
+            tripId: tripId,
+            sosId: x['id'] as String,
+            name: (x['name'] as String?) ?? author ?? '',
+            lat: (x['lat'] as num?)?.toDouble(),
+            lng: (x['lng'] as num?)?.toDouble(),
+            battery: (x['battery'] as num?)?.toInt(),
+            ts: (e['ts'] as num?)?.toInt(),
+          );
+          return;
+        }
         if (e['y'] == 'call') {
           final age = DateTime.now().millisecondsSinceEpoch - ((e['ts'] as num?)?.toInt() ?? 0);
           if (age > 60000) return; // старый звонок — не звоним
@@ -256,7 +323,9 @@ Future<void> showPushNotification(Map<String, dynamic> data) async {
 class Push {
   /// Запуск: разрешение на уведомления и токен этого телефона (null — push недоступен).
   /// [onOpen] — нажали на уведомление: id беседы или её хеш (открыть её).
-  static Future<String?> init({required VoidCallback onMessage, void Function(String tripIdOrHash)? onOpen, void Function(CallTap call)? onCall}) async {
+  static Future<String?> init(
+      {required VoidCallback onMessage, void Function(String tripIdOrHash)? onOpen, void Function(CallTap call)? onCall, void Function(SosTap sos)? onSos}) async {
+    _onSos = onSos;
     if (defaultTargetPlatform != TargetPlatform.android) return null; // iPhone — позже
     try {
       await Firebase.initializeApp(options: firebaseOptions);
@@ -265,6 +334,11 @@ class Push {
       final launch = await _local.getNotificationAppLaunchDetails();
       final lt = launch?.notificationResponse?.payload;
       if (launch?.didNotificationLaunchApp == true && lt != null) {
+        final sos = SosTap.parse(lt);
+        if (sos != null) {
+          Future.delayed(const Duration(seconds: 2), () => onSos?.call(sos));
+          return await FirebaseMessaging.instance.getToken();
+        }
         final call = CallTap.parse(lt, launch?.notificationResponse?.actionId);
         Future.delayed(const Duration(seconds: 2), () => call != null ? onCall?.call(call) : onOpen?.call(lt));
       }

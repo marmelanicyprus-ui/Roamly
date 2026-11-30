@@ -55,6 +55,8 @@ class _HomeScreenState extends State<HomeScreen> {
   List<String> _favs = []; // ряд «Избранное»
   List<_Folder> _folders = [];
   Set<String> _requests = {}; // личные чаты, которые начал другой и которые ещё не приняты
+  Map<String, Map> _invites = {}; // приглашения в группы и поездки, ждут ответа
+  String? _search; // строка поиска (null — поиск закрыт)
   bool _loaded = false;
   Repo? _repoRef;
   Repo get _repo => _repoRef!;
@@ -92,6 +94,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final favs = [for (final x in (await _repo.getJson('home_favs') as List? ?? const [])) '$x'].where(ids.contains).toList();
     final folders = [for (final f in (await _repo.getJson('home_folders') as List? ?? const [])) if (f is Map) _Folder.fromJson(f)];
     final requests = await _repo.requests();
+    final invites = await _repo.pendingInvites();
     if (mounted) {
       setState(() {
         _rows = rows;
@@ -100,6 +103,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _favs = favs;
         _folders = folders;
         _requests = requests;
+        _invites = invites;
         _loaded = true;
         if (_tab.startsWith('f:') && !folders.any((f) => 'f:${f.id}' == _tab)) _tab = 'all';
       });
@@ -127,7 +131,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// Видимые беседы: сначала закреплённые (в своём порядке), потом по последнему сообщению.
   List<_Row> get _visible {
-    final list = _rows.where((r) => _inTab(r, _tab)).toList();
+    final q = _search?.trim().toLowerCase() ?? '';
+    final list = _rows
+        .where((r) => q.isEmpty ? _inTab(r, _tab) : (!_requests.contains(r.trip.id)))
+        .where((r) => q.isEmpty || r.title.toLowerCase().contains(q) || (r.last?.text.toLowerCase().contains(q) ?? false))
+        .toList();
     final pinned = [for (final id in _pins) ...list.where((r) => r.trip.id == id)];
     final rest = list.where((r) => !_pins.contains(r.trip.id)).toList()..sort((a, b) => b.when.compareTo(a.when));
     return [...pinned, ...rest];
@@ -393,9 +401,99 @@ class _HomeScreenState extends State<HomeScreen> {
                 _repo.updateTrip(r.trip);
               },
             ),
+            ListTile(
+              leading: Icon(Icons.delete_outline, color: Theme.of(ctx).colorScheme.error),
+              title: Text(r.trip.isNotes ? 'Очистить заметки' : 'Удалить', style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _delete(r);
+              },
+            ),
           ]),
         ),
       ),
+    );
+  }
+
+  /// Удалить чат с этого телефона (у остальных всё остаётся); «Мои заметки» — очистить.
+  Future<void> _delete(_Row r) async {
+    final notes = r.trip.isNotes;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(notes ? 'Очистить «Мои заметки»?' : 'Удалить «${r.title}»?'),
+        content: Text(notes
+            ? 'Все заметки, фото и файлы в них удалятся с этого телефона.'
+            : 'Переписка, фото и файлы удалятся с этого телефона. У остальных участников всё останется.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(ctx).colorScheme.error),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(notes ? 'Очистить' : 'Удалить'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final id = r.trip.id;
+    setState(() {
+      _pins.remove(id);
+      _favs.remove(id);
+      for (final f in _folders) {
+        f.trips.remove(id);
+      }
+    });
+    await _savePins();
+    await _saveFavs();
+    await _saveFolders();
+    await _repo.deleteTrip(id);
+    if (notes) await _repo.setSetting('notes_trip', '');
+  }
+
+  /// Создать чат (поездку, группу, личный); если открыта папка — он сразу в ней.
+  Future<void> _createHere(Future<void> Function() action) async {
+    final before = (await _repo.tripIds()).toSet();
+    await action();
+    if (!_tab.startsWith('f:')) return;
+    final f = _folders.where((x) => 'f:${x.id}' == _tab).firstOrNull;
+    if (f == null) return;
+    final added = (await _repo.tripIds()).where((id) => !before.contains(id)).toList();
+    if (added.isEmpty) return;
+    setState(() => f.trips.addAll(added));
+    await _saveFolders();
+  }
+
+  Widget _invitesCard(ColorScheme cs) {
+    final d = App.read(context).direct;
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      color: cs.primaryContainer,
+      child: Column(children: [
+        for (final e in _invites.entries)
+          ListTile(
+            leading: Icon(e.value['kind'] == 2 ? Icons.groups_2_outlined : Icons.luggage_outlined, color: cs.onPrimaryContainer),
+            title: Text('${e.value['from'] ?? ''} приглашает в «${e.value['name'] ?? ''}»',
+                style: TextStyle(color: cs.onPrimaryContainer, fontWeight: FontWeight.w600)),
+            subtitle: Text('${e.value['kind'] == 2 ? 'группа' : 'поездка'} · ${e.value['count'] ?? '?'} участников',
+                style: TextStyle(color: cs.onPrimaryContainer)),
+            trailing: Wrap(spacing: 2, children: [
+              IconButton(
+                tooltip: 'Отклонить',
+                icon: Icon(Icons.close, color: cs.error),
+                onPressed: () => d.declineInvite(e.key),
+              ),
+              IconButton.filled(
+                tooltip: 'Принять',
+                icon: const Icon(Icons.check),
+                onPressed: () async {
+                  final id = await d.acceptInvite(e.key);
+                  if (id != null && mounted) _open(id);
+                },
+              ),
+            ]),
+          ),
+      ]),
     );
   }
 
@@ -420,6 +518,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         actions: [
+          IconButton(tooltip: 'Поиск', icon: Icon(_search == null ? Icons.search : Icons.search_off), onPressed: () => setState(() => _search = _search == null ? '' : null)),
           IconButton(tooltip: 'Мои заметки', icon: const Icon(Icons.bookmark_outline), onPressed: _openNotes),
           IconButton(
             tooltip: 'Контакты',
@@ -433,6 +532,22 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           if (s.features.blocked || s.server.blocked) _ForceBanner(blocked: s.features.blocked || s.server.blocked, updater: s.updater),
           _UpdateBanner(updater: s.updater),
+          if (_search != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+              child: TextField(
+                autofocus: true,
+                decoration: InputDecoration(
+                  hintText: 'Поиск по чатам и сообщениям',
+                  prefixIcon: const Icon(Icons.search),
+                  filled: true,
+                  fillColor: cs.surfaceContainerHighest,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
+                ),
+                onChanged: (v) => setState(() => _search = v),
+              ),
+            ),
+          if (_invites.isNotEmpty) _invitesCard(cs),
           if (s.features.notice.isNotEmpty)
             Material(
               color: cs.tertiaryContainer,
@@ -502,6 +617,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                     icon: const Icon(Icons.add),
                                     label: const Text('Добавить чаты'),
                                   ),
+                                  const SizedBox(height: 6),
+                                  OutlinedButton.icon(onPressed: _choose, icon: const Icon(Icons.edit_outlined), label: const Text('Создать чат здесь')),
                                   const SizedBox(height: 8),
                                   Text('Долгое нажатие на папку — переименовать, удалить, порядок',
                                       style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
@@ -533,12 +650,33 @@ class _HomeScreenState extends State<HomeScreen> {
                             key: ValueKey(r.trip.id),
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              _TripTile(
-                                row: r,
-                                muted: _muted.contains(r.trip.id),
-                                pinned: pinned,
-                                dragHandle: pinned ? ReorderableDragStartListener(index: i, child: Icon(Icons.drag_handle, color: cs.onSurfaceVariant)) : null,
-                                onLong: () => _rowMenu(r),
+                              Dismissible(
+                                key: ValueKey('sw-${r.trip.id}'),
+                                direction: r.trip.isNotes ? DismissDirection.none : DismissDirection.endToStart,
+                                background: Container(
+                                  color: cs.primary,
+                                  alignment: Alignment.centerRight,
+                                  padding: const EdgeInsets.only(right: 24),
+                                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                    Icon(r.trip.archived ? Icons.unarchive_outlined : Icons.archive_outlined, color: cs.onPrimary),
+                                    const SizedBox(width: 8),
+                                    Text(r.trip.archived ? 'Из архива' : 'В архив', style: TextStyle(color: cs.onPrimary)),
+                                  ]),
+                                ),
+                                confirmDismiss: (_) async {
+                                  // свайп — в архив (или обратно); строка уйдёт сама при обновлении списка
+                                  r.trip.archived = !r.trip.archived;
+                                  await _repo.updateTrip(r.trip);
+                                  return false;
+                                },
+                                child: _TripTile(
+                                  row: r,
+                                  muted: _muted.contains(r.trip.id),
+                                  pinned: pinned,
+                                  nearby: s.sync.peersFor(r.trip.id),
+                                  dragHandle: pinned ? ReorderableDragStartListener(index: i, child: Icon(Icons.drag_handle, color: cs.onSurfaceVariant)) : null,
+                                  onLong: () => _rowMenu(r),
+                                ),
                               ),
                               const Divider(height: 1, indent: 82),
                             ],
@@ -558,13 +696,14 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _create() => Navigator.push(context, MaterialPageRoute(builder: (_) => const CreateTripScreen()));
+  void _create() => _createHere(() => Navigator.push(context, MaterialPageRoute(builder: (_) => const CreateTripScreen())));
   void _join() => Navigator.push(context, MaterialPageRoute(builder: (_) => const ScanScreen()));
 
   Future<void> _newGroup() async {
     if (!App.read(context).features.check(context, 'groups')) return;
-    final id = await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => const CreateGroupScreen()));
-    if (id != null && mounted) _open(id);
+    String? id;
+    await _createHere(() async => id = await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => const CreateGroupScreen())));
+    if (id != null && mounted) _open(id!);
   }
 
   void _choose() {
@@ -597,7 +736,7 @@ class _HomeScreenState extends State<HomeScreen> {
             subtitle: const Text('Из контактов или пригласить в Roamly'),
             onTap: () {
               Navigator.pop(ctx);
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const ContactsScreen()));
+              _createHere(() => Navigator.push(context, MaterialPageRoute(builder: (_) => const ContactsScreen())));
             },
           ),
           ListTile(
@@ -723,7 +862,8 @@ String dateRange(DateTime a, DateTime b) {
 }
 
 class _TripTile extends StatelessWidget {
-  const _TripTile({required this.row, this.muted = false, this.pinned = false, this.dragHandle, required this.onLong});
+  const _TripTile({required this.row, this.muted = false, this.pinned = false, this.dragHandle, required this.onLong, this.nearby = 0});
+  final int nearby; // сколько телефонов этой беседы рядом
   final _Row row;
   final bool muted;
   final bool pinned;
@@ -750,6 +890,8 @@ class _TripTile extends StatelessWidget {
       2 => 'группа · ${row.members} уч.',
       _ => null,
     };
+    final near = nearby > 0 ? 'рядом $nearby' : null;
+    final infoLine = [if (info != null) info, if (near != null) near].join(' · ');
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       leading: chatIcon(t, row.title, device: row.peerDevice, size: 54),
@@ -761,7 +903,7 @@ class _TripTile extends StatelessWidget {
       subtitle: Row(children: [
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            if (info != null) Text(info, style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+            if (infoLine.isNotEmpty) Text(infoLine, style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
             Text(last?.text ?? (t.isDirect ? 'Личный чат' : ''), maxLines: 1, overflow: TextOverflow.ellipsis,
                 style: TextStyle(color: cs.onSurface.withValues(alpha: 0.75))),
           ]),
@@ -853,7 +995,7 @@ class _Menu extends StatelessWidget {
                 subtitle: Text(u.error ??
                     (u.available != null
                         ? 'Есть версия ${u.available!.version}'
-                        : (u.current.isEmpty ? 'Установлена 0.15.1' : 'Установлена ${u.current} — последняя'))),
+                        : (u.current.isEmpty ? 'Установлена 0.16.0' : 'Установлена ${u.current} — последняя'))),
                 onTap: () async {
                   final has = await u.check(force: true);
                   if (has) {
@@ -915,7 +1057,7 @@ class _Menu extends StatelessWidget {
           const Divider(height: 24),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-            child: Text('Roamly offline 0.15.1 · данные на телефонах, сервер только передаёт',
+            child: Text('Roamly offline 0.16.0 · данные на телефонах, сервер только передаёт',
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           ),
         ],

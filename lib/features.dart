@@ -34,6 +34,13 @@ const featureKeys = {
   'photobook': 'Фотокнига (PDF)',
   'photos.download_all': 'Скачать все фото поездки',
   'calls.ring': 'Звонок как в телефоне (рингтон, экран поверх блокировки)',
+  'trip.avatar': 'Фото чата (общее и своё)',
+  'sos.group': 'Тревога SOS группе',
+  'chat.typing': 'Чат: «печатает…» и «в сети»',
+  'chat.my_place': 'Чат: «Моё место» одним сообщением',
+  'chat.drafts': 'Чат: черновики',
+  'home.search': 'Главная: поиск',
+  'invites.confirm': 'Приглашения с подтверждением',
 };
 
 class Features extends ChangeNotifier {

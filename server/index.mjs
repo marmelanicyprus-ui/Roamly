@@ -78,6 +78,7 @@ const q = {
   dropToken: db.prepare('UPDATE devices SET token = NULL WHERE token = ?'),
 };
 
+const qSeen = db.prepare('SELECT seen FROM devices WHERE dev = ?');
 const admin = setupAdmin({
   db,
   DATA,
@@ -139,6 +140,7 @@ function onMessage(ws, raw) {
     }
     case 'state': {
       ws.fg = m.fg !== false;
+      if (ws.dev) db.prepare('UPDATE devices SET seen = ? WHERE dev = ?').run(Date.now(), ws.dev);
       return;
     }
     case 'sub': {
@@ -209,6 +211,28 @@ function onMessage(ws, raw) {
       if (!lastLoc.has(m.t)) lastLoc.set(m.t, new Map());
       lastLoc.get(m.t).set(ws.dev, { b: m.b, ts: Date.now() });
       for (const other of rooms.get(m.t) ?? []) if (other !== ws) send(other, { k: 'loc', t: m.t, b: m.b });
+      return;
+    }
+    case 'typing': {
+      // «печатает…»: только тем, кто сейчас на связи в этой беседе (ничего не хранится)
+      if (!ws.dev || !HASH_RE.test(m.t) || !ws.trips.has(m.t)) return;
+      for (const other of rooms.get(m.t) ?? []) if (other !== ws) send(other, { k: 'typing', t: m.t, dev: ws.dev });
+      return;
+    }
+    case 'seen?': {
+      // «в сети / был(а) в …» для телефонов собеседников (они и так знают id друг друга по беседе)
+      if (!ws.dev || !Array.isArray(m.devs)) return;
+      const out = {};
+      for (const d of m.devs.slice(0, 50)) {
+        if (typeof d !== 'string' || d.length > 64) continue;
+        const o = online.get(d);
+        if (o && o.fg !== false) out[d] = 0; // 0 — сейчас в сети
+        else {
+          const r = qSeen.get(d);
+          if (r?.seen) out[d] = r.seen;
+        }
+      }
+      send(ws, { k: 'seen', devs: out });
       return;
     }
     case 'push': {
@@ -626,7 +650,10 @@ wss.on('connection', (ws) => {
   ws.on('message', (raw) => onMessage(ws, raw.toString()));
   ws.on('close', () => {
     for (const t of ws.trips) rooms.get(t)?.delete(ws);
-    if (ws.dev && online.get(ws.dev) === ws) online.delete(ws.dev);
+    if (ws.dev && online.get(ws.dev) === ws) {
+      online.delete(ws.dev);
+      db.prepare('UPDATE devices SET seen = ? WHERE dev = ?').run(Date.now(), ws.dev);
+    }
   });
 });
 // Пинг раз в 30 с: мёртвые соединения (телефон уснул, сменил сеть) закрываются.

@@ -196,4 +196,31 @@ void main() {
     st = await a.finishState((await a.bundle(id2)).trip);
     expect(st.finished && st.forAll && st.auto, isTrue);
   });
+
+  test('тревога SOS: снятие раньше тревоги — всё равно снята; аватарка чата — последняя побеждает', () async {
+    final a = await phone();
+    final id = newId();
+    final w = Wallet(id: newId(), tripId: id, name: 'w');
+    await a.createTrip(trip(id), [w], [Member(id: newId(), tripId: id, name: 'Аня', isChild: false, walletId: w.id, isMe: true)]);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final sos = SyncEvent(newId(), id, 'dev-b', 1, now, 'sos', {'id': 's1', 'member': 'm-b', 'name': 'Боб', 'lat': 1.0, 'lng': 2.0});
+    final end = SyncEvent(newId(), id, 'dev-b', 2, now + 1000, 'sos.end', {'id': 's1', 'name': 'Боб'});
+    await a.ingest([sos]);
+    expect((await a.activeSos(tripId: id)).length, 1);
+    final b = await phone();
+    await b.joinTrip(trip(id), [w], [], 'X', announce: false);
+    await b.ingest([end]);
+    await b.ingest([sos]);
+    expect(await b.activeSos(tripId: id), isEmpty);
+    await a.ingest([end]);
+    expect(await a.activeSos(tripId: id), isEmpty);
+    // аватарка
+    await a.ingest([
+      SyncEvent(newId(), id, 'dev-b', 3, now + 5000, 'trip.avatar', {'img': 'NEW', 'name': 'Боб'}),
+      SyncEvent(newId(), id, 'dev-c', 1, now + 2000, 'trip.avatar', {'img': 'OLD', 'name': 'Кира'}),
+    ]);
+    expect((await a.bundle(id)).trip.avatar, 'NEW');
+    await a.setMyTripAvatar(id, 'MINE');
+    expect((await a.bundle(id)).trip.avatar, 'MINE');
+  });
 }

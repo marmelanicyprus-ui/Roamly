@@ -116,6 +116,7 @@ class DirectService {
   void _onIngested(List<SyncEvent> events) {
     for (final e in events) {
       if (e.type == 'dm') _openInvite(e);
+      if (e.type == 'invite.no') _onDeclined(e);
       if (const {'msg', 'expense', 'meeting', 'transfer', 'call', 'media', 'poll'}.contains(e.type) && e.device != repo.deviceId) {
         _scheduleDelivered(e.tripId);
       }
@@ -158,6 +159,23 @@ class DirectService {
       final p = parseInvite(j['link'] as String);
       if (p == null || await repo.hasTrip(p.trip.id)) return;
       final you = j['you'] as String;
+      // от заблокированного — не принимаем
+      if (e.device.isNotEmpty && (await repo.blockedDevices()).contains(e.device)) return;
+      // группа или поездка — сначала спросить (ТЗ 13А): приглашение ждёт во вкладке «Запросы»
+      if (!p.trip.isDirect) {
+        final from = b.members.where((m) => m.device == e.device).firstOrNull?.name ?? '';
+        await repo.savePendingInvite(p.trip.id, {
+          'link': j['link'],
+          'you': you,
+          'via': e.tripId,
+          'from': from,
+          'name': p.trip.name,
+          'kind': p.trip.kind,
+          'count': p.members.length,
+          'ts': e.ts,
+        });
+        return;
+      }
       for (final m in p.members) {
         if (m.id == you) {
           m.isMe = true;
@@ -165,14 +183,59 @@ class DirectService {
           m.pub = _pub;
         }
       }
-      // от заблокированного — не принимаем
-      if (e.device.isNotEmpty && (await repo.blockedDevices()).contains(e.device)) return;
       await repo.joinTrip(p.trip, p.wallets, p.members, myName, announce: p.trip.kind != 1);
       // личный чат начал другой человек — сначала в «Запросы» (принять / отклонить / заблокировать)
       if (p.trip.isDirect) await repo.setRequest(p.trip.id, true);
       await ensureIdent();
     } catch (err) {
       debugPrint('direct: приглашение не открылось: $err');
+    }
+  }
+
+  /// Принять приглашение в группу или поездку.
+  Future<String?> acceptInvite(String tripId) async {
+    final inv = (await repo.pendingInvites())[tripId];
+    if (inv == null) return null;
+    final p = parseInvite(inv['link'] as String);
+    if (p == null) return null;
+    await _ensureKeys();
+    for (final m in p.members) {
+      if (m.id == inv['you']) {
+        m.isMe = true;
+        m.device = repo.deviceId;
+        m.pub = _pub;
+        m.name = myName.isEmpty ? m.name : myName;
+      }
+    }
+    await repo.joinTrip(p.trip, p.wallets, p.members, myName);
+    await repo.dropPendingInvite(tripId);
+    await ensureIdent();
+    return tripId;
+  }
+
+  /// Отклонить: пригласившим уходит «отказался(ась)» через общую беседу (без ключа новой беседы — только её хеш).
+  Future<void> declineInvite(String tripId) async {
+    final inv = (await repo.pendingInvites())[tripId];
+    await repo.dropPendingInvite(tripId);
+    if (inv == null) return;
+    final via = inv['via'] as String?;
+    if (via == null || !await repo.hasTrip(via)) return;
+    await repo.emitEvent(via, 'invite.no', {'t': _hash(tripId), 'member': inv['you'], 'name': myName});
+  }
+
+  String _hash(String tripId) => hash.sha256.convert(utf8.encode('roamly-trip:$tripId')).toString().substring(0, 24);
+
+  /// Кто-то отказался от приглашения в беседу, которая есть у нас, — убрать его из участников.
+  Future<void> _onDeclined(SyncEvent e) async {
+    final h = e.data['t'] as String?;
+    if (h == null) return;
+    for (final id in await repo.tripIds()) {
+      if (_hash(id) != h) continue;
+      final b = await repo.bundle(id);
+      final m = b.member(e.data['member'] as String?);
+      if (m == null || m.isMe) return;
+      await repo.removeMember(id, m.id, '${e.data['name'] ?? m.name} отказался(ась) от приглашения');
+      return;
     }
   }
 

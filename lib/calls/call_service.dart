@@ -11,7 +11,7 @@ import 'package:http/http.dart' as http;
 
 import '../data.dart';
 import '../sync/nearby_sync.dart' show NearbySync;
-import '../sync/push.dart' show showCallNotification, cancelCallNotification;
+import '../sync/push.dart' show showCallNotification, cancelCallNotification, showSosNotification, cancelSosNotification;
 import '../sync/server_sync.dart' show serverHost;
 
 class IncomingCall {
@@ -27,6 +27,7 @@ class CallService extends ChangeNotifier {
   CallService(this.repo) {
     repo.ingestListeners.add(_onIngested);
     repo.ingestListeners.add(_onEnded);
+    repo.ingestListeners.add(_onSos);
   }
 
   final Repo repo;
@@ -88,6 +89,34 @@ class CallService extends ChangeNotifier {
       cancelCallNotification(e.tripId).catchError((_) {});
       if (incoming.value?.room == room) incoming.value = null;
       _markEnded(room, e.data['declined'] == true ? 'declined' : e.data['missed'] == true ? 'missed' : 'ended');
+    }
+  }
+
+  /// Чужая тревога SOS (экран показывает main.dart).
+  final incomingSos = ValueNotifier<(String, Map<String, Object?>)?>(null);
+
+  Future<void> _onSos(List<SyncEvent> events) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final e in events) {
+      if (e.type == 'sos.end') {
+        cancelSosNotification(e.data['id'] as String? ?? '').catchError((_) {});
+        continue;
+      }
+      if (e.type != 'sos' || e.device == repo.deviceId || now - e.ts > 3600000) continue;
+      if ((await repo.blockedDevices()).contains(e.device)) continue;
+      final active = await repo.activeSos(tripId: e.tripId);
+      final row = active.where((x) => x['id'] == e.data['id']).firstOrNull;
+      if (row == null) continue; // уже снята
+      showSosNotification(
+        tripId: e.tripId,
+        sosId: row['id'] as String,
+        name: row['name'] as String? ?? '',
+        lat: (row['lat'] as num?)?.toDouble(),
+        lng: (row['lng'] as num?)?.toDouble(),
+        battery: (row['battery'] as num?)?.toInt(),
+        ts: e.ts,
+      ).catchError((_) {});
+      incomingSos.value = (e.tripId, row);
     }
   }
 

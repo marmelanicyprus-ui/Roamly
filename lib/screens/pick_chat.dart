@@ -1,4 +1,6 @@
 // Выбор беседы: куда переслать сообщение или заметку.
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
@@ -29,8 +31,16 @@ Future<List<ChatChoice>> listChats(Repo repo, {String? except}) async {
   return out;
 }
 
+final Map<String, MemoryImage> _tripImages = {};
+
 Widget chatIcon(Trip t, String title, {String? device, double size = 40}) {
   if (t.isDirect) return Avatar(title, size: size, device: device);
+  final av = t.avatar;
+  if (av != null && av.isNotEmpty) {
+    final key = '${t.id}:${av.length}:${av.hashCode}';
+    final img = _tripImages[key] ??= MemoryImage(base64Decode(av));
+    return CircleAvatar(radius: size / 2, backgroundImage: img);
+  }
   final (IconData icon, Color color) = switch (t.kind) {
     2 => (Icons.groups_2_outlined, const Color(0xFF7C3AED)),
     3 => (Icons.bookmark_outline, accentLight),

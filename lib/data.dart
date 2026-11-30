@@ -46,6 +46,9 @@ class Trip {
   /// Организатор завершил поездку у всех (мс; 0 — нет) и кто.
   final int finishedAt;
   final String? finishedBy;
+
+  /// Аватарка чата (JPEG base64): общая от создателя или своя «только для меня» (kv my_trip_avatar:<id>).
+  String? avatar;
   final DateTime created;
 
   /// 0 — поездка, 1 — личный чат на двоих, 2 — постоянная группа, 3 — «Мои заметки».
@@ -74,6 +77,7 @@ class Trip {
     this.meetingTs = 0,
     this.finishedAt = 0,
     this.finishedBy,
+    this.avatar,
     required this.created,
     this.kind = 0,
   });
@@ -113,6 +117,7 @@ class Trip {
         meetingTs: (m['meeting_ts'] as num?)?.toInt() ?? 0,
         finishedAt: (m['finished_at'] as num?)?.toInt() ?? 0,
         finishedBy: m['finished_by'] as String?,
+        avatar: m['avatar'] as String?,
         created: DateTime.fromMillisecondsSinceEpoch(m['created'] as int),
         kind: (m['kind'] as int?) ?? 0,
       );
@@ -653,7 +658,7 @@ class Repo extends ChangeNotifier {
     final dir = path == null ? await getDatabasesPath() : '';
     final db = await openDatabase(
       path ?? p.join(dir, 'roamly.db'),
-      version: 11,
+      version: 12,
       onUpgrade: (db, from, to) async {
         if (from < 2) {
           await db.execute('ALTER TABLE trips ADD COLUMN meeting_lat REAL');
@@ -694,6 +699,11 @@ class Repo extends ChangeNotifier {
           await db.execute('ALTER TABLE trips ADD COLUMN finished_at INTEGER DEFAULT 0');
           await db.execute('ALTER TABLE trips ADD COLUMN finished_by TEXT');
         }
+        if (from < 12) {
+          await db.execute('ALTER TABLE trips ADD COLUMN avatar TEXT');
+          await db.execute('ALTER TABLE trips ADD COLUMN avatar_ts INTEGER DEFAULT 0');
+          await _createV12Tables(db);
+        }
       },
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)');
@@ -701,7 +711,7 @@ class Repo extends ChangeNotifier {
           start_ms INTEGER, end_ms INTEGER, currency TEXT, child_percent INTEGER, archived INTEGER,
           meeting_text TEXT, meeting_time TEXT, created INTEGER, meeting_lat REAL, meeting_lng REAL,
           meeting_ts INTEGER DEFAULT 0, kind INTEGER DEFAULT 0, meeting_until INTEGER DEFAULT 0,
-          finished_at INTEGER DEFAULT 0, finished_by TEXT)''');
+          finished_at INTEGER DEFAULT 0, finished_by TEXT, avatar TEXT, avatar_ts INTEGER DEFAULT 0)''');
         await db.execute('CREATE TABLE wallets (id TEXT PRIMARY KEY, trip_id TEXT, name TEXT)');
         await db.execute('''CREATE TABLE members (id TEXT PRIMARY KEY, trip_id TEXT, name TEXT,
           is_child INTEGER, wallet_id TEXT, is_me INTEGER, device TEXT, pub TEXT, name_ts INTEGER DEFAULT 0)''');
@@ -722,6 +732,7 @@ class Repo extends ChangeNotifier {
         await _createV7Tables(db);
         await _createV8Tables(db);
         await _createV9Tables(db);
+        await _createV12Tables(db);
       },
     );
     var dev = (await db.query('kv', where: 'k = ?', whereArgs: ['device_id'])).firstOrNull?['v'] as String?;
@@ -737,6 +748,12 @@ class Repo extends ChangeNotifier {
       Avatars.put(a['device'] as String, a['img'] as String?);
     }
     return Repo._(db, dev, (r.first['m'] as int?) ?? 0);
+  }
+
+  static Future<void> _createV12Tables(Database db) async {
+    // тревога SOS: кто, где, когда; ended — снята
+    await db.execute('''CREATE TABLE sos (id TEXT PRIMARY KEY, trip_id TEXT, member_id TEXT, device TEXT, name TEXT,
+      lat REAL, lng REAL, acc REAL, battery INTEGER, ts INTEGER, ended INTEGER DEFAULT 0)''');
   }
 
   static Future<void> _createV9Tables(Database db) async {
@@ -956,6 +973,7 @@ class Repo extends ChangeNotifier {
         await tx.insert('wallets', _cols(d, ['id', 'trip_id', 'name']), conflictAlgorithm: ignore);
       case 'member':
         final m = _cols(d, ['id', 'trip_id', 'name', 'is_child', 'wallet_id', 'device', 'pub'])..['is_me'] = 0;
+        if (await _isDeleted(tx, m['id'] as String)) return;
         if (await tx.insert('members', m, conflictAlgorithm: ignore) > 0) {
           await _replay(tx, e.tripId, 'ident', (x) => x['member'] == m['id']); // телефон и новое имя могли прийти раньше
         }
@@ -1060,7 +1078,8 @@ class Repo extends ChangeNotifier {
           [d['member'], (d['d'] as num?)?.toInt() ?? 0, (d['r'] as num?)?.toInt() ?? 0, e.tripId, e.device],
         );
       case 'dm':
-        break; // приглашение в личный чат открывает DirectService (нужен закрытый ключ)
+      case 'invite.no':
+        break; // приглашения и отказы обрабатывает DirectService
       case 'meeting':
         // побеждает самая поздняя точка сбора; «снять» — та же запись с clear
         final clear = d['clear'] == true;
@@ -1179,6 +1198,83 @@ class Repo extends ChangeNotifier {
         );
         // «звонок завершён» мог прийти раньше самого звонка
         if (callN > 0) await _replay(tx, e.tripId, 'call.end', (x) => x['room'] == d['room']);
+      case 'trip.avatar':
+        // общая аватарка чата: последняя смена побеждает
+        await tx.rawUpdate('UPDATE trips SET avatar = ?, avatar_ts = ? WHERE id = ? AND (avatar_ts IS NULL OR avatar_ts < ?)',
+            [(d['img'] as String?)?.isEmpty ?? true ? null : d['img'], e.ts, e.tripId, e.ts]);
+        await tx.insert(
+          'messages',
+          Message(
+            id: 'm-${e.id}',
+            tripId: e.tripId,
+            kind: MsgKind.system,
+            text: '🖼 ${d['name'] ?? ''} ${(d['img'] as String?)?.isEmpty ?? true ? 'убрал(а)' : 'сменил(а)'} фото чата',
+            created: DateTime.fromMillisecondsSinceEpoch(e.ts),
+          ).toMap(),
+          conflictAlgorithm: ignore,
+        );
+      case 'sos':
+        await tx.insert(
+            'sos',
+            {
+              'id': d['id'],
+              'trip_id': e.tripId,
+              'member_id': d['member'],
+              'device': e.device,
+              'name': d['name'],
+              'lat': d['lat'],
+              'lng': d['lng'],
+              'acc': d['acc'],
+              'battery': d['battery'],
+              'ts': e.ts,
+            },
+            conflictAlgorithm: ignore);
+        await tx.insert(
+          'messages',
+          Message(
+            id: 'm-${e.id}',
+            tripId: e.tripId,
+            authorId: d['member'] as String?,
+            kind: MsgKind.system,
+            text: '🆘 ${d['name'] ?? ''}: SOS!${d['lat'] != null ? ' · на карте' : ''}',
+            refId: 'sos:${d['id']}',
+            created: DateTime.fromMillisecondsSinceEpoch(e.ts),
+            channel: 1,
+          ).toMap(),
+          conflictAlgorithm: ignore,
+        );
+        await _replay(tx, e.tripId, 'sos.end', (x) => x['id'] == d['id']);
+      case 'sos.end':
+        final n = await tx.update('sos', {'ended': e.ts}, where: 'id = ? AND (ended IS NULL OR ended = 0)', whereArgs: [d['id']]);
+        if (n > 0) {
+          await tx.insert(
+            'messages',
+            Message(
+              id: 'm-${e.id}',
+              tripId: e.tripId,
+              kind: MsgKind.system,
+              text: '✅ ${d['name'] ?? ''}: тревога снята — всё в порядке',
+              created: DateTime.fromMillisecondsSinceEpoch(e.ts),
+              channel: 1,
+            ).toMap(),
+            conflictAlgorithm: ignore,
+          );
+        }
+      case 'member.del':
+        // приглашённый отказался (и ещё ни в чём не участвовал) — убрать из списка
+        final mid = d['member'] as String?;
+        if (mid == null) return;
+        final used = await tx.rawQuery('SELECT 1 FROM expenses WHERE trip_id = ? AND payer_id = ? LIMIT 1', [e.tripId, mid]);
+        if (used.isNotEmpty) return;
+        await tx.insert('deleted', {'id': mid, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
+        await tx.delete('members', where: 'id = ? AND trip_id = ? AND is_me = 0', whereArgs: [mid, e.tripId]);
+        if (d['text'] != null) {
+          await tx.insert(
+            'messages',
+            Message(id: 'm-${e.id}', tripId: e.tripId, kind: MsgKind.system, text: d['text'] as String, created: DateTime.fromMillisecondsSinceEpoch(e.ts)).toMap(),
+            conflictAlgorithm: ignore,
+          );
+        }
       case 'trip.finish':
         // организатор завершил поездку у всех: побеждает самое раннее завершение
         await tx.rawUpdate('UPDATE trips SET finished_at = ?, finished_by = ? WHERE id = ? AND (finished_at IS NULL OR finished_at = 0 OR finished_at > ?)',
@@ -1488,7 +1584,7 @@ class Repo extends ChangeNotifier {
     final t = await _db.query('trips', where: 'id = ?', whereArgs: [tripId]);
     final w = await _db.query('wallets', where: 'trip_id = ?', whereArgs: [tripId]);
     final m = await _db.query('members', where: 'trip_id = ?', whereArgs: [tripId]);
-    final trip = Trip.fromMap(t.first);
+    final trip = await _withMyAvatar(Trip.fromMap(t.first));
     final members = m.map(Member.fromMap).toList();
     await _expireMeeting(trip, members);
     return TripBundle(trip, w.map(Wallet.fromMap).toList(), members);
@@ -1625,7 +1721,7 @@ class Repo extends ChangeNotifier {
         } catch (_) {}
       }
       await tx.rawDelete('DELETE FROM media_files WHERE media_id IN (SELECT id FROM media WHERE trip_id = ?)', [tripId]);
-      for (final t in ['expenses', 'messages', 'members', 'wallets', 'transfers', 'plan_items', 'events', 'deleted', 'media', 'reactions', 'polls', 'votes', 'arrivals', 'pins']) {
+      for (final t in ['expenses', 'messages', 'members', 'wallets', 'transfers', 'plan_items', 'events', 'deleted', 'media', 'reactions', 'polls', 'votes', 'arrivals', 'pins', 'sos']) {
         await tx.delete(t, where: 'trip_id = ?', whereArgs: [tripId]);
       }
       await tx.delete('trips', where: 'id = ?', whereArgs: [tripId]);
@@ -2056,6 +2152,79 @@ class Repo extends ChangeNotifier {
     await addMedia(copy, files);
   }
 
+  // ---------- аватарка чата ----------
+
+  /// Общая аватарка чата (у всех); пустая строка — убрать.
+  Future<void> setTripAvatar(String tripId, String img, String byName) => _one(tripId, 'trip.avatar', {'img': img, 'name': byName});
+
+  /// Своя аватарка чата — только на этом телефоне (null — убрать свою).
+  Future<void> setMyTripAvatar(String tripId, String? img) async {
+    await setSetting('my_trip_avatar:$tripId', img ?? '');
+    notifyListeners();
+  }
+
+  Future<Trip> _withMyAvatar(Trip t) async {
+    final mine = await getSetting('my_trip_avatar:${t.id}');
+    if (mine != null && mine.isNotEmpty) t.avatar = mine;
+    return t;
+  }
+
+  // ---------- тревога SOS (ТЗ 6В) ----------
+
+  /// Поднять тревогу в беседе: уходит всем — рядом по цепочке и через сервер (пробивает «без звука»).
+  Future<String> raiseSos(String tripId, {required String? memberId, required String name, double? lat, double? lng, double? acc, int? battery}) async {
+    final id = newId();
+    await _one(tripId, 'sos', {'id': id, 'member': memberId, 'name': name, 'lat': lat, 'lng': lng, 'acc': acc, 'battery': battery});
+    return id;
+  }
+
+  Future<void> endSos(String tripId, String id, String name) => _one(tripId, 'sos.end', {'id': id, 'name': name});
+
+  /// Действующие тревоги (не снятые, за последние сутки).
+  Future<List<Map<String, Object?>>> activeSos({String? tripId}) async {
+    final since = DateTime.now().millisecondsSinceEpoch - 86400000;
+    return _db.query('sos',
+        where: '(ended IS NULL OR ended = 0) AND ts > ?${tripId == null ? '' : ' AND trip_id = ?'}',
+        whereArgs: [since, if (tripId != null) tripId],
+        orderBy: 'ts DESC');
+  }
+
+  // ---------- приглашения с подтверждением (13А) ----------
+
+  /// Приглашения в группы и поездки, которые ждут ответа: id беседы → данные (ссылка, кто пригласил, через какую беседу).
+  Future<Map<String, Map>> pendingInvites() async {
+    final r = await _db.query('kv', where: "k LIKE 'invite:%'");
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final out = <String, Map>{};
+    for (final x in r) {
+      try {
+        final j = jsonDecode(x['v'] as String) as Map;
+        if (now - ((j['ts'] as num?)?.toInt() ?? 0) > 7 * 86400000) continue; // приглашение живёт 7 дней
+        out[(x['k'] as String).substring(7)] = j;
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  Future<void> savePendingInvite(String tripId, Map data) async {
+    await setSetting('invite:$tripId', jsonEncode(data));
+    notifyListeners();
+  }
+
+  Future<void> dropPendingInvite(String tripId) async {
+    await _db.delete('kv', where: 'k = ?', whereArgs: ['invite:$tripId']);
+    notifyListeners();
+  }
+
+  /// Участник ещё не вступил: телефон известен (пригласили из контактов), но от него в беседе нет ни одной записи.
+  Future<Set<String>> invitedMembers(String tripId) async {
+    final r = await _db.rawQuery('''SELECT m.id FROM members m WHERE m.trip_id = ? AND m.is_me = 0 AND m.device IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM events e WHERE e.trip_id = m.trip_id AND e.device = m.device)''', [tripId]);
+    return {for (final x in r) x['id'] as String};
+  }
+
+  Future<void> removeMember(String tripId, String memberId, String text) => _one(tripId, 'member.del', {'member': memberId, 'text': text});
+
   // ---------- завершение поездки и фотокнига (ТЗ 6.12) ----------
 
   /// Телефон организатора — того, кто создал поездку (первая запись в журнале).
@@ -2117,7 +2286,7 @@ class Repo extends ChangeNotifier {
   /// Строки главной: беседа, последнее сообщение, число участников, собеседник (личный чат), непрочитанные.
   /// Несколько сводных запросов вместо пяти на каждую беседу — главная не тормозит при десятках бесед.
   Future<List<HomeRow>> homeRows() async {
-    final trips = (await _db.query('trips')).map(Trip.fromMap).toList();
+    final trips = [for (final r in await _db.query('trips')) await _withMyAvatar(Trip.fromMap(r))];
     final last = <String, Message>{};
     for (final r in await _db.rawQuery('''
         SELECT m.* FROM messages m JOIN (SELECT trip_id, MAX(created) AS mc FROM messages GROUP BY trip_id) x
