@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'package:roamly/i18n.dart';
 import '../app_state.dart';
 import '../data.dart';
 import '../money.dart';
@@ -42,7 +43,7 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
     final today = DateTime(now.year, now.month, now.day);
     _dates = DateTimeRange(start: today, end: today.add(const Duration(days: 6)));
     final me = App.read(context).myName;
-    _wallets.add('Кошелёк: $me');
+    _wallets.add(trf('Кошелёк: {0}', [me]));
     _members.add(_DraftMember(me, false, 0, isMe: true));
   }
 
@@ -70,19 +71,19 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
-          title: const Text('Участник'),
+          title: Text(tr('Участник')),
           content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             TextField(
               controller: nameC,
               autofocus: true,
               textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(labelText: 'Имя'),
+              decoration: InputDecoration(labelText: tr('Имя')),
             ),
             const SizedBox(height: 8),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Ребёнок'),
-              subtitle: Text('платит $_childPercent% доли'),
+              title: Text(tr('Ребёнок')),
+              subtitle: Text(trf('платит {0}% доли', [_childPercent])),
               value: isChild,
               onChanged: (v) => setD(() {
                 isChild = v;
@@ -90,20 +91,20 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
               }),
             ),
             const SizedBox(height: 4),
-            const Text('Кошелёк — кто платит вместе', style: TextStyle(fontSize: 13)),
+            Text(tr('Кошелёк — кто платит вместе'), style: TextStyle(fontSize: 13)),
             DropdownButton<int>(
               isExpanded: true,
               value: wallet,
               items: [
-                const DropdownMenuItem(value: -1, child: Text('Свой кошелёк')),
+                DropdownMenuItem(value: -1, child: Text(tr('Свой кошелёк'))),
                 for (var i = 0; i < _wallets.length; i++) DropdownMenuItem(value: i, child: Text(_wallets[i])),
               ],
               onChanged: (v) => setD(() => wallet = v ?? -1),
             ),
           ]),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Добавить')),
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Добавить'))),
           ],
         ),
       ),
@@ -113,7 +114,7 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
     setState(() {
       var w = wallet;
       if (w == -1) {
-        _wallets.add('Кошелёк: $name');
+        _wallets.add(trf('Кошелёк: {0}', [name]));
         w = _wallets.length - 1;
       }
       _members.add(_DraftMember(name, isChild, w));
@@ -122,11 +123,11 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
 
   Future<void> _fromPeople() async {
     final have = {for (final m in _members) if (m.person != null) m.person!.key};
-    final people = await pickPeople(context, exclude: have, title: 'Кто едет');
+    final people = await pickPeople(context, exclude: have, title: tr('Кто едет'));
     if (people == null) return;
     setState(() {
       for (final p in people) {
-        _wallets.add('Кошелёк: ${p.name}');
+        _wallets.add(trf('Кошелёк: {0}', [p.name]));
         _members.add(_DraftMember(p.name, false, _wallets.length - 1, person: p));
       }
     });
@@ -179,7 +180,7 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Новая поездка')),
+      appBar: AppBar(title: Text(tr('Новая поездка'))),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -190,14 +191,14 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
                 TextField(
                   controller: _name,
                   textCapitalization: TextCapitalization.sentences,
-                  decoration: const InputDecoration(labelText: 'Название', hintText: 'Например, Кипр: яхта'),
+                  decoration: InputDecoration(labelText: tr('Название'), hintText: tr('Например, Кипр: яхта')),
                 ),
                 const SizedBox(height: 12),
                 InkWell(
                   onTap: _pickDates,
                   borderRadius: BorderRadius.circular(12),
                   child: InputDecorator(
-                    decoration: const InputDecoration(labelText: 'Даты'),
+                    decoration: InputDecoration(labelText: tr('Даты')),
                     child: Text(dateRange(_dates.start, _dates.end)),
                   ),
                 ),
@@ -205,7 +206,7 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          Text('Тип поездки — настроит функции и списки', style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+          Text(tr('Тип поездки — настроит функции и списки'), style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
           const SizedBox(height: 8),
           Row(children: [
             for (final t in TripType.values)
@@ -217,14 +218,14 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
               ),
           ]),
           const SizedBox(height: 6),
-          Text('Автобус, вело, горы и другие типы — позже.', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+          Text(tr('Автобус, вело, горы и другие типы — позже.'), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           const SizedBox(height: 16),
           Card(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               child: Column(children: [
                 Row(children: [
-                  const Expanded(child: Text('Валюта поездки')),
+                  Expanded(child: Text(tr('Валюта поездки'))),
                   DropdownButton<String>(
                     value: _currency,
                     underline: const SizedBox(),
@@ -233,14 +234,14 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
                   ),
                 ]),
                 Row(children: [
-                  const Expanded(child: Text('Дети платят')),
+                  Expanded(child: Text(tr('Дети платят'))),
                   DropdownButton<int>(
                     value: _childPercent,
                     underline: const SizedBox(),
-                    items: const [
-                      DropdownMenuItem(value: 0, child: Text('бесплатно')),
+                    items: [
+                      DropdownMenuItem(value: 0, child: Text(tr('бесплатно'))),
                       DropdownMenuItem(value: 50, child: Text('50%')),
-                      DropdownMenuItem(value: 100, child: Text('полную долю')),
+                      DropdownMenuItem(value: 100, child: Text(tr('полную долю'))),
                     ],
                     onChanged: (v) => setState(() => _childPercent = v ?? 50),
                   ),
@@ -250,32 +251,32 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
           ),
           const SizedBox(height: 16),
           Row(children: [
-            Expanded(child: Text('Участники · ${_members.length}', style: const TextStyle(fontWeight: FontWeight.w600))),
-            TextButton.icon(onPressed: _addMember, icon: const Icon(Icons.person_add_alt), label: const Text('По имени')),
+            Expanded(child: Text(trf('Участники · {0}', [_members.length]), style: const TextStyle(fontWeight: FontWeight.w600))),
+            TextButton.icon(onPressed: _addMember, icon: const Icon(Icons.person_add_alt), label: Text(tr('По имени'))),
           ]),
           Align(
             alignment: Alignment.centerRight,
-            child: TextButton.icon(onPressed: _fromPeople, icon: const Icon(Icons.groups_2_outlined), label: const Text('Из групп и контактов')),
+            child: TextButton.icon(onPressed: _fromPeople, icon: const Icon(Icons.groups_2_outlined), label: Text(tr('Из групп и контактов'))),
           ),
           Card(
             child: Column(children: [
               for (final m in _members)
                 ListTile(
                   leading: Avatar(m.name, size: 36, device: m.person?.device),
-                  title: Text(m.isMe ? '${m.name} (вы)' : m.name),
+                  title: Text(m.isMe ? trf('{0} (вы)', [m.name]) : m.name),
                   subtitle: Text('${m.isChild ? 'ребёнок · ' : ''}${_wallets[m.wallet]}${m.person?.canInvite == true ? ' · приглашение придёт само' : ''}'),
                   trailing: m.isMe
                       ? null
                       : IconButton(
                           icon: const Icon(Icons.close),
-                          tooltip: 'Убрать',
+                          tooltip: tr('Убрать'),
                           onPressed: () => setState(() => _members.remove(m)),
                         ),
                 ),
             ]),
           ),
           const SizedBox(height: 8),
-          Text('Остальных можно пригласить по QR после создания. Free: до 4 телефонов, дети без телефона не считаются.',
+          Text(tr('Остальных можно пригласить по QR после создания. Free: до 4 телефонов, дети без телефона не считаются.'),
               style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           const SizedBox(height: 88),
         ],
@@ -286,7 +287,7 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
           child: FilledButton(
             style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
             onPressed: _create,
-            child: const Text('Создать и пригласить'),
+            child: Text(tr('Создать и пригласить')),
           ),
         ),
       ),

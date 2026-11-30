@@ -1,5 +1,6 @@
 // «Найти своего» (ТЗ 6.9): стрелка-компас на участника и расстояние.
 // Работает без интернета — по последней известной точке; направление телефона — по компасу (магнитометр).
+import 'package:roamly/i18n.dart';
 import 'dart:async';
 import 'dart:math';
 
@@ -84,9 +85,9 @@ class _FindScreenState extends State<FindScreen> {
     final cs = Theme.of(context).colorScheme;
     Widget body;
     if (p == null) {
-      body = const Text('Место участника пока неизвестно', textAlign: TextAlign.center);
+      body = Text(tr('Место участника пока неизвестно'), textAlign: TextAlign.center);
     } else if (me == null) {
-      body = const Text('Ищу ваше место… Включите геопозицию', textAlign: TextAlign.center);
+      body = Text(tr('Ищу ваше место… Включите геопозицию'), textAlign: TextAlign.center);
     } else {
       final dist = distanceM(me.latitude, me.longitude, p.lat, p.lng);
       final bearing = _bearing(me.latitude, me.longitude, p.lat, p.lng);
@@ -102,23 +103,23 @@ class _FindScreenState extends State<FindScreen> {
         if (_heading == null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Text('Компаса нет — стрелка показывает направление при севере вверху', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+            child: Text(tr('Компаса нет — стрелка показывает направление при севере вверху'), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           ),
         if (p.age > const Duration(minutes: 15))
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Text('Место давнее — человек мог уйти', style: TextStyle(color: cs.error)),
+            child: Text(tr('Место давнее — человек мог уйти'), style: TextStyle(color: cs.error)),
           ),
         const SizedBox(height: 24),
         OutlinedButton.icon(
           icon: const Icon(Icons.directions),
-          label: const Text('Маршрут в навигаторе'),
+          label: Text(tr('Маршрут в навигаторе')),
           onPressed: () => showOpenIn(context, p.lat, p.lng, widget.name),
         ),
       ]);
     }
     return Scaffold(
-      appBar: AppBar(title: Row(children: [Avatar(widget.name, size: 32, device: widget.device), const SizedBox(width: 10), Text('Найти: ${widget.name}')])),
+      appBar: AppBar(title: Row(children: [Avatar(widget.name, size: 32, device: widget.device), const SizedBox(width: 10), Text(trf('Найти: {0}', [widget.name]))])),
       body: Center(child: Padding(padding: const EdgeInsets.all(24), child: body)),
     );
   }

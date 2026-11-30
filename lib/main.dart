@@ -9,6 +9,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
 import 'app_state.dart';
+import 'i18n.dart';
 import 'calls/call_screen.dart';
 import 'data.dart';
 import 'invite_code.dart';
@@ -24,7 +25,9 @@ final navigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await initializeDateFormatting('ru');
+  for (final l in languages.keys) {
+    await initializeDateFormatting(l);
+  }
   await applyPendingRestore(); // восстановление из копии / перенос с другого телефона
   final repo = await Repo.open();
   final state = AppState(repo);
@@ -222,8 +225,8 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
       theme: buildTheme(Brightness.light),
       darkTheme: buildTheme(Brightness.dark),
       themeMode: s.themeMode,
-      locale: const Locale('ru'),
-      supportedLocales: const [Locale('ru'), Locale('en')],
+      locale: Locale(lang),
+      supportedLocales: [for (final l in languages.keys) Locale(l)],
       localizationsDelegates: const [
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,

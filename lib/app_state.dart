@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'calls/call_service.dart';
 import 'data.dart';
+import 'i18n.dart';
 import 'features.dart';
 import 'rates.dart';
 import 'package:roamly_net/roamly_net.dart';
@@ -176,6 +177,9 @@ class AppState extends ChangeNotifier {
 
   Future<void> load() async {
     myName = await repo.getSetting('my_name') ?? '';
+    // язык: выбранный в меню, иначе язык телефона (если он есть в Roamly), иначе английский
+    final sys = WidgetsBinding.instance.platformDispatcher.locale.languageCode;
+    setLanguage(await repo.getSetting('lang') ?? (languages.containsKey(sys) ? sys : 'en'));
     themeMode = ThemeMode.values[int.tryParse(await repo.getSetting('theme') ?? '') ?? 0];
     // с 0.17 три режима; старые «Экономия» и «Только важное» → Экономный, «Роуминг» → Без интернета
     final t3 = int.tryParse(await repo.getSetting('traffic3') ?? '');
@@ -190,6 +194,13 @@ class AppState extends ChangeNotifier {
     await TrafficMeter.init(repo);
     await rates.load();
     await features.load();
+  }
+
+  /// Сменить язык интерфейса (ТЗ 11).
+  Future<void> setLang(String code) async {
+    setLanguage(code);
+    await repo.setSetting('lang', code);
+    notifyListeners();
   }
 
   /// Новое имя уходит во все беседы (запись ident), старое больше нигде не остаётся отдельным контактом.

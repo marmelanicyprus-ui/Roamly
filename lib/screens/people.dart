@@ -2,6 +2,7 @@
 // Приглашение уходит зашифрованным ключом телефона человека через общую беседу (как личный чат),
 // человек попадает в поездку сам, без QR. Кого пока нельзя пригласить так (нет ключа) — добавляется
 // по имени, а позвать можно по QR.
+import 'package:roamly/i18n.dart';
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
@@ -72,7 +73,7 @@ class _PickPeopleScreenState extends State<_PickPeopleScreen> {
       onChanged: done ? null : (v) => _toggle(p, v ?? false),
       secondary: Avatar(p.name, size: 36, device: p.device),
       title: Text(p.name),
-      subtitle: Text(done ? 'уже участник' : p.canInvite ? 'получит приглашение сам' : 'позвать по QR'),
+      subtitle: Text(done ? tr('уже участник') : p.canInvite ? tr('получит приглашение сам') : tr('позвать по QR')),
     );
   }
 
@@ -85,32 +86,32 @@ class _PickPeopleScreenState extends State<_PickPeopleScreen> {
         if (widget.groups.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-            child: Text('Группы', style: TextStyle(fontWeight: FontWeight.w600, color: cs.primary)),
+            child: Text(tr('Группы'), style: TextStyle(fontWeight: FontWeight.w600, color: cs.primary)),
           ),
         for (final g in widget.groups)
           ExpansionTile(
             leading: const CircleAvatar(backgroundColor: Color(0xFF7C3AED), child: Icon(Icons.groups_2_outlined, color: Colors.white)),
             title: Text(g.trip.name),
-            subtitle: Text('${g.people.length} чел.'),
+            subtitle: Text(trf('{0} чел.', [g.people.length])),
             trailing: TextButton(
               onPressed: () => setState(() {
                 for (final p in g.people) {
                   if (!widget.exclude.contains(p.key)) _sel[p.key] = p;
                 }
               }),
-              child: const Text('Всю группу'),
+              child: Text(tr('Всю группу')),
             ),
             children: [for (final p in g.people) _tile(p)],
           ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-          child: Text('Контакты', style: TextStyle(fontWeight: FontWeight.w600, color: cs.primary)),
+          child: Text(tr('Контакты'), style: TextStyle(fontWeight: FontWeight.w600, color: cs.primary)),
         ),
         for (final p in widget.contacts) _tile(p),
         if (widget.contacts.isEmpty && widget.groups.isEmpty)
           Padding(
             padding: const EdgeInsets.all(24),
-            child: Text('Пока никого нет. Люди появятся из общих поездок, групп и личных чатов.',
+            child: Text(tr('Пока никого нет. Люди появятся из общих поездок, групп и личных чатов.'),
                 textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
           ),
       ]),
@@ -120,7 +121,7 @@ class _PickPeopleScreenState extends State<_PickPeopleScreen> {
           child: FilledButton(
             style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
             onPressed: _sel.isEmpty ? null : () => Navigator.pop(context, _sel.values.toList()),
-            child: Text(_sel.isEmpty ? 'Выберите людей' : 'Добавить: ${_sel.length}'),
+            child: Text(_sel.isEmpty ? tr('Выберите людей') : trf('Добавить: {0}', [_sel.length])),
           ),
         ),
       ),
@@ -151,7 +152,7 @@ Future<void> addPeopleTo(BuildContext context, TripBundle b) async {
   final s = App.read(context);
   final messenger = ScaffoldMessenger.of(context);
   final have = {for (final m in b.members) m.device ?? 'name:${m.name.toLowerCase()}'};
-  final people = await pickPeople(context, exclude: have, title: 'Добавить в «${b.trip.name}»');
+  final people = await pickPeople(context, exclude: have, title: trf('Добавить в «{0}»', [b.trip.name]));
   if (people == null || people.isEmpty) return;
   final block = await phoneLimitBlock(s, b, adding: people.length);
   if (block != null) {
@@ -161,7 +162,7 @@ Future<void> addPeopleTo(BuildContext context, TripBundle b) async {
   final members = <Member>[], wallets = <Wallet>[];
   final added = <String, Person>{};
   for (final p in people) {
-    final w = Wallet(id: newId(), tripId: b.trip.id, name: 'Кошелёк: ${p.name}');
+    final w = Wallet(id: newId(), tripId: b.trip.id, name: trf('Кошелёк: {0}', [p.name]));
     final m = Member(id: newId(), tripId: b.trip.id, name: p.name, isChild: false, walletId: w.id, device: p.device, pub: p.pub);
     wallets.add(w);
     members.add(m);
@@ -170,7 +171,7 @@ Future<void> addPeopleTo(BuildContext context, TripBundle b) async {
   await s.repo.publishRoster(b.trip.id, members, wallets);
   final n = await invitePeople(s, b.trip.id, added);
   messenger.showSnackBar(SnackBar(
-    content: Text(n == people.length ? 'Добавлено: ${people.length}. Приглашения ушли' : 'Добавлено: ${people.length}, приглашения ушли $n. Остальных позовите по QR'),
+    content: Text(n == people.length ? trf('Добавлено: {0}. Приглашения ушли', [people.length]) : trf('Добавлено: {0}, приглашения ушли {1}. Остальных позовите по QR', [people.length, n])),
   ));
 }
 
@@ -193,7 +194,7 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
   }
 
   Future<void> _add() async {
-    final more = await pickPeople(context, exclude: {for (final p in _people) p.key}, title: 'Кто в группе');
+    final more = await pickPeople(context, exclude: {for (final p in _people) p.key}, title: tr('Кто в группе'));
     if (more != null) setState(() => _people.addAll(more));
   }
 
@@ -206,18 +207,18 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
     final id = newId();
     final now = DateTime.now();
     final trip = Trip(id: id, name: name, type: TripType.hike, start: now, end: now.add(const Duration(days: 36500)), created: now, kind: 2);
-    final myW = Wallet(id: newId(), tripId: id, name: 'Кошелёк: ${s.myName}');
+    final myW = Wallet(id: newId(), tripId: id, name: trf('Кошелёк: {0}', [s.myName]));
     final me = Member(id: newId(), tripId: id, name: s.myName, isChild: false, walletId: myW.id, isMe: true, device: s.repo.deviceId);
     final wallets = [myW], members = [me];
     final added = <String, Person>{};
     for (final p in _people) {
-      final w = Wallet(id: newId(), tripId: id, name: 'Кошелёк: ${p.name}');
+      final w = Wallet(id: newId(), tripId: id, name: trf('Кошелёк: {0}', [p.name]));
       final m = Member(id: newId(), tripId: id, name: p.name, isChild: false, walletId: w.id, device: p.device, pub: p.pub);
       wallets.add(w);
       members.add(m);
       added[m.id] = p;
     }
-    await s.repo.createTrip(trip, wallets, members, systemText: 'Группа «$name» создана');
+    await s.repo.createTrip(trip, wallets, members, systemText: trf('Группа «{0}» создана', [name]));
     await invitePeople(s, id, added);
     nav.pop(id);
   }
@@ -226,37 +227,36 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Новая группа')),
+      appBar: AppBar(title: Text(tr('Новая группа'))),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         TextField(
           controller: _name,
           autofocus: true,
           textCapitalization: TextCapitalization.sentences,
-          decoration: const InputDecoration(labelText: 'Название', hintText: 'Например, Семья или Samba'),
+          decoration: InputDecoration(labelText: tr('Название'), hintText: tr('Например, Семья или Samba')),
           onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 8),
-        Text('Постоянная группа — те же люди годами: чат, «Важное», фото и звонки, без дат и маршрута. '
-            'Из группы удобно собирать поездки.', style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+        Text(tr('Постоянная группа — те же люди годами: чат, «Важное», фото и звонки, без дат и маршрута. Из группы удобно собирать поездки.'), style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
         const SizedBox(height: 16),
         Row(children: [
-          Expanded(child: Text('Участники · ${_people.length + 1}', style: const TextStyle(fontWeight: FontWeight.w600))),
-          TextButton.icon(onPressed: _add, icon: const Icon(Icons.person_add_alt), label: const Text('Добавить')),
+          Expanded(child: Text(trf('Участники · {0}', [_people.length + 1]), style: const TextStyle(fontWeight: FontWeight.w600))),
+          TextButton.icon(onPressed: _add, icon: const Icon(Icons.person_add_alt), label: Text(tr('Добавить'))),
         ]),
         Card(
           child: Column(children: [
-            ListTile(leading: Avatar(App.of(context).myName, size: 36, device: App.of(context).repo.deviceId), title: Text('${App.of(context).myName} (вы)')),
+            ListTile(leading: Avatar(App.of(context).myName, size: 36, device: App.of(context).repo.deviceId), title: Text(trf('{0} (вы)', [App.of(context).myName]))),
             for (final p in _people)
               ListTile(
                 leading: Avatar(p.name, size: 36, device: p.device),
                 title: Text(p.name),
-                subtitle: Text(p.canInvite ? 'получит приглашение сам' : 'позовите по QR'),
+                subtitle: Text(p.canInvite ? tr('получит приглашение сам') : tr('позовите по QR')),
                 trailing: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _people.remove(p))),
               ),
           ]),
         ),
         const SizedBox(height: 8),
-        Text('Остальных можно позвать по QR из меню группы.', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+        Text(tr('Остальных можно позвать по QR из меню группы.'), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
       ]),
       bottomNavigationBar: SafeArea(
         child: Padding(
@@ -264,7 +264,7 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
           child: FilledButton(
             style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
             onPressed: _name.text.trim().isEmpty || _busy ? null : _create,
-            child: const Text('Создать группу'),
+            child: Text(tr('Создать группу')),
           ),
         ),
       ),

@@ -1,5 +1,6 @@
 // Аватарка: фото из галереи или камеры, обрезка в круг (двигать и увеличивать пальцами).
 // Готовая картинка 192×192 JPEG (~8–12 КБ) уходит записью «avatar» во все беседы — рядом и через сервер.
+import 'package:roamly/i18n.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -21,9 +22,9 @@ Future<String?> pickAvatarImage(BuildContext context, {required bool canRemove, 
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         ListTile(title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600))),
         ...extra,
-        ListTile(leading: const Icon(Icons.photo_library_outlined), title: const Text('Выбрать из галереи'), onTap: () => Navigator.pop(ctx, 'g')),
-        ListTile(leading: const Icon(Icons.photo_camera_outlined), title: const Text('Сделать фото'), onTap: () => Navigator.pop(ctx, 'c')),
-        if (canRemove) ListTile(leading: const Icon(Icons.delete_outline), title: const Text('Убрать'), onTap: () => Navigator.pop(ctx, 'x')),
+        ListTile(leading: const Icon(Icons.photo_library_outlined), title: Text(tr('Выбрать из галереи')), onTap: () => Navigator.pop(ctx, 'g')),
+        ListTile(leading: const Icon(Icons.photo_camera_outlined), title: Text(tr('Сделать фото')), onTap: () => Navigator.pop(ctx, 'c')),
+        if (canRemove) ListTile(leading: const Icon(Icons.delete_outline), title: Text(tr('Убрать')), onTap: () => Navigator.pop(ctx, 'x')),
       ]),
     ),
   );
@@ -58,7 +59,7 @@ Future<void> editTripAvatar(BuildContext context, Trip t, String myName) async {
   var forAll = organizer;
   final b64 = await pickAvatarImage(
     context,
-    title: 'Фото чата',
+    title: tr('Фото чата'),
     canRemove: (mine != null && mine.isNotEmpty) || (organizer && t.avatar != null),
     extra: [
       if (organizer)
@@ -66,12 +67,12 @@ Future<void> editTripAvatar(BuildContext context, Trip t, String myName) async {
           builder: (ctx, set) => SwitchListTile(
             value: forAll,
             onChanged: (v) => set(() => forAll = v),
-            title: Text(forAll ? 'Для всех участников' : 'Только для меня'),
-            subtitle: const Text('Вы создатель чата — можете сменить фото у всех'),
+            title: Text(forAll ? tr('Для всех участников') : tr('Только для меня')),
+            subtitle: Text(tr('Вы создатель чата — можете сменить фото у всех')),
           ),
         )
       else
-        const ListTile(dense: true, title: Text('Фото будет видно только вам: общее фото ставит создатель чата')),
+        ListTile(dense: true, title: Text(tr('Фото будет видно только вам: общее фото ставит создатель чата'))),
     ],
   );
   if (b64 == null) return;
@@ -104,7 +105,7 @@ class _CropScreenState extends State<_CropScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _busy = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Не получилось: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(trf('Не получилось: {0}', [e]))));
       }
     }
   }
@@ -117,11 +118,11 @@ class _CropScreenState extends State<_CropScreen> {
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
-        title: const Text('Аватарка'),
+        title: Text(tr('Аватарка')),
         actions: [
           TextButton(
             onPressed: _busy ? null : () => _save(side),
-            child: const Text('Готово', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+            child: Text(tr('Готово'), style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
           ),
         ],
       ),
@@ -153,7 +154,7 @@ class _CropScreenState extends State<_CropScreen> {
           ),
         ),
         const SizedBox(height: 20),
-        const Text('Двигайте и увеличивайте фото пальцами', style: TextStyle(color: Colors.white70)),
+        Text(tr('Двигайте и увеличивайте фото пальцами'), style: TextStyle(color: Colors.white70)),
         const Spacer(),
       ]),
     );

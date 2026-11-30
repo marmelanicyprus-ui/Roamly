@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:roamly/i18n.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../app_state.dart';
@@ -24,7 +25,7 @@ class SyncBadge extends StatelessWidget {
         final online = server.state == ServerState.online;
         final ok = near || online;
         final bad = !ok && (sync.state == SyncState.error || sync.state == SyncState.noPermission);
-        final text = near ? sync.label(tripId) : (online ? 'Сервер: на связи' : sync.label(tripId));
+        final text = near ? sync.label(tripId) : (online ? tr('Сервер: на связи') : sync.label(tripId));
         final color = ok ? cs.primary : (bad ? cs.error : cs.onSurfaceVariant);
         return InkWell(
           onTap: () => showSyncSheet(context),
@@ -58,31 +59,29 @@ void showSyncSheet(BuildContext context) {
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Text(sync.label(), style: Theme.of(ctx).textTheme.titleMedium),
               const SizedBox(height: 4),
-              const Text(
-                'Телефоны группы сами находят друг друга рядом по Bluetooth и Wi‑Fi и обмениваются '
-                'чатом, тратами и планом. Интернет не нужен.',
+              Text(
+                tr('Телефоны группы сами находят друг друга рядом по Bluetooth и Wi‑Fi и обмениваются чатом, тратами и планом. Интернет не нужен.'),
               ),
               const SizedBox(height: 12),
               Text(server.label, style: Theme.of(ctx).textTheme.titleMedium),
               const SizedBox(height: 4),
-              const Text(
-                'Когда группа не рядом, изменения идут через сервер Roamly в ЕС. '
-                'Сервер не может их прочитать: всё зашифровано ключом поездки из QR.',
+              Text(
+                tr('Когда группа не рядом, изменения идут через сервер Roamly в ЕС. Сервер не может их прочитать: всё зашифровано ключом поездки из QR.'),
               ),
               if (last != null) ...[
                 const SizedBox(height: 8),
-                Text('Последний обмен: ${TimeOfDay.fromDateTime(last).format(ctx)}'),
+                Text(trf('Последний обмен: {0}', [TimeOfDay.fromDateTime(last).format(ctx)])),
               ],
               const SizedBox(height: 16),
               if (sync.state == SyncState.noPermission)
-                FilledButton(onPressed: openAppSettings, child: const Text('Открыть разрешения'))
+                FilledButton(onPressed: openAppSettings, child: Text(tr('Открыть разрешения')))
               else
                 OutlinedButton(
                   onPressed: () {
                     sync.restart();
                     server.poke();
                   },
-                  child: const Text('Переподключиться'),
+                  child: Text(tr('Переподключиться')),
                 ),
             ]),
           ),

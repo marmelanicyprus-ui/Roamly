@@ -1,5 +1,6 @@
 // Брони и билеты поездки (ТЗ 6.6): файл (PDF/фото) уходит всем в «Важное» и доступен без интернета,
 // данные (тип, рейс, код, даты, место) распознаются на телефоне и видны в плане по дням.
+import 'package:roamly/i18n.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -14,8 +15,8 @@ import '../data.dart';
 import '../docs/docs_screens.dart' show pickDocFile;
 import 'trip.dart' show RepoListener;
 
-final _dt = DateFormat('d MMM, HH:mm', 'ru');
-final _d = DateFormat('d MMM', 'ru');
+DateFormat get _dt => DateFormat('d MMM, HH:mm', lang);
+DateFormat get _d => DateFormat('d MMM', lang);
 
 IconData bookingIcon(BookingKind k) => switch (k) {
       BookingKind.flight => Icons.flight,
@@ -63,7 +64,7 @@ class _BookingsScreenState extends State<BookingsScreen> with RepoListener<Booki
     final path = await pickDocFile(context);
     if (path == null || !mounted) return;
     final messenger = ScaffoldMessenger.of(context);
-    messenger.showSnackBar(const SnackBar(content: Text('Читаю бронь…'), duration: Duration(seconds: 2)));
+    messenger.showSnackBar(SnackBar(content: Text(tr('Читаю бронь…')), duration: Duration(seconds: 2)));
     final text = await recognizeText(path);
     final g = parseBooking(text);
     if (!mounted) return;
@@ -95,7 +96,7 @@ class _BookingsScreenState extends State<BookingsScreen> with RepoListener<Booki
     final m = await repo.media(b.mediaId!);
     if (m != null && mounted) {
       await App.read(context).media.request(m, 'f');
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Файл ещё не скачан — загружаю')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Файл ещё не скачан — загружаю'))));
     }
   }
 
@@ -106,9 +107,9 @@ class _BookingsScreenState extends State<BookingsScreen> with RepoListener<Booki
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(title: Text(b.title, style: const TextStyle(fontWeight: FontWeight.w600))),
-          if (b.mediaId != null) ListTile(leading: const Icon(Icons.description_outlined), title: const Text('Открыть файл'), onTap: () => Navigator.pop(ctx, 'open')),
-          if (!_done) ListTile(leading: const Icon(Icons.edit_outlined), title: const Text('Изменить'), onTap: () => Navigator.pop(ctx, 'edit')),
-          if (!_done) ListTile(leading: const Icon(Icons.delete_outline), title: const Text('Удалить у всех'), onTap: () => Navigator.pop(ctx, 'del')),
+          if (b.mediaId != null) ListTile(leading: const Icon(Icons.description_outlined), title: Text(tr('Открыть файл')), onTap: () => Navigator.pop(ctx, 'open')),
+          if (!_done) ListTile(leading: const Icon(Icons.edit_outlined), title: Text(tr('Изменить')), onTap: () => Navigator.pop(ctx, 'edit')),
+          if (!_done) ListTile(leading: const Icon(Icons.delete_outline), title: Text(tr('Удалить у всех')), onTap: () => Navigator.pop(ctx, 'del')),
         ]),
       ),
     );
@@ -128,13 +129,13 @@ class _BookingsScreenState extends State<BookingsScreen> with RepoListener<Booki
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Брони и билеты')),
-      floatingActionButton: _done ? null : FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.add), label: const Text('Бронь или билет')),
+      appBar: AppBar(title: Text(tr('Брони и билеты'))),
+      floatingActionButton: _done ? null : FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.add), label: Text(tr('Бронь или билет'))),
       body: _list.isEmpty
-          ? const Center(
+          ? Center(
               child: Padding(
                 padding: EdgeInsets.all(32),
-                child: Text('Загрузите PDF или фото брони: данные распознаются на телефоне, файл получат все участники и откроют без интернета.',
+                child: Text(tr('Загрузите PDF или фото брони: данные распознаются на телефоне, файл получат все участники и откроют без интернета.'),
                     textAlign: TextAlign.center),
               ),
             )
@@ -146,7 +147,7 @@ class _BookingsScreenState extends State<BookingsScreen> with RepoListener<Booki
                   subtitle: Text([
                     bookingWhen(b),
                     if (b.place.isNotEmpty) b.place,
-                    if (b.code.isNotEmpty) 'код ${b.code}',
+                    if (b.code.isNotEmpty) trf('код {0}', [b.code]),
                   ].where((x) => x.isNotEmpty).join(' · ')),
                   trailing: b.mediaId == null ? null : const Icon(Icons.attach_file, size: 18),
                   onTap: () => b.mediaId != null ? _open(b) : _menu(b),
@@ -197,7 +198,7 @@ class _BookingEditScreenState extends State<BookingEditScreen> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Бронь'), actions: [
+      appBar: AppBar(title: Text(tr('Бронь')), actions: [
         TextButton(
           onPressed: () => Navigator.pop(
             context,
@@ -214,29 +215,29 @@ class _BookingEditScreenState extends State<BookingEditScreen> {
               authorId: widget.initial.authorId,
             ),
           ),
-          child: const Text('Сохранить'),
+          child: Text(tr('Сохранить')),
         ),
       ]),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         if (widget.recognized)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
-            child: Text('Данные распознаны на телефоне — проверьте и поправьте', style: TextStyle(color: cs.onSurfaceVariant)),
+            child: Text(tr('Данные распознаны на телефоне — проверьте и поправьте'), style: TextStyle(color: cs.onSurfaceVariant)),
           ),
         Wrap(spacing: 6, runSpacing: 6, children: [
           for (final k in BookingKind.values)
-            ChoiceChip(avatar: Icon(bookingIcon(k), size: 18), label: Text(bookingKindNames[k]!), selected: _kind == k, onSelected: (_) => setState(() => _kind = k)),
+            ChoiceChip(avatar: Icon(bookingIcon(k), size: 18), label: Text(tr(bookingKindNames[k]!)), selected: _kind == k, onSelected: (_) => setState(() => _kind = k)),
         ]),
         const SizedBox(height: 12),
-        TextField(controller: _title, decoration: const InputDecoration(labelText: 'Название (рейс, отель, поезд…)')),
-        TextField(controller: _code, textCapitalization: TextCapitalization.characters, decoration: const InputDecoration(labelText: 'Код брони')),
-        TextField(controller: _place, decoration: const InputDecoration(labelText: 'Откуда / адрес')),
+        TextField(controller: _title, decoration: InputDecoration(labelText: tr('Название (рейс, отель, поезд…)'))),
+        TextField(controller: _code, textCapitalization: TextCapitalization.characters, decoration: InputDecoration(labelText: tr('Код брони'))),
+        TextField(controller: _place, decoration: InputDecoration(labelText: tr('Откуда / адрес'))),
         const SizedBox(height: 8),
         ListTile(
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.event),
-          title: Text(_start == null ? 'Начало — не указано' : 'Начало: ${_dt.format(_start!)}'),
-          subtitle: Text(_kind == BookingKind.hotel ? 'заезд' : 'вылет / отправление'),
+          title: Text(_start == null ? tr('Начало — не указано') : trf('Начало: {0}', [_dt.format(_start!)])),
+          subtitle: Text(_kind == BookingKind.hotel ? tr('заезд') : tr('вылет / отправление')),
           onTap: () async {
             final v = await _pick(_start);
             if (v != null) setState(() => _start = v);
@@ -245,15 +246,15 @@ class _BookingEditScreenState extends State<BookingEditScreen> {
         ListTile(
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.event_available),
-          title: Text(_end == null ? 'Конец — не указан' : 'Конец: ${_dt.format(_end!)}'),
-          subtitle: Text(_kind == BookingKind.hotel ? 'выезд' : 'прибытие'),
+          title: Text(_end == null ? tr('Конец — не указан') : trf('Конец: {0}', [_dt.format(_end!)])),
+          subtitle: Text(_kind == BookingKind.hotel ? tr('выезд') : tr('прибытие')),
           trailing: _end == null ? null : IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _end = null)),
           onTap: () async {
             final v = await _pick(_end ?? _start);
             if (v != null) setState(() => _end = v);
           },
         ),
-        TextField(controller: _note, maxLines: 3, minLines: 1, decoration: const InputDecoration(labelText: 'Заметка')),
+        TextField(controller: _note, maxLines: 3, minLines: 1, decoration: InputDecoration(labelText: tr('Заметка'))),
       ]),
     );
   }

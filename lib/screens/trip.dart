@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:roamly/i18n.dart';
 import 'package:intl/intl.dart';
 
 import '../app_state.dart';
@@ -50,7 +51,7 @@ mixin RepoListener<T extends StatefulWidget> on State<T> {
 }
 
 class TripScreen extends StatefulWidget {
-  const TripScreen({super.key, required this.tripId});
+  TripScreen({super.key, required this.tripId});
   final String tripId;
   @override
   State<TripScreen> createState() => _TripScreenState();
@@ -96,7 +97,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
 
   PreferredSizeWidget _searchBar() => AppBar(
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
+          icon: Icon(Icons.arrow_back),
           onPressed: () => setState(() {
             _searching = false;
             _search.value = '';
@@ -104,7 +105,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
         ),
         title: TextField(
           autofocus: true,
-          decoration: const InputDecoration(hintText: 'Поиск по переписке', border: InputBorder.none),
+          decoration: InputDecoration(hintText: tr('Поиск по переписке'), border: InputBorder.none),
           onChanged: (v) => _search.value = v,
         ),
       );
@@ -115,15 +116,15 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
     s.server.poke(); // сообщить серверу: push только для звонков и упоминаний
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(_muted ? 'Звук включён' : 'Без звука: уведомления только о звонках и @упоминаниях'),
+        content: Text(_muted ? tr('Звук включён') : tr('Без звука: уведомления только о звонках и @упоминаниях')),
       ));
     }
   }
 
   List<PopupMenuEntry<String>> _chatMenuItems() => [
-        const PopupMenuItem(value: 'search', child: Text('Поиск по переписке')),
-        if (!(_b?.trip.isNotes ?? false)) PopupMenuItem(value: 'mute', child: Text(_muted ? 'Включить звук' : 'Выключить звук')),
-        PopupMenuItem(value: 'hide', child: Text(_hideMedia ? 'Показать фото в чате' : 'Скрыть фото в чате')),
+        PopupMenuItem(value: 'search', child: Text(tr('Поиск по переписке'))),
+        if (!(_b?.trip.isNotes ?? false)) PopupMenuItem(value: 'mute', child: Text(_muted ? tr('Включить звук') : tr('Выключить звук'))),
+        PopupMenuItem(value: 'hide', child: Text(_hideMedia ? tr('Показать фото в чате') : tr('Скрыть фото в чате'))),
       ];
 
   bool _chatMenu(String v) {
@@ -147,14 +148,14 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
         icon: const Icon(Icons.call_outlined),
         tooltip: tip,
         onSelected: (video) => startTripCall(context, b, video: video),
-        itemBuilder: (_) => const [
-          PopupMenuItem(value: false, child: ListTile(leading: Icon(Icons.call), title: Text('Звонок'))),
-          PopupMenuItem(value: true, child: ListTile(leading: Icon(Icons.videocam), title: Text('Видеозвонок'))),
+        itemBuilder: (_) => [
+          PopupMenuItem(value: false, child: ListTile(leading: Icon(Icons.call), title: Text(tr('Звонок')))),
+          PopupMenuItem(value: true, child: ListTile(leading: Icon(Icons.videocam), title: Text(tr('Видеозвонок')))),
         ],
       );
 
   Widget _hideButton() => IconButton(
-        tooltip: _hideMedia ? 'Показать фото в чате' : 'Скрыть фото в чате',
+        tooltip: _hideMedia ? tr('Показать фото в чате') : tr('Скрыть фото в чате'),
         icon: Icon(_hideMedia ? Icons.image_outlined : Icons.hide_image_outlined),
         onPressed: () => _chatMenu('hide'),
       );
@@ -170,10 +171,10 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
                   title: Row(children: [
                     GestureDetector(onTap: () => editTripAvatar(context, b.trip, b.me?.name ?? App.read(context).myName), child: chatIcon(b.trip, b.trip.name)),
                     const SizedBox(width: 10),
-                    const Expanded(
+                    Expanded(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text('Мои заметки', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-                        Text('видно только вам', style: TextStyle(fontSize: 12)),
+                        Text(tr('Мои заметки'), style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                        Text(tr('видно только вам'), style: TextStyle(fontSize: 12)),
                       ]),
                     ),
                   ]),
@@ -181,7 +182,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
                     _hideButton(),
                     PopupMenuButton<String>(onSelected: _chatMenu, itemBuilder: (_) => _chatMenuItems()),
                   ],
-                  bottom: const TabBar(tabs: [Tab(text: 'Заметки'), Tab(text: 'Фото и файлы')]),
+                  bottom: TabBar(tabs: [Tab(text: tr('Заметки')), Tab(text: tr('Фото и файлы'))]),
                 ),
           body: TabBarView(children: [ChatTab(b: b, search: _search), PhotosTab(b: b)]),
         ),
@@ -204,7 +205,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Text(b.trip.name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis),
-                      Text('группа · ${b.members.length} участников', style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                      Text(trf('группа · {0} участников', [b.members.length]), style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
                       SyncBadge(tripId: b.trip.id),
                     ]),
                   ),
@@ -215,23 +216,23 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
                     onSelected: (v) => _tripMenu(v, b),
                     itemBuilder: (_) => [
                       ..._chatMenuItems(),
-                      const PopupMenuItem(value: 'members', child: Text('Участники · написать лично')),
-                      const PopupMenuItem(value: 'invite', child: Text('Пригласить по QR')),
-                      const PopupMenuItem(value: 'avatar', child: Text('Фото чата')),
-                      PopupMenuItem(value: 'archive', child: Text(b.trip.archived ? 'Вернуть из архива' : 'В архив')),
-                      const PopupMenuItem(value: 'delete', child: Text('Удалить группу с этого телефона')),
+                      PopupMenuItem(value: 'members', child: Text(tr('Участники · написать лично'))),
+                      PopupMenuItem(value: 'invite', child: Text(tr('Пригласить по QR'))),
+                      PopupMenuItem(value: 'avatar', child: Text(tr('Фото чата'))),
+                      PopupMenuItem(value: 'archive', child: Text(b.trip.archived ? tr('Вернуть из архива') : tr('В архив'))),
+                      PopupMenuItem(value: 'delete', child: Text(tr('Удалить группу с этого телефона'))),
                     ],
                   ),
                 ],
                 bottom: TabBar(tabs: [
                   Tab(
                     child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      const Text('Важное'),
+                      Text(tr('Важное')),
                       if (_unreadImp > 0) ...[const SizedBox(width: 6), Badge(label: Text('$_unreadImp'), backgroundColor: sos)],
                     ]),
                   ),
-                  const Tab(text: 'Чат'),
-                  const Tab(text: 'Фото'),
+                  Tab(text: tr('Чат')),
+                  Tab(text: tr('Фото')),
                 ]),
               ),
         body: TabBarView(children: [
@@ -261,7 +262,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
       Navigator.push(context, MaterialPageRoute(builder: (_) => BookingsScreen(b: b)));
     } else if (v == 'finish') {
       if (await repo.isFinished(b.trip.id)) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Поездка уже завершена')));
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Поездка уже завершена'))));
       } else if (mounted) {
         confirmFinish(context, b);
       }
@@ -272,11 +273,11 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: Text(b.trip.isGroup ? 'Удалить группу?' : 'Удалить поездку?'),
-          content: const Text('Переписка, фото и траты удалятся с этого телефона. У остальных всё останется.'),
+          title: Text(b.trip.isGroup ? tr('Удалить группу?') : tr('Удалить поездку?')),
+          content: Text(tr('Переписка, фото и траты удалятся с этого телефона. У остальных всё останется.')),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Удалить')),
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Удалить'))),
           ],
         ),
       );
@@ -301,20 +302,20 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis),
               peer?.device == null
-                  ? Text('ещё не принял(а) приглашение', style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant))
+                  ? Text(tr('ещё не принял(а) приглашение'), style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant))
                   : ListenableBuilder(
                       listenable: App.of(context).server,
                       builder: (context, _) {
                         final srv = App.read(context).server;
                         if (srv.typingIn(b.trip.id).contains(peer!.device)) {
-                          return Text('печатает…', style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.primary));
+                          return Text(tr('печатает…'), style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.primary));
                         }
                         final seen = srv.seen[peer.device];
                         if (seen == null) return SyncBadge(tripId: b.trip.id);
                         final t = DateTime.fromMillisecondsSinceEpoch(seen);
                         final text = seen == 0
-                            ? 'в сети'
-                            : 'был(а) ${DateUtils.isSameDay(t, DateTime.now()) ? 'в ${DateFormat('HH:mm').format(t)}' : DateFormat('d MMM в HH:mm', 'ru').format(t)}';
+                            ? tr('в сети')
+                            : trf('был(а) {0}', [DateUtils.isSameDay(t, DateTime.now()) ? 'в ${DateFormat('HH:mm').format(t)}' : DateFormat('d MMM в HH:mm', lang).format(t)]);
                         return Text(text, style: TextStyle(fontSize: 12, color: seen == 0 ? Theme.of(context).colorScheme.primary : Theme.of(context).colorScheme.onSurfaceVariant));
                       },
                     ),
@@ -322,7 +323,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
           ),
         ]),
         actions: [
-          _callButton(b, tip: 'Позвонить'),
+          _callButton(b, tip: tr('Позвонить')),
           _hideButton(),
           PopupMenuButton<String>(
             onSelected: (v) async {
@@ -334,7 +335,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
             },
             itemBuilder: (_) => [
               ..._chatMenuItems(),
-              const PopupMenuItem(value: 'delete', child: Text('Удалить чат с этого телефона')),
+              PopupMenuItem(value: 'delete', child: Text(tr('Удалить чат с этого телефона'))),
             ],
           ),
         ],
@@ -364,7 +365,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(b.trip.name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis),
-                Text('${dateRange(b.trip.start, b.trip.end)} · ${b.members.length} участников',
+                Text(trf('{0} · {1} участников', [dateRange(b.trip.start, b.trip.end), b.members.length]),
                     style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
                 SyncBadge(tripId: b.trip.id),
               ]),
@@ -386,15 +387,15 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
               onSelected: (v) => _tripMenu(v, b),
               itemBuilder: (_) => [
                 ..._chatMenuItems(),
-                const PopupMenuItem(value: 'members', child: Text('Участники · написать лично')),
-                const PopupMenuItem(value: 'invite', child: Text('Пригласить по QR')),
-                      const PopupMenuItem(value: 'avatar', child: Text('Фото чата')),
-                const PopupMenuItem(value: 'docs', child: Text('Документы для гида')),
-                const PopupMenuItem(value: 'pack', child: Text('Список вещей')),
-                const PopupMenuItem(value: 'bookings', child: Text('Брони и билеты')),
-                const PopupMenuItem(value: 'finish', child: Text('Завершить поездку')),
-                PopupMenuItem(value: 'archive', child: Text(b.trip.archived ? 'Вернуть из архива' : 'В архив')),
-                const PopupMenuItem(value: 'delete', child: Text('Удалить поездку')),
+                PopupMenuItem(value: 'members', child: Text(tr('Участники · написать лично'))),
+                PopupMenuItem(value: 'invite', child: Text(tr('Пригласить по QR'))),
+                      PopupMenuItem(value: 'avatar', child: Text(tr('Фото чата'))),
+                PopupMenuItem(value: 'docs', child: Text(tr('Документы для гида'))),
+                PopupMenuItem(value: 'pack', child: Text(tr('Список вещей'))),
+                PopupMenuItem(value: 'bookings', child: Text(tr('Брони и билеты'))),
+                PopupMenuItem(value: 'finish', child: Text(tr('Завершить поездку'))),
+                PopupMenuItem(value: 'archive', child: Text(b.trip.archived ? tr('Вернуть из архива') : tr('В архив'))),
+                PopupMenuItem(value: 'delete', child: Text(tr('Удалить поездку'))),
               ],
             ),
           ],
@@ -404,18 +405,18 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
             tabs: [
               Tab(
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  const Text('Важное'),
+                  Text(tr('Важное')),
                   if (_unreadImp > 0) ...[
                     const SizedBox(width: 6),
                     Badge(label: Text('$_unreadImp'), backgroundColor: sos),
                   ],
                 ]),
               ),
-              const Tab(text: 'Чат'),
-              const Tab(text: 'Карта'),
-              const Tab(text: 'Расходы'),
-              const Tab(text: 'Фото'),
-              const Tab(text: 'План'),
+              Tab(text: tr('Чат')),
+              Tab(text: tr('Карта')),
+              Tab(text: tr('Расходы')),
+              Tab(text: tr('Фото')),
+              Tab(text: tr('План')),
             ],
           ),
         ),
@@ -447,32 +448,32 @@ Future<void> showMembers(BuildContext context, TripBundle b) async {
     showDragHandle: true,
     builder: (ctx) => SafeArea(
       child: ListView(shrinkWrap: true, children: [
-        const ListTile(title: Text('Участники', style: TextStyle(fontWeight: FontWeight.w600))),
+        ListTile(title: Text(tr('Участники'), style: TextStyle(fontWeight: FontWeight.w600))),
         for (final m in others)
           ListTile(
             leading: Opacity(opacity: invited.contains(m.id) ? 0.45 : 1, child: Avatar(m.name, size: 40, device: m.device)),
             title: Text(m.name, style: invited.contains(m.id) ? TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant) : null),
             subtitle: Text(invited.contains(m.id)
-                ? 'приглашён(а) — ещё не принял(а)'
+                ? tr('приглашён(а) — ещё не принял(а)')
                 : m.device == null
-                    ? 'без приложения или ещё не вступил(а)'
-                    : (m.isChild ? 'ребёнок' : 'в Roamly')),
+                    ? tr('без приложения или ещё не вступил(а)')
+                    : (m.isChild ? tr('ребёнок') : tr('в Roamly'))),
             trailing: m.device == null
                 ? null
                 : Row(mainAxisSize: MainAxisSize.min, children: [
                     if (b.trip.isTrip && !invited.contains(m.id))
                       IconButton(
                         icon: const Icon(Icons.share_location_outlined),
-                        tooltip: 'Где ты?',
+                        tooltip: tr('Где ты?'),
                         onPressed: () {
                           Navigator.pop(ctx);
                           App.read(context).repo.askWhere(b.trip.id, m.id, b.me?.name ?? App.read(context).myName);
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Спросили ${m.name}, где он(а)')));
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(trf('Спросили {0}, где он(а)', [m.name]))));
                         },
                       ),
                     IconButton(
                       icon: const Icon(Icons.chat_bubble_outline),
-                      tooltip: 'Написать лично',
+                      tooltip: tr('Написать лично'),
                       onPressed: () {
                         Navigator.pop(ctx);
                         openDirect(context, viaTripId: b.trip.id, memberId: m.id);
@@ -480,7 +481,7 @@ Future<void> showMembers(BuildContext context, TripBundle b) async {
                     ),
                     IconButton(
                       icon: const Icon(Icons.call_outlined),
-                      tooltip: 'Позвонить лично',
+                      tooltip: tr('Позвонить лично'),
                       onPressed: () {
                         Navigator.pop(ctx);
                         openDirect(context, viaTripId: b.trip.id, memberId: m.id, call: true);
@@ -488,11 +489,11 @@ Future<void> showMembers(BuildContext context, TripBundle b) async {
                     ),
                   ]),
           ),
-        if (others.isEmpty) const ListTile(title: Text('Пока вы одни — пригласите остальных по QR')),
+        if (others.isEmpty) ListTile(title: Text(tr('Пока вы одни — пригласите остальных по QR'))),
         if (!b.trip.isDirect)
           ListTile(
             leading: const Icon(Icons.group_add_outlined),
-            title: const Text('Добавить из групп и контактов'),
+            title: Text(tr('Добавить из групп и контактов')),
             onTap: () {
               Navigator.pop(ctx);
               addPeopleTo(context, b);
@@ -514,7 +515,7 @@ Future<void> openDirect(BuildContext context, {required String viaTripId, requir
       final b = await s.repo.bundle(id);
       final room = await s.calls.start(b, video: false, myName: s.myName);
       final peer = b.members.where((m) => !m.isMe).firstOrNull;
-      nav.push(MaterialPageRoute(builder: (_) => CallScreen(tripId: id, room: room, video: false, title: peer?.name ?? 'Звонок', outgoing: true)));
+      nav.push(MaterialPageRoute(builder: (_) => CallScreen(tripId: id, room: room, video: false, title: peer?.name ?? tr('Звонок'), outgoing: true)));
     } else {
       nav.push(MaterialPageRoute(builder: (_) => TripScreen(tripId: id)));
     }
@@ -540,11 +541,11 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
   @override
   Future<void> reload() async {
     final ex = await repo.expenses(widget.b.trip.id);
-    final tr = await repo.transfers(widget.b.trip.id);
+    final trs = await repo.transfers(widget.b.trip.id);
     final done = await repo.isFinished(widget.b.trip.id);
     if (mounted) setState(() {
       _ex = ex;
-      _tr = tr;
+      _tr = trs;
       _done = done;
     });
   }
@@ -572,7 +573,7 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('Ваш кошелёк${kids > 0 ? ' · вы + $kids дет.' : ''}', style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+                Text(trf('Ваш кошелёк{0}', [kids > 0 ? ' · вы + $kids дет.' : '']), style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
                 const SizedBox(height: 6),
                 Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
                   Text(
@@ -580,10 +581,10 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
                     style: TextStyle(fontSize: 30, fontWeight: FontWeight.w700, color: myBal >= 0 ? cs.primary : cs.error),
                   ),
                   const SizedBox(width: 8),
-                  Text(myBal > 0 ? 'вам должны' : myBal < 0 ? 'вы должны' : 'всё ровно', style: TextStyle(color: cs.onSurfaceVariant)),
+                  Text(myBal > 0 ? tr('вам должны') : myBal < 0 ? tr('вы должны') : tr('всё ровно'), style: TextStyle(color: cs.onSurfaceVariant)),
                 ]),
                 const SizedBox(height: 8),
-                Text('Всего в поездке ${money(total, cur)} · ваша доля ${money(myShare, cur)}', style: const TextStyle(fontSize: 13)),
+                Text(trf('Всего в поездке {0} · ваша доля {1}', [money(total, cur), money(myShare, cur)]), style: const TextStyle(fontSize: 13)),
               ]),
             ),
           ),
@@ -593,7 +594,7 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('Минимум переводов · ${plan.length}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                  Text(trf('Минимум переводов · {0}', [plan.length]), style: const TextStyle(fontWeight: FontWeight.w600)),
                   for (final s in plan)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
@@ -609,9 +610,9 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
                             cents: s.cents,
                             created: DateTime.now(),
                           ),
-                          '${b.wallet(s.fromWallet)?.name} вернул(а) ${money(s.cents, cur)} → ${b.wallet(s.toWallet)?.name}',
+                          trf('{0} вернул(а) {1} → {2}', [b.wallet(s.fromWallet)?.name, money(s.cents, cur), b.wallet(s.toWallet)?.name]),
                         ),
-                        child: const Text('Вернул'),
+                        child: Text(tr('Вернул')),
                       ),
                     ),
                 ]),
@@ -620,12 +621,12 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
           if (plan.isNotEmpty) const SizedBox(height: 12),
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
-            child: Text('Траты · ${_ex.length}', style: const TextStyle(fontWeight: FontWeight.w600)),
+            child: Text(trf('Траты · {0}', [_ex.length]), style: const TextStyle(fontWeight: FontWeight.w600)),
           ),
           if (_ex.isEmpty)
             Padding(
               padding: const EdgeInsets.all(24),
-              child: Text('Пока нет трат. Нажмите «Трата».', textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
+              child: Text(tr('Пока нет трат. Нажмите «Трата».'), textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
             )
           else
             Card(
@@ -644,11 +645,11 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
                       final ok = await showDialog<bool>(
                         context: context,
                         builder: (ctx) => AlertDialog(
-                          title: const Text('Удалить трату?'),
+                          title: Text(tr('Удалить трату?')),
                           content: Text('${e.title} · ${money(e.tripCents, cur)}'),
                           actions: [
-                            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-                            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Удалить')),
+                            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
+                            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Удалить'))),
                           ],
                         ),
                       );
@@ -665,15 +666,15 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
         heroTag: 'addExpense',
         onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => AddExpenseScreen(tripId: b.trip.id))),
         icon: const Icon(Icons.add),
-        label: const Text('Трата'),
+        label: Text(tr('Трата')),
       ),
     );
   }
 
   String _modeLabel(SplitMode m) => switch (m) {
-        SplitMode.rules => 'по правилам',
-        SplitMode.equal => 'поровну',
-        SplitMode.manual => 'вручную',
+        SplitMode.rules => tr('по правилам'),
+        SplitMode.equal => tr('поровну'),
+        SplitMode.manual => tr('вручную'),
       };
 }
 
@@ -728,13 +729,13 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
-          title: Text('План на ${DateFormat('d MMMM', 'ru').format(_day)}'),
+          title: Text(trf('План на {0}', [DateFormat('d MMMM', lang).format(_day)])),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
-            TextField(controller: title, autofocus: true, textCapitalization: TextCapitalization.sentences, decoration: const InputDecoration(labelText: 'Что')),
+            TextField(controller: title, autofocus: true, textCapitalization: TextCapitalization.sentences, decoration: InputDecoration(labelText: tr('Что'))),
             const SizedBox(height: 12),
             OutlinedButton.icon(
               icon: const Icon(Icons.schedule),
-              label: Text('Время: ${time.format(ctx)}'),
+              label: Text(trf('Время: {0}', [time.format(ctx)])),
               onPressed: () async {
                 final t = await showTimePicker(context: ctx, initialTime: time);
                 if (t != null) setD(() => time = t);
@@ -743,7 +744,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
             const SizedBox(height: 8),
             OutlinedButton.icon(
               icon: Icon(place == null ? Icons.add_location_alt_outlined : Icons.check_circle_outline),
-              label: Text(place == null ? 'Место на карте (не обязательно)' : 'Место отмечено'),
+              label: Text(place == null ? tr('Место на карте (не обязательно)') : tr('Место отмечено')),
               onPressed: () async {
                 final p = await Navigator.push<LatLng>(ctx, MaterialPageRoute(builder: (_) => MapPickerScreen(initial: place)));
                 if (p != null) setD(() => place = p);
@@ -751,8 +752,8 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
             ),
           ]),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Добавить')),
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Добавить'))),
           ],
         ),
       ),
@@ -794,7 +795,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
             Expanded(
               child: ActionChip(
                 avatar: const Icon(Icons.confirmation_number_outlined, size: 18),
-                label: Text('Брони${_bookings.isEmpty ? '' : ' · ${_bookings.length}'}', overflow: TextOverflow.ellipsis),
+                label: Text(trf('Брони{0}', [_bookings.isEmpty ? '' : ' · ${_bookings.length}']), overflow: TextOverflow.ellipsis),
                 onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => BookingsScreen(b: widget.b))),
               ),
             ),
@@ -803,7 +804,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
               child: ActionChip(
                 avatar: const Icon(Icons.luggage_outlined, size: 18),
                 label: Text(
-                  _pack.isEmpty ? 'Вещи' : 'Вещи · $packed/${mine.length}${groupLeft > 0 ? ' · $groupLeft без хозяина' : ''}',
+                  _pack.isEmpty ? tr('Вещи') : trf('Вещи · {0}/{1}{2}', [packed, mine.length, groupLeft > 0 ? ' · $groupLeft без хозяина' : '']),
                   overflow: TextOverflow.ellipsis,
                 ),
                 onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PackListScreen(b: widget.b))),
@@ -829,7 +830,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
                       child: SizedBox(
                         width: 46,
                         child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                          Text(DateFormat('E', 'ru').format(d),
+                          Text(DateFormat('E', lang).format(d),
                               style: TextStyle(fontSize: 11, color: DateUtils.isSameDay(d, _day) ? cs.onPrimary : cs.onSurfaceVariant)),
                           Text('${d.day}',
                               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: DateUtils.isSameDay(d, _day) ? cs.onPrimary : cs.onSurface)),
@@ -843,7 +844,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
         ),
         Expanded(
           child: dayItems.isEmpty && dayBookings.isEmpty
-              ? Center(child: Text('На этот день планов нет', style: TextStyle(color: cs.onSurfaceVariant)))
+              ? Center(child: Text(tr('На этот день планов нет'), style: TextStyle(color: cs.onSurfaceVariant)))
               : ListView(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
                   children: [
@@ -852,7 +853,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
                         child: ListTile(
                           leading: Icon(bookingIcon(x.kind), color: cs.primary),
                           title: Text(x.title),
-                          subtitle: Text([bookingWhen(x), if (x.code.isNotEmpty) 'код ${x.code}'].where((t) => t.isNotEmpty).join(' · ')),
+                          subtitle: Text([bookingWhen(x), if (x.code.isNotEmpty) trf('код {0}', [x.code])].where((t) => t.isNotEmpty).join(' · ')),
                           onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => BookingsScreen(b: widget.b))),
                         ),
                       ),
@@ -868,7 +869,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
                             secondary: Row(mainAxisSize: MainAxisSize.min, children: [
                               Text(i.time, style: TextStyle(color: cs.onSurfaceVariant, fontWeight: FontWeight.w600)),
                               if (!_done)
-                                IconButton(icon: const Icon(Icons.delete_outline), tooltip: 'Удалить', onPressed: () => repo.deletePlanItem(i.id)),
+                                IconButton(icon: const Icon(Icons.delete_outline), tooltip: tr('Удалить'), onPressed: () => repo.deletePlanItem(i.id)),
                             ]),
                           ),
                       ]),
@@ -883,7 +884,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
         heroTag: 'addPlan',
         onPressed: _add,
         icon: const Icon(Icons.add),
-        label: const Text('В план'),
+        label: Text(tr('В план')),
       ),
     );
   }

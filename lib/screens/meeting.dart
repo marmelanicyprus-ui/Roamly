@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:roamly/i18n.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
@@ -88,7 +89,7 @@ class _MapPickerScreenState extends State<MapPickerScreen> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Точка сбора на карте')),
+      appBar: AppBar(title: Text(tr('Точка сбора на карте'))),
       body: Stack(children: [
         FlutterMap(
           mapController: _map,
@@ -117,7 +118,7 @@ class _MapPickerScreenState extends State<MapPickerScreen> {
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Text(
-                _point == null ? 'Нажмите на карту, чтобы поставить точку сбора' : 'Точка выбрана. Можно нажать в другом месте, чтобы передвинуть.',
+                _point == null ? tr('Нажмите на карту, чтобы поставить точку сбора') : tr('Точка выбрана. Можно нажать в другом месте, чтобы передвинуть.'),
                 style: const TextStyle(fontSize: 14),
               ),
             ),
@@ -128,12 +129,12 @@ class _MapPickerScreenState extends State<MapPickerScreen> {
           bottom: 100,
           child: FloatingActionButton.small(
             heroTag: 'myLoc',
-            tooltip: 'Где я',
+            tooltip: tr('Где я'),
             onPressed: () async {
               final me = _me ?? await myLocation(context);
               if (me == null) {
                 if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Нет доступа к геопозиции')));
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Нет доступа к геопозиции'))));
                 }
                 return;
               }
@@ -153,7 +154,7 @@ class _MapPickerScreenState extends State<MapPickerScreen> {
                 child: OutlinedButton(
                   style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(50)),
                   onPressed: () => setState(() => _point = _me),
-                  child: const Text('Я здесь'),
+                  child: Text(tr('Я здесь')),
                 ),
               ),
             if (_me != null) const SizedBox(width: 8),
@@ -162,7 +163,7 @@ class _MapPickerScreenState extends State<MapPickerScreen> {
               child: FilledButton(
                 style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
                 onPressed: _point == null ? null : () => Navigator.pop(context, _point),
-                child: const Text('Готово'),
+                child: Text(tr('Готово')),
               ),
             ),
           ]),
@@ -189,13 +190,13 @@ Future<void> editMeeting(BuildContext context, TripBundle b) async {
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setD) => AlertDialog(
-        title: const Text('Точка сбора'),
+        title: Text(tr('Точка сбора')),
         content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          TextField(controller: place, autofocus: point == null, decoration: const InputDecoration(labelText: 'Где (например, марина, причал C)')),
+          TextField(controller: place, autofocus: point == null, decoration: InputDecoration(labelText: tr('Где (например, марина, причал C)'))),
           const SizedBox(height: 12),
           OutlinedButton.icon(
             icon: const Icon(Icons.schedule),
-            label: Text('Когда: ${time.format(ctx)}'),
+            label: Text(trf('Когда: {0}', [time.format(ctx)])),
             onPressed: () async {
               final v = await showTimePicker(context: ctx, initialTime: time);
               if (v != null) setD(() => time = v);
@@ -203,16 +204,16 @@ Future<void> editMeeting(BuildContext context, TripBundle b) async {
           ),
           const SizedBox(height: 8),
           const SizedBox(height: 10),
-          const Text('Сколько висит после времени сбора', style: TextStyle(fontSize: 13)),
+          Text(tr('Сколько висит после времени сбора'), style: TextStyle(fontSize: 13)),
           Wrap(spacing: 6, children: [
-            for (final (label, h) in [('30 мин', 0.5), ('1 час', 1.0), ('2 часа', 2.0), ('3 часа', 3.0)])
+            for (final (label, h) in [(tr('30 мин'), 0.5), (tr('1 час'), 1.0), (tr('2 часа'), 2.0), (tr('3 часа'), 3.0)])
               ChoiceChip(label: Text(label), selected: hours == h, showCheckmark: false, onSelected: (_) => setD(() => hours = h)),
           ]),
-          const Text('Пропадёт раньше, если все уже на месте.', style: TextStyle(fontSize: 12)),
+          Text(tr('Пропадёт раньше, если все уже на месте.'), style: TextStyle(fontSize: 12)),
           const SizedBox(height: 8),
           OutlinedButton.icon(
             icon: Icon(point == null ? Icons.add_location_alt_outlined : Icons.check_circle_outline),
-            label: Text(point == null ? 'Отметить на карте' : 'На карте: ${point!.latitude.toStringAsFixed(4)}, ${point!.longitude.toStringAsFixed(4)}'),
+            label: Text(point == null ? tr('Отметить на карте') : trf('На карте: {0}, {1}', [point!.latitude.toStringAsFixed(4), point!.longitude.toStringAsFixed(4)])),
             onPressed: () async {
               final p = await Navigator.push<LatLng>(ctx, MaterialPageRoute(builder: (_) => MapPickerScreen(initial: point)));
               if (p != null) setD(() => point = p);
@@ -221,9 +222,9 @@ Future<void> editMeeting(BuildContext context, TripBundle b) async {
         ]),
         actions: [
           if (t.meetingText != null)
-            TextButton(onPressed: () => Navigator.pop(ctx, 'clear'), child: Text('Снять', style: TextStyle(color: Theme.of(ctx).colorScheme.error))),
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, 'ok'), child: const Text('Закрепить')),
+            TextButton(onPressed: () => Navigator.pop(ctx, 'clear'), child: Text(tr('Снять'), style: TextStyle(color: Theme.of(ctx).colorScheme.error))),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, 'ok'), child: Text(tr('Закрепить'))),
         ],
       ),
     ),
@@ -235,7 +236,7 @@ Future<void> editMeeting(BuildContext context, TripBundle b) async {
   if (ok != 'ok') return;
   var text = place.text.trim();
   if (text.isEmpty && point == null) return;
-  if (text.isEmpty) text = 'Точка на карте';
+  if (text.isEmpty) text = tr('Точка на карте');
   final hh = time.hour.toString().padLeft(2, '0');
   final mm = time.minute.toString().padLeft(2, '0');
   // время сбора — сегодня; если оно уже прошло больше чем на 12 часов — значит, завтра
@@ -306,21 +307,21 @@ class _MapTabState extends State<MapTab> with AutomaticKeepAliveClientMixin {
               const SizedBox(width: 10),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                  Text(t.meetingText == null ? 'Точка сбора не задана' : 'Сбор · ${t.meetingTime ?? ''}',
+                  Text(t.meetingText == null ? tr('Точка сбора не задана') : trf('Сбор · {0}', [t.meetingTime ?? '']),
                       style: TextStyle(fontWeight: FontWeight.w600, color: cs.primary)),
                   if (t.meetingText != null) Text(t.meetingText!, maxLines: 2, overflow: TextOverflow.ellipsis),
                   if (t.meetingText != null && meet == null)
-                    Text('без метки на карте', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                    Text(tr('без метки на карте'), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
                 ]),
               ),
               if (meet != null)
                 IconButton(
-                  tooltip: 'Маршрут',
+                  tooltip: tr('Маршрут'),
                   icon: const Icon(Icons.directions),
-                  onPressed: () => openInMaps(meet.latitude, meet.longitude, t.meetingText ?? 'Точка сбора'),
+                  onPressed: () => openInMaps(meet.latitude, meet.longitude, t.meetingText ?? tr('Точка сбора')),
                 ),
               IconButton(
-                tooltip: 'Изменить точку сбора',
+                tooltip: tr('Изменить точку сбора'),
                 icon: const Icon(Icons.edit_location_alt_outlined),
                 onPressed: () => editMeeting(context, widget.b),
               ),
@@ -333,7 +334,7 @@ class _MapTabState extends State<MapTab> with AutomaticKeepAliveClientMixin {
         top: 16,
         child: FloatingActionButton.small(
           heroTag: 'tabMyLoc',
-          tooltip: 'Где я',
+          tooltip: tr('Где я'),
           onPressed: () async {
             final me = _me ?? await myLocation(context);
             if (me == null) return;

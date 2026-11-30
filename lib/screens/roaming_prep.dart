@@ -1,3 +1,4 @@
+import 'package:roamly/i18n.dart';
 import 'package:flutter/material.dart';
 
 /// Чек-лист «Подготовить к роумингу». Автоматическая загрузка — в следующих сборках.
@@ -9,21 +10,21 @@ class RoamingPrepScreen extends StatefulWidget {
 
 class _RoamingPrepScreenState extends State<RoamingPrepScreen> {
   final _done = <int>{};
-  static const _items = [
-    ('Офлайн-карта региона', 'загрузка карт — в следующей сборке'),
-    ('Брони и билеты', 'добавьте их в план поездки'),
-    ('Курсы валют', 'пока вводятся вручную в трате'),
-    ('Участники и контакты', 'добавлены в поездку'),
-    ('Номера экстренных служб', 'в Европе — 112'),
-    ('Медкарта телефона', 'Medical ID / «Экстренная информация» в настройках телефона'),
-    ('Спутниковый SOS', 'проверьте, есть ли он на вашем телефоне'),
+  static final _items = [
+    (tr('Офлайн-карта региона'), tr('загрузка карт — в следующей сборке')),
+    (tr('Брони и билеты'), tr('добавьте их в план поездки')),
+    (tr('Курсы валют'), tr('пока вводятся вручную в трате')),
+    (tr('Участники и контакты'), tr('добавлены в поездку')),
+    (tr('Номера экстренных служб'), tr('в Европе — 112')),
+    (tr('Медкарта телефона'), tr('Medical ID / «Экстренная информация» в настройках телефона')),
+    (tr('Спутниковый SOS'), tr('проверьте, есть ли он на вашем телефоне')),
   ];
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Подготовить к роумингу')),
+      appBar: AppBar(title: Text(tr('Подготовить к роумингу'))),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -38,7 +39,7 @@ class _RoamingPrepScreenState extends State<RoamingPrepScreen> {
                 ),
                 const SizedBox(width: 16),
                 Expanded(
-                  child: Text('Готово ${_done.length} из ${_items.length}',
+                  child: Text(trf('Готово {0} из {1}', [_done.length, _items.length]),
                       style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
                 ),
               ]),

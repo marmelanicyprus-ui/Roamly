@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:roamly/i18n.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -19,6 +20,8 @@ import '../backup/backup_screen.dart' show BackupScreen;
 import 'avatar_edit.dart';
 import 'roaming_prep.dart';
 import 'trip.dart';
+
+const appVersion = '0.19.0';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -146,13 +149,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
   List<(String, String)> get _tabs {
     final base = <(String, String)>[
-      ('all', 'Все'),
-      ('trips', 'Поездки'),
-      ('groups', 'Группы'),
-      ('direct', 'Личные'),
+      ('all', tr('Все')),
+      ('trips', tr('Поездки')),
+      ('groups', tr('Группы')),
+      ('direct', tr('Личные')),
       for (final f in _folders) ('f:${f.id}', f.name),
-      ('requests', 'Запросы'),
-      ('archive', 'Архив'),
+      ('requests', tr('Запросы')),
+      ('archive', tr('Архив')),
     ];
     // пустые вкладки прячутся (кроме «Все», выбранной и своих папок — их видно всегда, даже пустые)
     return base.where((t) => t.$1 == 'all' || t.$1 == _tab || t.$1.startsWith('f:') || _rows.any((r) => _inTab(r, t.$1))).toList();
@@ -177,10 +180,10 @@ class _HomeScreenState extends State<HomeScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(title),
-        content: TextField(controller: c, autofocus: true, textCapitalization: TextCapitalization.sentences, decoration: const InputDecoration(hintText: 'Например, Семья')),
+        content: TextField(controller: c, autofocus: true, textCapitalization: TextCapitalization.sentences, decoration: InputDecoration(hintText: tr('Например, Семья'))),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('Сохранить')),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: Text(tr('Сохранить'))),
         ],
       ),
     );
@@ -188,7 +191,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _newFolder() async {
     if (!App.read(context).features.check(context, 'home.folders')) return;
-    final name = await _askName('Новая папка');
+    final name = await _askName(tr('Новая папка'));
     if (name == null || name.isEmpty) return;
     final f = _Folder(newId().substring(0, 8), name, {});
     setState(() {
@@ -214,9 +217,9 @@ class _HomeScreenState extends State<HomeScreen> {
           initialChildSize: 0.75,
           builder: (ctx, sc) => Column(children: [
             ListTile(
-              title: Text('Чаты в папке «${f.name}»', style: const TextStyle(fontWeight: FontWeight.w600)),
-              subtitle: const Text('Один чат может быть в нескольких папках'),
-              trailing: FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Готово (${sel.length})')),
+              title: Text(trf('Чаты в папке «{0}»', [f.name]), style: const TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: Text(tr('Один чат может быть в нескольких папках')),
+              trailing: FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(trf('Готово ({0})', [sel.length]))),
             ),
             Expanded(
               child: ListView(controller: sc, children: [
@@ -226,9 +229,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     onChanged: (v) => set(() => v == true ? sel.add(r.trip.id) : sel.remove(r.trip.id)),
                     secondary: chatIcon(r.trip, r.title, device: r.peerDevice, size: 40),
                     title: Text(r.title, overflow: TextOverflow.ellipsis),
-                    subtitle: Text(switch (r.trip.kind) { 1 => 'личный чат', 2 => 'группа', 3 => 'заметки', _ => 'поездка' }),
+                    subtitle: Text(switch (r.trip.kind) { 1 => tr('личный чат'), 2 => tr('группа'), 3 => tr('заметки'), _ => tr('поездка') }),
                   ),
-                if (rows.isEmpty) const ListTile(title: Text('Чатов пока нет')),
+                if (rows.isEmpty) ListTile(title: Text(tr('Чатов пока нет'))),
               ]),
             ),
           ]),
@@ -247,10 +250,10 @@ class _HomeScreenState extends State<HomeScreen> {
       showDragHandle: true,
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(title: Text('Папка «${f.name}»', style: const TextStyle(fontWeight: FontWeight.w600))),
+          ListTile(title: Text(trf('Папка «{0}»', [f.name]), style: const TextStyle(fontWeight: FontWeight.w600))),
           ListTile(
             leading: const Icon(Icons.playlist_add_check),
-            title: const Text('Добавить или убрать чаты'),
+            title: Text(tr('Добавить или убрать чаты')),
             onTap: () {
               Navigator.pop(ctx);
               _fillFolder(f);
@@ -258,10 +261,10 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           ListTile(
             leading: const Icon(Icons.edit_outlined),
-            title: const Text('Переименовать'),
+            title: Text(tr('Переименовать')),
             onTap: () async {
               Navigator.pop(ctx);
-              final n = await _askName('Название папки', f.name);
+              final n = await _askName(tr('Название папки'), f.name);
               if (n == null || n.isEmpty) return;
               setState(() => f.name = n);
               _saveFolders();
@@ -270,7 +273,7 @@ class _HomeScreenState extends State<HomeScreen> {
           if (i > 0)
             ListTile(
               leading: const Icon(Icons.arrow_back),
-              title: const Text('Сдвинуть левее'),
+              title: Text(tr('Сдвинуть левее')),
               onTap: () {
                 Navigator.pop(ctx);
                 setState(() => _folders.insert(i - 1, _folders.removeAt(i)));
@@ -280,7 +283,7 @@ class _HomeScreenState extends State<HomeScreen> {
           if (i < _folders.length - 1)
             ListTile(
               leading: const Icon(Icons.arrow_forward),
-              title: const Text('Сдвинуть правее'),
+              title: Text(tr('Сдвинуть правее')),
               onTap: () {
                 Navigator.pop(ctx);
                 setState(() => _folders.insert(i + 1, _folders.removeAt(i)));
@@ -289,8 +292,8 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ListTile(
             leading: const Icon(Icons.delete_outline),
-            title: const Text('Удалить папку'),
-            subtitle: const Text('Беседы останутся во «Все»'),
+            title: Text(tr('Удалить папку')),
+            subtitle: Text(tr('Беседы останутся во «Все»')),
             onTap: () {
               Navigator.pop(ctx);
               setState(() {
@@ -311,7 +314,7 @@ class _HomeScreenState extends State<HomeScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, set) => AlertDialog(
-          title: const Text('В папки'),
+          title: Text(tr('В папки')),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
             for (final f in _folders)
               CheckboxListTile(
@@ -325,16 +328,16 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             TextButton.icon(
               onPressed: () async {
-                final n = await _askName('Новая папка');
+                final n = await _askName(tr('Новая папка'));
                 if (n == null || n.isEmpty) return;
                 set(() => _folders.add(_Folder(newId().substring(0, 8), n, {id})));
                 setState(() {});
               },
               icon: const Icon(Icons.create_new_folder_outlined),
-              label: const Text('Новая папка'),
+              label: Text(tr('Новая папка')),
             ),
           ]),
-          actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Готово'))],
+          actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Готово')))],
         ),
       ),
     );
@@ -358,7 +361,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ListTile(title: Text(r.title, style: const TextStyle(fontWeight: FontWeight.w600))),
             ListTile(
               leading: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined),
-              title: Text(pinned ? 'Открепить' : 'Закрепить наверху'),
+              title: Text(pinned ? tr('Открепить') : tr('Закрепить наверху')),
               onTap: () {
                 Navigator.pop(ctx);
                 if (!pinned && !s.features.check(context, 'home.favorites')) return;
@@ -368,7 +371,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             ListTile(
               leading: Icon(fav ? Icons.star : Icons.star_outline),
-              title: Text(fav ? 'Убрать из избранного' : 'В избранное (кружок сверху)'),
+              title: Text(fav ? tr('Убрать из избранного') : tr('В избранное (кружок сверху)')),
               onTap: () {
                 Navigator.pop(ctx);
                 if (!fav && !s.features.check(context, 'home.favorites')) return;
@@ -378,7 +381,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             ListTile(
               leading: const Icon(Icons.folder_outlined),
-              title: Text(_folders.isEmpty ? 'В папку…' : 'Папки: ${_folders.where((f) => f.trips.contains(id)).map((f) => f.name).join(', ').ifEmpty('нет')}'),
+              title: Text(_folders.isEmpty ? tr('В папку…') : trf('Папки: {0}', [_folders.where((f) => f.trips.contains(id)).map((f) => f.name).join(', ').ifEmpty('нет')])),
               onTap: () {
                 Navigator.pop(ctx);
                 if (!s.features.check(context, 'home.folders')) return;
@@ -388,7 +391,7 @@ class _HomeScreenState extends State<HomeScreen> {
             if (!r.trip.isNotes)
               ListTile(
                 leading: Icon(muted ? Icons.notifications_outlined : Icons.notifications_off_outlined),
-                title: Text(muted ? 'Включить звук' : 'Без звука'),
+                title: Text(muted ? tr('Включить звук') : tr('Без звука')),
                 onTap: () async {
                   Navigator.pop(ctx);
                   await _repo.setMuted(id, !muted);
@@ -397,7 +400,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ListTile(
               leading: Icon(r.trip.archived ? Icons.unarchive_outlined : Icons.archive_outlined),
-              title: Text(r.trip.archived ? 'Вернуть из архива' : 'В архив'),
+              title: Text(r.trip.archived ? tr('Вернуть из архива') : tr('В архив')),
               onTap: () {
                 Navigator.pop(ctx);
                 r.trip.archived = !r.trip.archived;
@@ -406,7 +409,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             ListTile(
               leading: Icon(Icons.delete_outline, color: Theme.of(ctx).colorScheme.error),
-              title: Text(r.trip.isNotes ? 'Очистить заметки' : 'Удалить', style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+              title: Text(r.trip.isNotes ? tr('Очистить заметки') : tr('Удалить'), style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
               onTap: () {
                 Navigator.pop(ctx);
                 _delete(r);
@@ -424,16 +427,16 @@ class _HomeScreenState extends State<HomeScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(notes ? 'Очистить «Мои заметки»?' : 'Удалить «${r.title}»?'),
+        title: Text(notes ? tr('Очистить «Мои заметки»?') : trf('Удалить «{0}»?', [r.title])),
         content: Text(notes
-            ? 'Все заметки, фото и файлы в них удалятся с этого телефона.'
-            : 'Переписка, фото и файлы удалятся с этого телефона. У остальных участников всё останется.'),
+            ? tr('Все заметки, фото и файлы в них удалятся с этого телефона.')
+            : tr('Переписка, фото и файлы удалятся с этого телефона. У остальных участников всё останется.')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Theme.of(ctx).colorScheme.error),
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text(notes ? 'Очистить' : 'Удалить'),
+            child: Text(notes ? tr('Очистить') : tr('Удалить')),
           ),
         ],
       ),
@@ -476,18 +479,18 @@ class _HomeScreenState extends State<HomeScreen> {
         for (final e in _invites.entries)
           ListTile(
             leading: Icon(e.value['kind'] == 2 ? Icons.groups_2_outlined : Icons.luggage_outlined, color: cs.onPrimaryContainer),
-            title: Text('${e.value['from'] ?? ''} приглашает в «${e.value['name'] ?? ''}»',
+            title: Text(trf('{0} приглашает в «{1}»', [e.value['from'] ?? '', e.value['name'] ?? '']),
                 style: TextStyle(color: cs.onPrimaryContainer, fontWeight: FontWeight.w600)),
-            subtitle: Text('${e.value['kind'] == 2 ? 'группа' : 'поездка'} · ${e.value['count'] ?? '?'} участников',
+            subtitle: Text(trf('{0} · {1} участников', [e.value['kind'] == 2 ? 'группа' : 'поездка', e.value['count'] ?? '?']),
                 style: TextStyle(color: cs.onPrimaryContainer)),
             trailing: Wrap(spacing: 2, children: [
               IconButton(
-                tooltip: 'Отклонить',
+                tooltip: tr('Отклонить'),
                 icon: Icon(Icons.close, color: cs.error),
                 onPressed: () => d.declineInvite(e.key),
               ),
               IconButton.filled(
-                tooltip: 'Принять',
+                tooltip: tr('Принять'),
                 icon: const Icon(Icons.check),
                 onPressed: () async {
                   final id = await d.acceptInvite(e.key);
@@ -521,14 +524,14 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         actions: [
-          IconButton(tooltip: 'Поиск', icon: Icon(_search == null ? Icons.search : Icons.search_off), onPressed: () => setState(() => _search = _search == null ? '' : null)),
-          IconButton(tooltip: 'Мои заметки', icon: const Icon(Icons.bookmark_outline), onPressed: _openNotes),
+          IconButton(tooltip: tr('Поиск'), icon: Icon(_search == null ? Icons.search : Icons.search_off), onPressed: () => setState(() => _search = _search == null ? '' : null)),
+          IconButton(tooltip: tr('Мои заметки'), icon: const Icon(Icons.bookmark_outline), onPressed: _openNotes),
           IconButton(
-            tooltip: 'Контакты',
+            tooltip: tr('Контакты'),
             icon: const Icon(Icons.people_outline),
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ContactsScreen())),
           ),
-          IconButton(tooltip: 'Присоединиться по QR', icon: const Icon(Icons.qr_code_scanner), onPressed: _join),
+          IconButton(tooltip: tr('Присоединиться по QR'), icon: const Icon(Icons.qr_code_scanner), onPressed: _join),
         ],
       ),
       body: Column(
@@ -541,7 +544,7 @@ class _HomeScreenState extends State<HomeScreen> {
               child: TextField(
                 autofocus: true,
                 decoration: InputDecoration(
-                  hintText: 'Поиск по чатам и сообщениям',
+                  hintText: tr('Поиск по чатам и сообщениям'),
                   prefixIcon: const Icon(Icons.search),
                   filled: true,
                   fillColor: cs.surfaceContainerHighest,
@@ -557,12 +560,12 @@ class _HomeScreenState extends State<HomeScreen> {
               child: ListTile(
                 dense: true,
                 leading: Icon(s.net.roaming ? Icons.public : Icons.wifi_tethering, color: cs.onSecondaryContainer),
-                title: Text(s.net.roaming ? 'Вы в роуминге. Включить «Экономный»?' : 'Вы раздаёте интернет. Включить «Экономный»?',
+                title: Text(s.net.roaming ? tr('Вы в роуминге. Включить «Экономный»?') : tr('Вы раздаёте интернет. Включить «Экономный»?'),
                     style: TextStyle(color: cs.onSecondaryContainer)),
-                subtitle: s.net.hotspot ? Text('У подключённых к вам Roamly экономит сам', style: TextStyle(color: cs.onSecondaryContainer)) : null,
+                subtitle: s.net.hotspot ? Text(tr('У подключённых к вам Roamly экономит сам'), style: TextStyle(color: cs.onSecondaryContainer)) : null,
                 trailing: Wrap(children: [
-                  TextButton(onPressed: () => setState(() => _netHintClosed = true), child: const Text('Нет')),
-                  FilledButton(onPressed: () => s.setTraffic(TrafficMode.economy), child: const Text('Включить')),
+                  TextButton(onPressed: () => setState(() => _netHintClosed = true), child: Text(tr('Нет'))),
+                  FilledButton(onPressed: () => s.setTraffic(TrafficMode.economy), child: Text(tr('Включить'))),
                 ]),
               ),
             ),
@@ -609,11 +612,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     padding: const EdgeInsets.only(right: 8),
                     child: ActionChip(
                       avatar: const Icon(Icons.playlist_add_check, size: 18),
-                      label: const Text('Чаты в папке'),
+                      label: Text(tr('Чаты в папке')),
                       onPressed: () => _fillFolder(_folders.firstWhere((f) => 'f:${f.id}' == _tab)),
                     ),
                   ),
-                ActionChip(avatar: const Icon(Icons.create_new_folder_outlined, size: 18), label: const Text('Папка'), onPressed: _newFolder),
+                ActionChip(avatar: const Icon(Icons.create_new_folder_outlined, size: 18), label: Text(tr('Папка')), onPressed: _newFolder),
               ],
             ),
           ),
@@ -628,21 +631,21 @@ class _HomeScreenState extends State<HomeScreen> {
                                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                                   Icon(Icons.folder_open_outlined, size: 48, color: cs.onSurfaceVariant),
                                   const SizedBox(height: 8),
-                                  Text('В папке пока нет чатов', style: TextStyle(color: cs.onSurfaceVariant)),
+                                  Text(tr('В папке пока нет чатов'), style: TextStyle(color: cs.onSurfaceVariant)),
                                   const SizedBox(height: 12),
                                   FilledButton.icon(
                                     onPressed: () => _fillFolder(_folders.firstWhere((f) => 'f:${f.id}' == _tab)),
                                     icon: const Icon(Icons.add),
-                                    label: const Text('Добавить чаты'),
+                                    label: Text(tr('Добавить чаты')),
                                   ),
                                   const SizedBox(height: 6),
-                                  OutlinedButton.icon(onPressed: _choose, icon: const Icon(Icons.edit_outlined), label: const Text('Создать чат здесь')),
+                                  OutlinedButton.icon(onPressed: _choose, icon: const Icon(Icons.edit_outlined), label: Text(tr('Создать чат здесь'))),
                                   const SizedBox(height: 8),
-                                  Text('Долгое нажатие на папку — переименовать, удалить, порядок',
+                                  Text(tr('Долгое нажатие на папку — переименовать, удалить, порядок'),
                                       style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
                                 ]),
                               )
-                            : Center(child: Text('Здесь пусто', style: TextStyle(color: cs.onSurfaceVariant))))
+                            : Center(child: Text(tr('Здесь пусто'), style: TextStyle(color: cs.onSurfaceVariant))))
                     : ReorderableListView.builder(
                         buildDefaultDragHandles: false,
                         padding: const EdgeInsets.only(bottom: 96),
@@ -678,7 +681,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                   child: Row(mainAxisSize: MainAxisSize.min, children: [
                                     Icon(r.trip.archived ? Icons.unarchive_outlined : Icons.archive_outlined, color: cs.onPrimary),
                                     const SizedBox(width: 8),
-                                    Text(r.trip.archived ? 'Из архива' : 'В архив', style: TextStyle(color: cs.onPrimary)),
+                                    Text(r.trip.archived ? tr('Из архива') : tr('В архив'), style: TextStyle(color: cs.onPrimary)),
                                   ]),
                                 ),
                                 confirmDismiss: (_) async {
@@ -708,7 +711,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ? null
           : FloatingActionButton(
               onPressed: _choose,
-              tooltip: 'Новая беседа',
+              tooltip: tr('Новая беседа'),
               child: const Icon(Icons.edit_outlined),
             ),
     );
@@ -732,8 +735,8 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
             leading: const Icon(Icons.luggage_outlined),
-            title: const Text('Новая поездка'),
-            subtitle: const Text('Даты, маршрут, карта, траты; люди — из групп, контактов или по QR'),
+            title: Text(tr('Новая поездка')),
+            subtitle: Text(tr('Даты, маршрут, карта, траты; люди — из групп, контактов или по QR')),
             onTap: () {
               Navigator.pop(ctx);
               _create();
@@ -741,8 +744,8 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           ListTile(
             leading: const Icon(Icons.groups_2_outlined),
-            title: const Text('Новая группа'),
-            subtitle: const Text('Постоянная: семья, друзья, команда — чат, фото, звонки'),
+            title: Text(tr('Новая группа')),
+            subtitle: Text(tr('Постоянная: семья, друзья, команда — чат, фото, звонки')),
             onTap: () {
               Navigator.pop(ctx);
               _newGroup();
@@ -750,8 +753,8 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           ListTile(
             leading: const Icon(Icons.person_outline),
-            title: const Text('Написать лично'),
-            subtitle: const Text('Из контактов или пригласить в Roamly'),
+            title: Text(tr('Написать лично')),
+            subtitle: Text(tr('Из контактов или пригласить в Roamly')),
             onTap: () {
               Navigator.pop(ctx);
               _createHere(() => Navigator.push(context, MaterialPageRoute(builder: (_) => const ContactsScreen())));
@@ -759,7 +762,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           ListTile(
             leading: const Icon(Icons.qr_code_scanner),
-            title: const Text('Присоединиться по QR'),
+            title: Text(tr('Присоединиться по QR')),
             onTap: () {
               Navigator.pop(ctx);
               _join();
@@ -819,16 +822,16 @@ class _ForceBanner extends StatelessWidget {
       color: cs.errorContainer,
       child: ListTile(
         leading: Icon(blocked ? Icons.block : Icons.system_update, color: cs.onErrorContainer),
-        title: Text(blocked ? 'Телефон заблокирован администрацией Roamly' : 'Эта версия устарела — обновите приложение',
+        title: Text(blocked ? tr('Телефон заблокирован администрацией Roamly') : tr('Эта версия устарела — обновите приложение'),
             style: TextStyle(color: cs.onErrorContainer, fontWeight: FontWeight.w600)),
-        subtitle: blocked ? Text('Связь через сервер отключена. Рядом по-прежнему работает.', style: TextStyle(color: cs.onErrorContainer)) : null,
+        subtitle: blocked ? Text(tr('Связь через сервер отключена. Рядом по-прежнему работает.'), style: TextStyle(color: cs.onErrorContainer)) : null,
         trailing: blocked
             ? null
             : FilledButton(
                 onPressed: () async {
                   if (await updater.check(force: true)) updater.install();
                 },
-                child: const Text('Обновить'),
+                child: Text(tr('Обновить')),
               ),
       ),
     );
@@ -848,23 +851,23 @@ class _Empty extends StatelessWidget {
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Icon(Icons.luggage_outlined, size: 56, color: cs.onSurfaceVariant),
           const SizedBox(height: 12),
-          const Text('Поездок пока нет', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+          Text(tr('Поездок пока нет'), style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
           const SizedBox(height: 6),
-          Text('Создайте свою или присоединитесь к поездке друзей — всё работает и без интернета.',
+          Text(tr('Создайте свою или присоединитесь к поездке друзей — всё работает и без интернета.'),
               textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
           const SizedBox(height: 24),
           FilledButton.icon(
             style: FilledButton.styleFrom(minimumSize: const Size(260, 50)),
             onPressed: onCreate,
             icon: const Icon(Icons.add),
-            label: const Text('Создать поездку'),
+            label: Text(tr('Создать поездку')),
           ),
           const SizedBox(height: 12),
           OutlinedButton.icon(
             style: OutlinedButton.styleFrom(minimumSize: const Size(260, 50)),
             onPressed: onJoin,
             icon: const Icon(Icons.qr_code_scanner),
-            label: const Text('Присоединиться по QR'),
+            label: Text(tr('Присоединиться по QR')),
           ),
         ]),
       ),
@@ -873,8 +876,8 @@ class _Empty extends StatelessWidget {
 }
 
 String dateRange(DateTime a, DateTime b) {
-  final d = DateFormat('d', 'ru');
-  final dm = DateFormat('d MMM', 'ru');
+  final d = DateFormat('d', lang);
+  final dm = DateFormat('d MMM', lang);
   if (a.year == b.year && a.month == b.month) return '${d.format(a)}–${dm.format(b)}';
   return '${dm.format(a)} – ${dm.format(b)}';
 }
@@ -897,18 +900,18 @@ class _TripTile extends StatelessWidget {
         ? ''
         : DateUtils.isSameDay(last.created, DateTime.now())
             ? DateFormat('HH:mm').format(last.created)
-            : DateFormat('d MMM', 'ru').format(last.created);
+            : DateFormat('d MMM', lang).format(last.created);
     final String? info = switch (t.kind) {
-      0 => '${dateRange(t.start, t.end)} · ${switch (t.phase) {
+      0 => trf('{0} · {1} · {2} уч.', [dateRange(t.start, t.end), switch (t.phase) {
           'active' => 'идёт',
           'upcoming' => 'через ${t.start.difference(DateTime.now()).inDays + 1} дн.',
           'past' => 'завершена',
           _ => 'в архиве',
-        }} · ${row.members} уч.',
-      2 => 'группа · ${row.members} уч.',
+        }, row.members]),
+      2 => trf('группа · {0} уч.', [row.members]),
       _ => null,
     };
-    final near = nearby > 0 ? 'рядом $nearby' : null;
+    final near = nearby > 0 ? trf('рядом {0}', [nearby]) : null;
     final infoLine = [if (info != null) info, if (near != null) near].join(' · ');
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -922,7 +925,7 @@ class _TripTile extends StatelessWidget {
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             if (infoLine.isNotEmpty) Text(infoLine, style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
-            Text(last?.text ?? (t.isDirect ? 'Личный чат' : ''), maxLines: 1, overflow: TextOverflow.ellipsis,
+            Text(last?.text ?? (t.isDirect ? tr('Личный чат') : ''), maxLines: 1, overflow: TextOverflow.ellipsis,
                 style: TextStyle(color: cs.onSurface.withValues(alpha: 0.75))),
           ]),
         ),
@@ -970,12 +973,12 @@ class _Menu extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               Text(s.myName, style: TextStyle(color: cs.onPrimary, fontSize: 17, fontWeight: FontWeight.w600)),
-              Text(s.features.mePremium ? 'Premium' : 'Free · тестовая сборка', style: TextStyle(color: cs.onPrimary.withValues(alpha: 0.8), fontSize: 13)),
+              Text(s.features.mePremium ? 'Premium' : tr('Free · тестовая сборка'), style: TextStyle(color: cs.onPrimary.withValues(alpha: 0.8), fontSize: 13)),
             ]),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-            child: Text('Режим трафика', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
+            child: Text(tr('Режим трафика'), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -993,9 +996,9 @@ class _Menu extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
             child: Text(
               switch (s.traffic) {
-                TrafficMode.normal => 'Всё приходит само.',
-                TrafficMode.economy => 'Само — сообщения, траты, места, голосовые, превью. Фото в хорошем качестве, видео и файлы — по нажатию. Карты и обновления — только в бесплатном Wi‑Fi.',
-                TrafficMode.offline => 'Интернет не тратится совсем: только телефоны рядом.',
+                TrafficMode.normal => tr('Всё приходит само.'),
+                TrafficMode.economy => tr('Само — сообщения, траты, места, голосовые, превью. Фото в хорошем качестве, видео и файлы — по нажатию. Карты и обновления — только в бесплатном Wi‑Fi.'),
+                TrafficMode.offline => tr('Интернет не тратится совсем: только телефоны рядом.'),
               },
               style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
             ),
@@ -1005,26 +1008,26 @@ class _Menu extends StatelessWidget {
               dense: true,
               value: s.saveOnMetered,
               onChanged: s.setSaveOnMetered,
-              title: const Text('Экономить в мобильной сети и на раздаче'),
-              subtitle: Text(s.economyNow ? 'Сейчас экономим: ${s.trafficLabel.replaceFirst('Экономный · ', '')}' : 'Сейчас бесплатная сеть'),
+              title: Text(tr('Экономить в мобильной сети и на раздаче')),
+              subtitle: Text(s.economyNow ? trf('Сейчас экономим: {0}', [s.trafficLabel.replaceFirst('Экономный · ', '')]) : tr('Сейчас бесплатная сеть')),
             ),
           if (s.net.wifi && s.net.ssid != null)
             CheckboxListTile(
               dense: true,
               value: s.meteredSsids.contains(s.net.ssid),
               onChanged: (v) => s.markSsid(s.net.ssid!, v ?? false),
-              title: Text('«${s.net.ssid}» — раздача с телефона'),
-              subtitle: const Text('Отметьте, если телефон не понял сам'),
+              title: Text(trf('«{0}» — раздача с телефона', [s.net.ssid])),
+              subtitle: Text(tr('Отметьте, если телефон не понял сам')),
             ),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
-            child: Text('Roamly за сегодня: ${(TrafficMeter.today / 1048576).toStringAsFixed(1)} МБ (без карт и звонков)',
+            child: Text(trf('Roamly за сегодня: {0} МБ (без карт и звонков)', [(TrafficMeter.today / 1048576).toStringAsFixed(1)]),
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           ),
           const Divider(height: 24),
           ListTile(
             leading: const Icon(Icons.download_for_offline_outlined),
-            title: const Text('Подготовить к роумингу'),
+            title: Text(tr('Подготовить к роумингу')),
             onTap: () {
               Navigator.pop(context);
               Navigator.push(context, MaterialPageRoute(builder: (_) => const RoamingPrepScreen()));
@@ -1036,11 +1039,11 @@ class _Menu extends StatelessWidget {
               final u = s.updater;
               return ListTile(
                 leading: const Icon(Icons.system_update_outlined),
-                title: const Text('Проверить обновления'),
+                title: Text(tr('Проверить обновления')),
                 subtitle: Text(u.error ??
                     (u.available != null
-                        ? 'Есть версия ${u.available!.version}'
-                        : (u.current.isEmpty ? 'Установлена 0.18.0' : 'Установлена ${u.current} — последняя'))),
+                        ? trf('Есть версия {0}', [u.available!.version])
+                        : (u.current.isEmpty ? trf('Установлена {0}', [appVersion]) : trf('Установлена {0} — последняя', [u.current])))),
                 onTap: () async {
                   final has = await u.check(force: true);
                   if (has) {
@@ -1053,11 +1056,11 @@ class _Menu extends StatelessWidget {
           ),
           ListTile(
             leading: const Icon(Icons.dark_mode_outlined),
-            title: const Text('Тема'),
+            title: Text(tr('Тема')),
             subtitle: Text(switch (s.themeMode) {
-              ThemeMode.light => 'Светлая',
-              ThemeMode.dark => 'Тёмная',
-              ThemeMode.system => 'Как в системе',
+              ThemeMode.light => tr('Светлая'),
+              ThemeMode.dark => tr('Тёмная'),
+              ThemeMode.system => tr('Как в системе'),
             }),
             onTap: () {
               final next = ThemeMode.values[(s.themeMode.index + 1) % 3];
@@ -1065,19 +1068,43 @@ class _Menu extends StatelessWidget {
             },
           ),
           ListTile(
+            leading: const Icon(Icons.language),
+            title: const Text('Язык · Language'),
+            subtitle: Text(languages[lang] ?? lang),
+            onTap: () async {
+              final v = await showDialog<String>(
+                context: context,
+                builder: (ctx) => SimpleDialog(
+                  title: const Text('Язык · Language'),
+                  children: [
+                    for (final e in languages.entries)
+                      SimpleDialogOption(
+                        onPressed: () => Navigator.pop(ctx, e.key),
+                        child: Row(children: [
+                          Expanded(child: Text(e.value)),
+                          if (e.key == lang) const Icon(Icons.check, size: 18),
+                        ]),
+                      ),
+                  ],
+                ),
+              );
+              if (v != null) await s.setLang(v);
+            },
+          ),
+          ListTile(
             leading: const Icon(Icons.person_outline),
-            title: const Text('Моё имя'),
+            title: Text(tr('Моё имя')),
             subtitle: Text(s.myName),
             onTap: () async {
               final c = TextEditingController(text: s.myName);
               final v = await showDialog<String>(
                 context: context,
                 builder: (ctx) => AlertDialog(
-                  title: const Text('Моё имя'),
+                  title: Text(tr('Моё имя')),
                   content: TextField(controller: c, autofocus: true),
                   actions: [
-                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-                    FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Сохранить')),
+                    TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
+                    FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: Text(tr('Сохранить'))),
                   ],
                 ),
               );
@@ -1086,13 +1113,13 @@ class _Menu extends StatelessWidget {
           ),
           ListTile(
             leading: const Icon(Icons.account_circle_outlined),
-            title: const Text('Аватарка'),
+            title: Text(tr('Аватарка')),
             onTap: () => editAvatar(context),
           ),
           ListTile(
             leading: const Icon(Icons.backup_outlined),
-            title: const Text('Копия и перенос'),
-            subtitle: const Text('Резервная копия, новый телефон'),
+            title: Text(tr('Копия и перенос')),
+            subtitle: Text(tr('Резервная копия, новый телефон')),
             onTap: () {
               Navigator.pop(context);
               Navigator.push(context, MaterialPageRoute(builder: (_) => const BackupScreen()));
@@ -1100,8 +1127,8 @@ class _Menu extends StatelessWidget {
           ),
           ListTile(
             leading: const Icon(Icons.folder_shared_outlined),
-            title: const Text('Мои документы'),
-            subtitle: const Text('Только на этом телефоне'),
+            title: Text(tr('Мои документы')),
+            subtitle: Text(tr('Только на этом телефоне')),
             onTap: () {
               Navigator.pop(context);
               Navigator.push(context, MaterialPageRoute(builder: (_) => const MyDocsScreen()));
@@ -1109,18 +1136,18 @@ class _Menu extends StatelessWidget {
           ),
           ListTile(
             leading: const Icon(Icons.badge_outlined),
-            title: const Text('Мой ID'),
+            title: Text(tr('Мой ID')),
             subtitle: Text(s.repo.deviceId, style: const TextStyle(fontSize: 12)),
             trailing: const Icon(Icons.copy, size: 18),
             onTap: () {
               Clipboard.setData(ClipboardData(text: s.repo.deviceId));
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('ID скопирован — его спросит поддержка')));
+              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('ID скопирован — его спросит поддержка'))));
             },
           ),
           const Divider(height: 24),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-            child: Text('Roamly offline 0.18.0 · данные на телефонах, сервер только передаёт',
+            child: Text(trf('Roamly offline {0} · данные на телефонах, сервер только передаёт', [appVersion]),
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           ),
         ],
@@ -1152,7 +1179,7 @@ class _UpdateBanner extends StatelessWidget {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('Доступна версия ${u.version}${u.size > 0 ? ' · ${(u.size / 1024 / 1024).round()} МБ' : ''}',
+                    Text(trf('Доступна версия {0}{1}', [u.version, u.size > 0 ? ' · ${(u.size / 1024 / 1024).round()} МБ' : '']),
                         style: TextStyle(fontWeight: FontWeight.w600, color: cs.onPrimaryContainer)),
                     if (u.notes.isNotEmpty)
                       Text(u.notes, maxLines: 2, overflow: TextOverflow.ellipsis,
@@ -1162,15 +1189,15 @@ class _UpdateBanner extends StatelessWidget {
                   ]),
                 ),
                 if (p == null && !updater.installing) ...[
-                  TextButton(onPressed: updater.later, child: const Text('Позже')),
-                  FilledButton(onPressed: updater.install, child: const Text('Обновить')),
+                  TextButton(onPressed: updater.later, child: Text(tr('Позже'))),
+                  FilledButton(onPressed: updater.install, child: Text(tr('Обновить'))),
                 ],
               ]),
               if (p != null) ...[
                 const SizedBox(height: 8),
                 LinearProgressIndicator(value: p == 0 ? null : p),
                 const SizedBox(height: 4),
-                Text('Скачивается ${(p * 100).round()}% — потом Android спросит «Установить?»',
+                Text(trf('Скачивается {0}% — потом Android спросит «Установить?»', [(p * 100).round()]),
                     style: TextStyle(fontSize: 12, color: cs.onPrimaryContainer)),
               ],
             ]),

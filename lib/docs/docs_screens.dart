@@ -1,4 +1,5 @@
 // Экраны документов (ТЗ 6.13): «Мои документы», «Документы для гида» (участник), «Документы участников» (гид).
+import 'package:roamly/i18n.dart';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -14,8 +15,8 @@ import '../data.dart';
 import '../media/media_service.dart' show formatSize;
 import 'docs_service.dart';
 
-final _d = DateFormat('d MMM y', 'ru');
-final _dt = DateFormat('d MMM HH:mm', 'ru');
+DateFormat get _d => DateFormat('d MMM y', lang);
+DateFormat get _dt => DateFormat('d MMM HH:mm', lang);
 
 /// Выбрать файл документа: фото с камеры, из галереи или PDF/файл.
 Future<String?> pickDocFile(BuildContext context) async {
@@ -24,16 +25,16 @@ Future<String?> pickDocFile(BuildContext context) async {
     showDragHandle: true,
     builder: (ctx) => SafeArea(
       child: Column(mainAxisSize: MainAxisSize.min, children: [
-        ListTile(leading: const Icon(Icons.photo_camera_outlined), title: const Text('Сфотографировать'), onTap: () => Navigator.pop(ctx, 'c')),
-        ListTile(leading: const Icon(Icons.photo_library_outlined), title: const Text('Из галереи'), onTap: () => Navigator.pop(ctx, 'g')),
-        ListTile(leading: const Icon(Icons.picture_as_pdf_outlined), title: const Text('PDF или другой файл'), onTap: () => Navigator.pop(ctx, 'f')),
+        ListTile(leading: const Icon(Icons.photo_camera_outlined), title: Text(tr('Сфотографировать')), onTap: () => Navigator.pop(ctx, 'c')),
+        ListTile(leading: const Icon(Icons.photo_library_outlined), title: Text(tr('Из галереи')), onTap: () => Navigator.pop(ctx, 'g')),
+        ListTile(leading: const Icon(Icons.picture_as_pdf_outlined), title: Text(tr('PDF или другой файл')), onTap: () => Navigator.pop(ctx, 'f')),
       ]),
     ),
   );
   if (src == null) return null;
   if (src == 'f') {
-    final f = await openFile(acceptedTypeGroups: const [
-      XTypeGroup(label: 'Документы', extensions: ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic']),
+    final f = await openFile(acceptedTypeGroups: [
+      XTypeGroup(label: tr('Документы'), extensions: ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic']),
     ]);
     return f?.path;
   }
@@ -78,15 +79,15 @@ class _MyDocsScreenState extends State<MyDocsScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, set) => AlertDialog(
-          title: const Text('Документ'),
+          title: Text(tr('Документ')),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
-            TextField(controller: name, autofocus: true, decoration: const InputDecoration(labelText: 'Название', hintText: 'Паспорт, виза, билет на паром…')),
+            TextField(controller: name, autofocus: true, decoration: InputDecoration(labelText: tr('Название'), hintText: tr('Паспорт, виза, билет на паром…'))),
             const SizedBox(height: 12),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.event_outlined),
-              title: Text(expires > 0 ? 'Действует до ${_d.format(DateTime.fromMillisecondsSinceEpoch(expires))}' : 'Срок действия — не указан'),
-              subtitle: const Text('Предупредим, если истекает до конца поездки или меньше чем через 6 месяцев после'),
+              title: Text(expires > 0 ? trf('Действует до {0}', [_d.format(DateTime.fromMillisecondsSinceEpoch(expires))]) : tr('Срок действия — не указан')),
+              subtitle: Text(tr('Предупредим, если истекает до конца поездки или меньше чем через 6 месяцев после')),
               onTap: () async {
                 final now = DateTime.now();
                 final v = await showDatePicker(
@@ -101,8 +102,8 @@ class _MyDocsScreenState extends State<MyDocsScreen> {
             ),
           ]),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Сохранить')),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Сохранить'))),
           ],
         ),
       ),
@@ -123,10 +124,10 @@ class _MyDocsScreenState extends State<MyDocsScreen> {
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(title: Text(d.name, style: const TextStyle(fontWeight: FontWeight.w600))),
-          ListTile(leading: const Icon(Icons.visibility_outlined), title: const Text('Открыть'), onTap: () => Navigator.pop(ctx, 'open')),
-          ListTile(leading: const Icon(Icons.edit_outlined), title: const Text('Название и срок действия'), onTap: () => Navigator.pop(ctx, 'edit')),
-          ListTile(leading: const Icon(Icons.swap_horiz), title: const Text('Заменить файл'), onTap: () => Navigator.pop(ctx, 'replace')),
-          ListTile(leading: const Icon(Icons.delete_outline), title: const Text('Удалить'), onTap: () => Navigator.pop(ctx, 'del')),
+          ListTile(leading: const Icon(Icons.visibility_outlined), title: Text(tr('Открыть')), onTap: () => Navigator.pop(ctx, 'open')),
+          ListTile(leading: const Icon(Icons.edit_outlined), title: Text(tr('Название и срок действия')), onTap: () => Navigator.pop(ctx, 'edit')),
+          ListTile(leading: const Icon(Icons.swap_horiz), title: Text(tr('Заменить файл')), onTap: () => Navigator.pop(ctx, 'replace')),
+          ListTile(leading: const Icon(Icons.delete_outline), title: Text(tr('Удалить')), onTap: () => Navigator.pop(ctx, 'del')),
         ]),
       ),
     );
@@ -145,11 +146,11 @@ class _MyDocsScreenState extends State<MyDocsScreen> {
         final ok = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
-            title: Text('Удалить «${d.name}»?'),
-            content: const Text('Документ удалится с телефона и у гидов, которым вы его отправляли.'),
+            title: Text(trf('Удалить «{0}»?', [d.name])),
+            content: Text(tr('Документ удалится с телефона и у гидов, которым вы его отправляли.')),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Удалить')),
+              TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Удалить'))),
             ],
           ),
         );
@@ -164,14 +165,13 @@ class _MyDocsScreenState extends State<MyDocsScreen> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Мои документы')),
-      floatingActionButton: FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.add), label: const Text('Документ')),
+      appBar: AppBar(title: Text(tr('Мои документы'))),
+      floatingActionButton: FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.add), label: Text(tr('Документ'))),
       body: _docs.isEmpty
-          ? const Center(
+          ? Center(
               child: Padding(
                 padding: EdgeInsets.all(32),
-                child: Text('Паспорт, виза, страховка, билеты.\nДокументы хранятся только на этом телефоне — сервер их не видит.\n'
-                    'Гиду поездки можно отправить нужные: меню поездки → «Документы для гида».', textAlign: TextAlign.center),
+                child: Text(tr('Паспорт, виза, страховка, билеты.\nДокументы хранятся только на этом телефоне — сервер их не видит.\nГиду поездки можно отправить нужные: меню поездки → «Документы для гида».'), textAlign: TextAlign.center),
               ),
             )
           : ListView(padding: const EdgeInsets.only(bottom: 90), children: [
@@ -181,7 +181,7 @@ class _MyDocsScreenState extends State<MyDocsScreen> {
                   title: Text(d.name),
                   subtitle: Text([
                     formatSize(d.size),
-                    if (d.expires > 0) 'до ${_d.format(DateTime.fromMillisecondsSinceEpoch(d.expires))}',
+                    if (d.expires > 0) trf('до {0}', [_d.format(DateTime.fromMillisecondsSinceEpoch(d.expires))]),
                   ].join(' · ')),
                   trailing: d.expires > 0 && DateTime.fromMillisecondsSinceEpoch(d.expires).isBefore(DateTime.now().add(const Duration(days: 183)))
                       ? Icon(Icons.warning_amber_rounded, color: cs.error)
@@ -189,9 +189,9 @@ class _MyDocsScreenState extends State<MyDocsScreen> {
                   onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DocViewer(title: d.name, path: d.path, pdf: d.path.toLowerCase().endsWith('.pdf')))),
                   onLongPress: () => _menu(d),
                 ),
-              const Padding(
+              Padding(
                 padding: EdgeInsets.all(16),
-                child: Text('Долгое нажатие — переименовать, указать срок действия, заменить или удалить.', style: TextStyle(fontSize: 12)),
+                child: Text(tr('Долгое нажатие — переименовать, указать срок действия, заменить или удалить.'), style: TextStyle(fontSize: 12)),
               ),
             ]),
     );
@@ -241,7 +241,7 @@ class _DocViewerState extends State<DocViewer> {
       }
       if (mounted) setState(() => _pages = out);
     } catch (e) {
-      if (mounted) setState(() => _error = 'PDF не открылся: $e');
+      if (mounted) setState(() => _error = trf('PDF не открылся: {0}', [e]));
     }
   }
 
@@ -255,7 +255,7 @@ class _DocViewerState extends State<DocViewer> {
   Widget build(BuildContext context) {
     Widget body;
     if (!File(widget.path).existsSync()) {
-      body = const Center(child: Text('Файла нет на телефоне'));
+      body = Center(child: Text(tr('Файла нет на телефоне')));
     } else if (!widget.pdf) {
       body = InteractiveViewer(maxScale: 6, child: Center(child: Image.file(File(widget.path))));
     } else if (_error != null) {
@@ -272,9 +272,9 @@ class _DocViewerState extends State<DocViewer> {
     }
     return Scaffold(
       appBar: AppBar(title: Text(widget.title), bottom: widget.secure
-          ? const PreferredSize(
+          ? PreferredSize(
               preferredSize: Size.fromHeight(24),
-              child: Padding(padding: EdgeInsets.only(bottom: 6), child: Text('Только просмотр · удалится после поездки', style: TextStyle(fontSize: 12))),
+              child: Padding(padding: EdgeInsets.only(bottom: 6), child: Text(tr('Только просмотр · удалится после поездки'), style: TextStyle(fontSize: 12))),
             )
           : null),
       body: body,
@@ -331,13 +331,11 @@ class _ShareDocsScreenState extends State<ShareDocsScreen> {
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Отправить документы гиду?'),
-          content: Text('Документы увидит только гид поездки (${_guide?.name ?? 'организатор'}) и только до её конца — потом они удалятся у него. '
-              'Другие участники и сервер их не видят: копия зашифрована ключом телефона гида, сервер удаляет её сразу после доставки. '
-              'Отозвать можно в любой момент.'),
+          title: Text(tr('Отправить документы гиду?')),
+          content: Text(trf('Документы увидит только гид поездки ({0}) и только до её конца — потом они удалятся у него. Другие участники и сервер их не видят: копия зашифрована ключом телефона гида, сервер удаляет её сразу после доставки. Отозвать можно в любой момент.', [_guide?.name ?? 'организатор'])),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Согласен(на)')),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Согласен(на)'))),
           ],
         ),
       );
@@ -349,7 +347,7 @@ class _ShareDocsScreenState extends State<ShareDocsScreen> {
     try {
       await s.docs.share(widget.b, _docs.where((d) => _pick.contains(d.id)).toList());
       _pick.clear();
-      messenger.showSnackBar(const SnackBar(content: Text('Отправлено гиду')));
+      messenger.showSnackBar(SnackBar(content: Text(tr('Отправлено гиду'))));
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('$e')));
     }
@@ -362,25 +360,24 @@ class _ShareDocsScreenState extends State<ShareDocsScreen> {
     final cs = Theme.of(context).colorScheme;
     final g = _guide;
     return Scaffold(
-      appBar: AppBar(title: const Text('Документы для гида')),
+      appBar: AppBar(title: Text(tr('Документы для гида'))),
       body: ListView(children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
           child: Text(
             g == null
-                ? 'Гид поездки пока неизвестен'
+                ? tr('Гид поездки пока неизвестен')
                 : g.isMe
-                    ? 'Вы гид этой поездки — документы участников: меню ⋮ → «Документы участников»'
-                    : 'Гид: ${g.name}. Видит только он, только до конца поездки'
-                        '${_deleteAt == null ? '' : ' (удалится не позже ${_d.format(_deleteAt!)})'}.',
+                    ? tr('Вы гид этой поездки — документы участников: меню ⋮ → «Документы участников»')
+                    : trf('Гид: {0}. Видит только он, только до конца поездки{1}.', [g.name, _deleteAt == null ? '' : ' (удалится не позже ${_d.format(_deleteAt!)})']),
             style: TextStyle(color: cs.onSurfaceVariant),
           ),
         ),
         if (_docs.isEmpty)
           ListTile(
             leading: const Icon(Icons.add),
-            title: const Text('Добавить документы'),
-            subtitle: const Text('Пока ни одного'),
+            title: Text(tr('Добавить документы')),
+            subtitle: Text(tr('Пока ни одного')),
             onTap: () async {
               await Navigator.push(context, MaterialPageRoute(builder: (_) => const MyDocsScreen()));
               _load();
@@ -399,9 +396,9 @@ class _ShareDocsScreenState extends State<ShareDocsScreen> {
               title: Text(d.name),
               subtitle: Text(
                 [
-                  if (sh != null) 'отправлен ${_dt.format(DateTime.fromMillisecondsSinceEpoch((sh['ts'] as num).toInt()))}',
+                  if (sh != null) trf('отправлен {0}', [_dt.format(DateTime.fromMillisecondsSinceEpoch((sh['ts'] as num).toInt()))]),
                   if (warn != null) warn,
-                ].join(' · ').ifEmpty('не отправлен'),
+                ].join(' · ').ifEmpty(tr('не отправлен')),
                 style: TextStyle(color: warn != null ? cs.error : null),
               ),
             );
@@ -412,8 +409,8 @@ class _ShareDocsScreenState extends State<ShareDocsScreen> {
             ListTile(
               dense: true,
               leading: const Icon(Icons.undo),
-              title: Text('Отозвать «${e.value['name']}»'),
-              subtitle: const Text('У гида удалится сразу'),
+              title: Text(trf('Отозвать «{0}»', [e.value['name']])),
+              subtitle: Text(tr('У гида удалится сразу')),
               onTap: () async {
                 await App.read(context).docs.unshare(widget.b.trip.id, e.key);
                 _load();
@@ -422,8 +419,8 @@ class _ShareDocsScreenState extends State<ShareDocsScreen> {
         ],
         if (_seen.isNotEmpty) ...[
           const Divider(),
-          const ListTile(dense: true, title: Text('Журнал', style: TextStyle(fontWeight: FontWeight.w600))),
-          for (final x in _seen.take(30)) ListTile(dense: true, leading: const Icon(Icons.visibility_outlined, size: 20), title: Text('Гид открыл «${x.$1}» ${_dt.format(x.$2)}')),
+          ListTile(dense: true, title: Text(tr('Журнал'), style: TextStyle(fontWeight: FontWeight.w600))),
+          for (final x in _seen.take(30)) ListTile(dense: true, leading: const Icon(Icons.visibility_outlined, size: 20), title: Text(trf('Гид открыл «{0}» {1}', [x.$1, _dt.format(x.$2)]))),
         ],
         const SizedBox(height: 90),
       ]),
@@ -432,7 +429,7 @@ class _ShareDocsScreenState extends State<ShareDocsScreen> {
           : FloatingActionButton.extended(
               onPressed: _busy ? null : _send,
               icon: _busy ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.send),
-              label: Text('Отправить гиду (${_pick.length})'),
+              label: Text(trf('Отправить гиду ({0})', [_pick.length])),
             ),
     );
   }
@@ -486,13 +483,12 @@ class _GuideDocsScreenState extends State<GuideDocsScreen> {
     final others = widget.b.members.where((m) => !m.isMe && !m.isChild).toList();
     final soon = _deleteAt != null && _deleteAt!.difference(DateTime.now()) < const Duration(days: 1);
     return Scaffold(
-      appBar: AppBar(title: const Text('Документы участников')),
+      appBar: AppBar(title: Text(tr('Документы участников'))),
       body: ListView(children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
           child: Text(
-            'Только просмотр: без пересылки и скриншотов. Всё удалится после завершения поездки'
-            '${_deleteAt == null ? '' : ' (не позже ${_d.format(_deleteAt!)})'}.',
+            trf('Только просмотр: без пересылки и скриншотов. Всё удалится после завершения поездки{0}.', [_deleteAt == null ? '' : ' (не позже ${_d.format(_deleteAt!)})']),
             style: TextStyle(color: soon ? cs.error : cs.onSurfaceVariant),
           ),
         ),
@@ -503,15 +499,15 @@ class _GuideDocsScreenState extends State<GuideDocsScreen> {
               initiallyExpanded: mine.isNotEmpty,
               leading: Icon(mine.isEmpty ? Icons.hourglass_empty : Icons.check_circle, color: mine.isEmpty ? cs.onSurfaceVariant : cs.primary),
               title: Text(m.name),
-              subtitle: Text(mine.isEmpty ? 'не отправил(а)' : 'документов: ${mine.length}'),
+              subtitle: Text(mine.isEmpty ? tr('не отправил(а)') : trf('документов: {0}', [mine.length])),
               children: [
                 for (final d in mine)
                   ListTile(
                     leading: _DocIcon(path: d.path, image: d.isImage),
                     title: Text(d.name),
                     subtitle: Text([
-                      if (d.path == null) 'загружается…',
-                      if (d.expires > 0) 'до ${_d.format(DateTime.fromMillisecondsSinceEpoch(d.expires))}',
+                      if (d.path == null) tr('загружается…'),
+                      if (d.expires > 0) trf('до {0}', [_d.format(DateTime.fromMillisecondsSinceEpoch(d.expires))]),
                       if (expiryWarning(d.expires, widget.b.trip.end) case final w?) w,
                     ].join(' · ')),
                     onTap: d.path == null
@@ -539,10 +535,10 @@ class _GuideDocsScreenState extends State<GuideDocsScreen> {
       ]),
       floatingActionButton: FloatingActionButton.extended(
         icon: const Icon(Icons.campaign_outlined),
-        label: const Text('Попросить документы'),
+        label: Text(tr('Попросить документы')),
         onPressed: () async {
           await s.docs.ask(widget.b);
-          if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Просьба отправлена в «Важное»')));
+          if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Просьба отправлена в «Важное»'))));
         },
       ),
     );

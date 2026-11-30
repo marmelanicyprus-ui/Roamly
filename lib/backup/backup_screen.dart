@@ -1,4 +1,5 @@
 // «Резервная копия и перенос» (ТЗ 10А): копия в файл с паролем, восстановление, перенос на новый телефон по QR.
+import 'package:roamly/i18n.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -20,22 +21,22 @@ Future<String?> _askPassword(BuildContext context, {required bool create}) async
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, set) => AlertDialog(
-        title: Text(create ? 'Пароль копии' : 'Пароль от копии'),
+        title: Text(create ? tr('Пароль копии') : tr('Пароль от копии')),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (create) const Text('Без пароля копию не открыть — запишите его. Мы его не знаем и восстановить не сможем.'),
-          TextField(controller: a, obscureText: true, autofocus: true, decoration: const InputDecoration(labelText: 'Пароль')),
-          if (create) TextField(controller: b, obscureText: true, decoration: const InputDecoration(labelText: 'Ещё раз')),
+          if (create) Text(tr('Без пароля копию не открыть — запишите его. Мы его не знаем и восстановить не сможем.')),
+          TextField(controller: a, obscureText: true, autofocus: true, decoration: InputDecoration(labelText: tr('Пароль'))),
+          if (create) TextField(controller: b, obscureText: true, decoration: InputDecoration(labelText: tr('Ещё раз'))),
           if (err != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(err!, style: TextStyle(color: Theme.of(ctx).colorScheme.error))),
         ]),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
           FilledButton(
             onPressed: () {
-              if (create && a.text.length < 6) return set(() => err = 'Не короче 6 символов');
-              if (create && a.text != b.text) return set(() => err = 'Пароли не совпадают');
+              if (create && a.text.length < 6) return set(() => err = tr('Не короче 6 символов'));
+              if (create && a.text != b.text) return set(() => err = tr('Пароли не совпадают'));
               Navigator.pop(ctx, a.text);
             },
-            child: const Text('Готово'),
+            child: Text(tr('Готово')),
           ),
         ],
       ),
@@ -49,9 +50,9 @@ Future<void> _restartNotice(BuildContext context) async {
     context: context,
     barrierDismissible: false,
     builder: (ctx) => AlertDialog(
-      title: const Text('Данные готовы'),
-      content: const Text('Откройте Roamly снова — данные из копии появятся при запуске.'),
-      actions: [FilledButton(onPressed: () => exit(0), child: const Text('Закрыть приложение'))],
+      title: Text(tr('Данные готовы')),
+      content: Text(tr('Откройте Roamly снова — данные из копии появятся при запуске.')),
+      actions: [FilledButton(onPressed: () => exit(0), child: Text(tr('Закрыть приложение')))],
     ),
   );
 }
@@ -91,9 +92,9 @@ class _BackupScreenState extends State<BackupScreen> {
     if (!s.features.check(context, 'backup')) return;
     final pass = await _askPassword(context, create: true);
     if (pass == null) return;
-    await _run('Собираю копию…', () async {
+    await _run(tr('Собираю копию…'), () async {
       final path = await makeBackupFile(s.repo, pass, media: _media);
-      await SharePlus.instance.share(ShareParams(files: [XFile(path)], text: 'Резервная копия Roamly'));
+      await SharePlus.instance.share(ShareParams(files: [XFile(path)], text: tr('Резервная копия Roamly')));
       if (mounted) setState(() => _last = DateTime.now());
     });
   }
@@ -103,7 +104,7 @@ class _BackupScreenState extends State<BackupScreen> {
     if (f == null || !mounted) return;
     final pass = await _askPassword(context, create: false);
     if (pass == null) return;
-    await _run('Проверяю копию…', () async {
+    await _run(tr('Проверяю копию…'), () async {
       await stageRestore(await f.readAsBytes(), password: pass);
       if (mounted) await _restartNotice(context);
     });
@@ -113,35 +114,34 @@ class _BackupScreenState extends State<BackupScreen> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Копия и перенос')),
+      appBar: AppBar(title: Text(tr('Копия и перенос'))),
       body: _busy != null
           ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [const CircularProgressIndicator(), const SizedBox(height: 16), Text(_busy!)]))
           : ListView(children: [
               ListTile(
                 leading: const Icon(Icons.phonelink_setup),
-                title: const Text('Перенести на новый телефон'),
-                subtitle: const Text('QR-код: новый телефон сканирует его при первом запуске. Нужен интернет'),
+                title: Text(tr('Перенести на новый телефон')),
+                subtitle: Text(tr('QR-код: новый телефон сканирует его при первом запуске. Нужен интернет')),
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const TransferOutScreen())),
               ),
               const Divider(),
               ListTile(
                 leading: const Icon(Icons.backup_outlined),
-                title: const Text('Сделать копию в файл'),
-                subtitle: Text('Поездки, чаты, расходы, документы и ключ телефона — под паролем. Сохраните на Google Диск, в Telegram или «Файлы»'
-                    '${_last == null ? '' : '\nПоследняя: ${DateFormat('d MMM y, HH:mm', 'ru').format(_last!)}'}'),
+                title: Text(tr('Сделать копию в файл')),
+                subtitle: Text(trf('Поездки, чаты, расходы, документы и ключ телефона — под паролем. Сохраните на Google Диск, в Telegram или «Файлы»{0}', [_last == null ? '' : '\nПоследняя: ${DateFormat('d MMM y, HH:mm', lang).format(_last!)}'])),
                 onTap: _backup,
               ),
               SwitchListTile(
                 value: _media,
                 onChanged: (v) => setState(() => _media = v),
-                title: const Text('С фото и файлами'),
-                subtitle: const Text('Файл будет большим (до 300 МБ)'),
+                title: Text(tr('С фото и файлами')),
+                subtitle: Text(tr('Файл будет большим (до 300 МБ)')),
               ),
               const Divider(),
               ListTile(
                 leading: const Icon(Icons.settings_backup_restore),
-                title: const Text('Восстановить из копии'),
-                subtitle: Text('Данные на этом телефоне заменятся данными копии', style: TextStyle(color: cs.error)),
+                title: Text(tr('Восстановить из копии')),
+                subtitle: Text(tr('Данные на этом телефоне заменятся данными копии'), style: TextStyle(color: cs.error)),
                 onTap: _restore,
               ),
             ]),
@@ -192,16 +192,15 @@ class _TransferOutScreenState extends State<TransferOutScreen> {
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-        title: const Text('Перенесено'),
-        content: const Text('Данные на новом телефоне. С этого телефона они сейчас удалятся — '
-            'иначе два телефона с одним ключом будут мешать друг другу.'),
+        title: Text(tr('Перенесено')),
+        content: Text(tr('Данные на новом телефоне. С этого телефона они сейчас удалятся — иначе два телефона с одним ключом будут мешать друг другу.')),
         actions: [
           FilledButton(
             onPressed: () async {
               await wipeThisPhone(s.repo);
               exit(0);
             },
-            child: const Text('Удалить здесь и закрыть'),
+            child: Text(tr('Удалить здесь и закрыть')),
           ),
         ],
       ),
@@ -221,20 +220,18 @@ class _TransferOutScreenState extends State<TransferOutScreen> {
     Widget body;
     if (!_started) {
       body = Column(mainAxisSize: MainAxisSize.min, children: [
-        const Text('На новом телефоне установите Roamly и на первом экране нажмите «Перенести с другого телефона».\n\n'
-            'Копия уйдёт через сервер в зашифрованном виде (ключ — только в QR-коде) и удалится, как только новый телефон её заберёт. '
-            'После переноса данные с этого телефона удалятся.', textAlign: TextAlign.center),
+        Text(tr('На новом телефоне установите Roamly и на первом экране нажмите «Перенести с другого телефона».\n\nКопия уйдёт через сервер в зашифрованном виде (ключ — только в QR-коде) и удалится, как только новый телефон её заберёт. После переноса данные с этого телефона удалятся.'), textAlign: TextAlign.center),
         const SizedBox(height: 24),
-        FilledButton(onPressed: _start, child: const Text('Показать QR-код')),
+        FilledButton(onPressed: _start, child: Text(tr('Показать QR-код'))),
       ]);
     } else if (_err != null) {
       body = Column(mainAxisSize: MainAxisSize.min, children: [
         Text(_err!, textAlign: TextAlign.center, style: TextStyle(color: cs.error)),
         const SizedBox(height: 16),
-        OutlinedButton(onPressed: _start, child: const Text('Ещё раз')),
+        OutlinedButton(onPressed: _start, child: Text(tr('Ещё раз'))),
       ]);
     } else if (t == null) {
-      body = const Column(mainAxisSize: MainAxisSize.min, children: [CircularProgressIndicator(), SizedBox(height: 16), Text('Готовлю и отправляю копию…')]);
+      body = Column(mainAxisSize: MainAxisSize.min, children: [CircularProgressIndicator(), SizedBox(height: 16), Text(tr('Готовлю и отправляю копию…'))]);
     } else {
       body = Column(mainAxisSize: MainAxisSize.min, children: [
         Container(
@@ -243,17 +240,17 @@ class _TransferOutScreenState extends State<TransferOutScreen> {
           child: QrImageView(data: t.link, size: 240, backgroundColor: Colors.white),
         ),
         const SizedBox(height: 16),
-        const Text('Отсканируйте новым телефоном. Ждём…', textAlign: TextAlign.center),
+        Text(tr('Отсканируйте новым телефоном. Ждём…'), textAlign: TextAlign.center),
         if (_noMedia)
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Text('Фото слишком много для переноса через интернет — перенесутся данные и документы; фото догрузятся от группы',
+            child: Text(tr('Фото слишком много для переноса через интернет — перенесутся данные и документы; фото догрузятся от группы'),
                 textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12)),
           ),
       ]);
     }
     return Scaffold(
-      appBar: AppBar(title: const Text('Перенос на новый телефон')),
+      appBar: AppBar(title: Text(tr('Перенос на новый телефон'))),
       body: Center(child: Padding(padding: const EdgeInsets.all(24), child: body)),
     );
   }
@@ -274,7 +271,7 @@ class _TransferInScreenState extends State<TransferInScreen> {
   Future<void> _got(Transfer t) async {
     setState(() {
       _busy = true;
-      _msg = 'Скачиваю данные…';
+      _msg = tr('Скачиваю данные…');
     });
     await _c.stop();
     try {
@@ -301,11 +298,11 @@ class _TransferInScreenState extends State<TransferInScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Перенести с другого телефона')),
+      appBar: AppBar(title: Text(tr('Перенести с другого телефона'))),
       body: Column(children: [
         Padding(
           padding: const EdgeInsets.all(16),
-          child: Text(_msg ?? 'На старом телефоне: меню → «Копия и перенос» → «Перенести на новый телефон», и отсканируйте QR-код'),
+          child: Text(_msg ?? tr('На старом телефоне: меню → «Копия и перенос» → «Перенести на новый телефон», и отсканируйте QR-код')),
         ),
         Expanded(
           child: _busy
@@ -347,7 +344,7 @@ class _TransferInScreenState extends State<TransferInScreen> {
                       }
                     }
                   },
-            child: const Text('Или восстановить из файла копии'),
+            child: Text(tr('Или восстановить из файла копии')),
           ),
         ),
       ]),

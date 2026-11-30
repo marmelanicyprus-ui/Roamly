@@ -1,4 +1,5 @@
 // Вкладка «Фото»: общий альбом поездки по дням — фото и видео из чатов.
+import 'package:roamly/i18n.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -50,10 +51,10 @@ class _PhotosTabState extends State<PhotosTab> with RepoListener<PhotosTab> {
             );
         return SafeArea(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            item(Icons.photo_library_outlined, 'Фото из галереи', Attach.gallery),
-            item(Icons.photo_camera_outlined, 'Снять фото', Attach.camera),
-            item(Icons.video_library_outlined, 'Видео из галереи', Attach.videoGallery),
-            item(Icons.videocam_outlined, 'Снять видео', Attach.videoCamera),
+            item(Icons.photo_library_outlined, tr('Фото из галереи'), Attach.gallery),
+            item(Icons.photo_camera_outlined, tr('Снять фото'), Attach.camera),
+            item(Icons.video_library_outlined, tr('Видео из галереи'), Attach.videoGallery),
+            item(Icons.videocam_outlined, tr('Снять видео'), Attach.videoCamera),
             if (widget.b.trip.isTrip) _AutoSwitch(b: widget.b),
           ]),
         );
@@ -89,7 +90,7 @@ class _PhotosTabState extends State<PhotosTab> with RepoListener<PhotosTab> {
         heroTag: 'photos-add',
         onPressed: _add,
         icon: const Icon(Icons.add_photo_alternate_outlined),
-        label: const Text('Добавить'),
+        label: Text(tr('Добавить')),
       ),
       body: !_loaded
           ? const Center(child: CircularProgressIndicator())
@@ -98,8 +99,7 @@ class _PhotosTabState extends State<PhotosTab> with RepoListener<PhotosTab> {
                   child: Padding(
                     padding: const EdgeInsets.all(32),
                     child: Text(
-                      'Здесь собираются фото и видео поездки из всех чатов. '
-                      'Рядом они передаются без интернета, в роуминге сначала приходят миниатюры.',
+                      tr('Здесь собираются фото и видео поездки из всех чатов. Рядом они передаются без интернета, в роуминге сначала приходят миниатюры.'),
                       textAlign: TextAlign.center,
                       style: TextStyle(color: cs.onSurfaceVariant),
                     ),
@@ -113,7 +113,7 @@ class _PhotosTabState extends State<PhotosTab> with RepoListener<PhotosTab> {
                         child: Padding(
                           padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                           child: Text(
-                            '${DateFormat('d MMMM, EEEE', 'ru').format(d)} · ${byDay[d]!.length}',
+                            '${DateFormat('d MMMM, EEEE', lang).format(d)} · ${byDay[d]!.length}',
                             style: TextStyle(fontWeight: FontWeight.w600, color: cs.onSurfaceVariant),
                           ),
                         ),
@@ -205,8 +205,8 @@ class _AutoSwitchState extends State<_AutoSwitch> {
   Widget build(BuildContext context) {
     return SwitchListTile(
       secondary: const Icon(Icons.auto_awesome_outlined),
-      title: const Text('Добавлять мои фото за дни поездки сами'),
-      subtitle: const Text('Из галереи, без строк в чате; где снято — точкой на карте'),
+      title: Text(tr('Добавлять мои фото за дни поездки сами')),
+      subtitle: Text(tr('Из галереи, без строк в чате; где снято — точкой на карте')),
       value: _on ?? false,
       onChanged: _on == null
           ? null
@@ -216,7 +216,7 @@ class _AutoSwitchState extends State<_AutoSwitch> {
               final messenger = ScaffoldMessenger.of(context);
               final ok = await s.autoPhotos.enable(widget.b.trip.id, v);
               if (!ok) {
-                messenger.showSnackBar(const SnackBar(content: Text('Нужен доступ к фото в настройках телефона')));
+                messenger.showSnackBar(SnackBar(content: Text(tr('Нужен доступ к фото в настройках телефона'))));
                 return;
               }
               if (mounted) setState(() => _on = v);

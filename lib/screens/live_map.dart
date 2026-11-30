@@ -1,5 +1,6 @@
 // Вкладка «Карта»: где сейчас свои, точка сбора, «я на месте», открыть в навигаторе.
 // Движок MapLibre, карты OpenFreeMap; без интернета — из скачанных квадратов (geo/offline_maps.dart).
+import 'package:roamly/i18n.dart';
 import 'dart:async';
 import 'dart:ui' as ui;
 
@@ -136,7 +137,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
           ), {'meet': 1}));
           _staticSymbols.add(await c.addSymbol(ml.SymbolOptions(
             geometry: g,
-            textField: 'Сбор${t.meetingTime == null ? '' : ' · ${t.meetingTime}'}',
+            textField: trf('Сбор{0}', [t.meetingTime == null ? '' : ' · ${t.meetingTime}']),
             textSize: 13,
             textOffset: const Offset(0, 1.6),
             textColor: '#B71C1C',
@@ -282,7 +283,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
       _images.add(name);
       return name;
     } catch (e) {
-      debugPrint('map: аватарка: $e');
+      debugPrint(trf('map: аватарка: {0}', [e]));
       return null;
     }
   }
@@ -316,13 +317,13 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
-            title: const Text('Это место', style: TextStyle(fontWeight: FontWeight.w600)),
+            title: Text(tr('Это место'), style: TextStyle(fontWeight: FontWeight.w600)),
             subtitle: Text('${g.latitude.toStringAsFixed(5)}, ${g.longitude.toStringAsFixed(5)}'),
           ),
           ListTile(
             leading: const Icon(Icons.push_pin_outlined, color: Color(0xFF7C3AED)),
-            title: const Text('Поставить метку для всех'),
-            subtitle: const Text('«сбор здесь», «иду сюда», «хороший винный»…'),
+            title: Text(tr('Поставить метку для всех')),
+            subtitle: Text(tr('«сбор здесь», «иду сюда», «хороший винный»…')),
             onTap: () {
               Navigator.pop(ctx);
               _addPin(g);
@@ -330,10 +331,10 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
           ),
           ListTile(
             leading: const Icon(Icons.directions),
-            title: const Text('Маршрут сюда в навигаторе'),
+            title: Text(tr('Маршрут сюда в навигаторе')),
             onTap: () {
               Navigator.pop(ctx);
-              showOpenIn(context, g.latitude, g.longitude, 'Точка на карте');
+              showOpenIn(context, g.latitude, g.longitude, tr('Точка на карте'));
             },
           ),
         ]),
@@ -349,42 +350,42 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     final endOfDay = DateTime(now.year, now.month, now.day, 23, 59);
     final endOfTrip = DateTime(widget.b.trip.end.year, widget.b.trip.end.month, widget.b.trip.end.day, 23, 59);
     final lives = <(String, DateTime)>[
-      ('1 час', now.add(const Duration(hours: 1))),
-      ('3 часа', now.add(const Duration(hours: 3))),
-      ('до конца дня', endOfDay),
-      if (widget.b.trip.isTrip && endOfTrip.isAfter(endOfDay)) ('до конца поездки', endOfTrip),
+      (tr('1 час'), now.add(const Duration(hours: 1))),
+      (tr('3 часа'), now.add(const Duration(hours: 3))),
+      (tr('до конца дня'), endOfDay),
+      if (widget.b.trip.isTrip && endOfTrip.isAfter(endOfDay)) (tr('до конца поездки'), endOfTrip),
     ];
     var life = 2; // по умолчанию — до конца дня
     final text = await showDialog<String>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
-          title: const Text('Метка на карте'),
+          title: Text(tr('Метка на карте')),
           content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             TextField(
               controller: c,
               autofocus: true,
               maxLength: 80,
               textCapitalization: TextCapitalization.sentences,
-              decoration: const InputDecoration(hintText: 'Комментарий'),
+              decoration: InputDecoration(hintText: tr('Комментарий')),
             ),
             Wrap(spacing: 6, children: [
-              for (final q in ['Иду сюда', 'Хорошее место', 'Парковка', 'Вода', 'Осторожно'])
+              for (final q in [tr('Иду сюда'), tr('Хорошее место'), tr('Парковка'), tr('Вода'), tr('Осторожно')])
                 ActionChip(label: Text(q), onPressed: () => setD(() => c.text = q)),
             ]),
             const SizedBox(height: 10),
-            const Text('Сколько висит', style: TextStyle(fontSize: 13)),
+            Text(tr('Сколько висит'), style: TextStyle(fontSize: 13)),
             Wrap(spacing: 6, children: [
               for (var i = 0; i < lives.length; i++)
                 ChoiceChip(label: Text(lives[i].$1), selected: life == i, showCheckmark: false, onSelected: (_) => setD(() => life = i)),
             ]),
             const SizedBox(height: 6),
-            const Text('Сбор для всех — это «Точка сбора» (в меню чата «Прикрепить»): у неё время и «кто на месте».',
+            Text(tr('Сбор для всех — это «Точка сбора» (в меню чата «Прикрепить»): у неё время и «кто на месте».'),
                 style: TextStyle(fontSize: 12)),
           ]),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Поставить')),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
+            FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: Text(tr('Поставить'))),
           ],
         ),
       ),
@@ -396,7 +397,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
         authorName: me?.name ?? s.myName,
         lat: g.latitude,
         lng: g.longitude,
-        text: text.trim().isEmpty ? 'Метка' : text.trim(),
+        text: text.trim().isEmpty ? tr('Метка') : text.trim(),
         until: lives[life].$2.millisecondsSinceEpoch);
   }
 
@@ -420,7 +421,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
               author?.name ?? '—',
               if (dist != null) distanceText(dist),
               ageText(DateTime.now().difference(pin.created)),
-              if (until != null) 'висит до ${until.day == DateTime.now().day ? '' : '${until.day}.${until.month.toString().padLeft(2, '0')} '}${until.hour.toString().padLeft(2, '0')}:${until.minute.toString().padLeft(2, '0')}',
+              if (until != null) trf('висит до {0}{1}:{2}', [until.day == DateTime.now().day ? '' : '${until.day}.${until.month.toString().padLeft(2, '0')} ', until.hour.toString().padLeft(2, '0'), until.minute.toString().padLeft(2, '0')]),
             ].join(' · ')),
           ),
           Padding(
@@ -428,7 +429,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             child: FilledButton.icon(
               style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(46)),
               icon: const Icon(Icons.directions),
-              label: const Text('Маршрут в навигаторе'),
+              label: Text(tr('Маршрут в навигаторе')),
               onPressed: () {
                 Navigator.pop(ctx);
                 showOpenIn(context, pin.lat, pin.lng, pin.text);
@@ -437,8 +438,8 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
           ),
           ListTile(
             leading: const Icon(Icons.delete_outline),
-            title: const Text('Убрать метку у всех'),
-            subtitle: const Text('В «Важном» будет видно, кто убрал'),
+            title: Text(tr('Убрать метку у всех')),
+            subtitle: Text(tr('В «Важном» будет видно, кто убрал')),
             onTap: () {
               Navigator.pop(ctx);
               s.repo.deletePin(pin, byName: widget.b.me?.name ?? s.myName);
@@ -491,14 +492,14 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             subtitle: Text([
               if (dist != null) '${distanceText(dist)} ${directionWord(me!.latitude, me.longitude, p.lat, p.lng)}',
               ageText(p.age),
-              if (p.battery != null && p.battery! >= 0) 'батарея ${p.battery}%',
-              if (p.acc > 30) 'точность ±${p.acc.round()} м',
+              if (p.battery != null && p.battery! >= 0) trf('батарея {0}%', [p.battery]),
+              if (p.acc > 30) trf('точность ±{0} м', [p.acc.round()]),
             ].join(' · ')),
           ),
           ListTile(
             leading: const Icon(Icons.explore_outlined),
-            title: const Text('Найти: стрелка и расстояние'),
-            subtitle: const Text('Работает и без интернета'),
+            title: Text(tr('Найти: стрелка и расстояние')),
+            subtitle: Text(tr('Работает и без интернета')),
             onTap: () {
               Navigator.pop(ctx);
               Navigator.push(context, MaterialPageRoute(builder: (_) => FindScreen(tripId: widget.b.trip.id, memberId: m.id, name: m.name, device: m.device)));
@@ -506,7 +507,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
           ),
           ListTile(
             leading: const Icon(Icons.center_focus_strong),
-            title: const Text('Показать на карте'),
+            title: Text(tr('Показать на карте')),
             onTap: () {
               Navigator.pop(ctx);
               _moveTo(p.lat, p.lng, 16);
@@ -517,7 +518,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             child: FilledButton.icon(
               style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(46)),
               icon: const Icon(Icons.directions),
-              label: Text('Маршрут к ${m.name}'),
+              label: Text(trf('Маршрут к {0}', [m.name])),
               onPressed: () {
                 Navigator.pop(ctx);
                 showOpenIn(context, p.lat, p.lng, m.name);
@@ -527,7 +528,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
           if (m.device != null)
             ListTile(
               leading: const Icon(Icons.call_outlined),
-              title: const Text('Позвонить лично'),
+              title: Text(tr('Позвонить лично')),
               onTap: () {
                 Navigator.pop(ctx);
                 openDirect(context, viaTripId: widget.b.trip.id, memberId: m.id, call: true);
@@ -553,20 +554,20 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
             leading: const Icon(Icons.flag, color: Color(0xFFE53935)),
-            title: Text(t.meetingText ?? 'Точка сбора', style: const TextStyle(fontWeight: FontWeight.w600)),
+            title: Text(t.meetingText ?? tr('Точка сбора'), style: const TextStyle(fontWeight: FontWeight.w600)),
             subtitle: Text([
-              if (t.meetingTime != null) 'в ${t.meetingTime}',
+              if (t.meetingTime != null) trf('в {0}', [t.meetingTime]),
               if (t.meetingUntil > 0)
-                'висит до ${DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).hour.toString().padLeft(2, '0')}:${DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).minute.toString().padLeft(2, '0')}',
-              if (dist != null) 'до неё ${distanceText(dist)}',
-              names.isEmpty ? 'пока никто не на месте' : 'на месте: ${names.join(', ')}',
+                trf('висит до {0}:{1}', [DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).hour.toString().padLeft(2, '0'), DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).minute.toString().padLeft(2, '0')]),
+              if (dist != null) trf('до неё {0}', [distanceText(dist)]),
+              names.isEmpty ? tr('пока никто не на месте') : trf('на месте: {0}', [names.join(', ')]),
             ].join(' · ')),
           ),
           if (!myArrived)
             ListTile(
               leading: const Icon(Icons.where_to_vote_outlined),
-              title: const Text('Я на месте'),
-              subtitle: const Text('Отмечается само, когда вы в 10 м от точки'),
+              title: Text(tr('Я на месте')),
+              subtitle: Text(tr('Отмечается само, когда вы в 10 м от точки')),
               onTap: () {
                 Navigator.pop(ctx);
                 s.location.markArrived(widget.b);
@@ -574,7 +575,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             ),
           ListTile(
             leading: const Icon(Icons.edit_location_alt_outlined),
-            title: const Text('Изменить или снять точку сбора'),
+            title: Text(tr('Изменить или снять точку сбора')),
             onTap: () {
               Navigator.pop(ctx);
               editMeeting(context, widget.b);
@@ -585,10 +586,10 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             child: FilledButton.icon(
               style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(46)),
               icon: const Icon(Icons.directions),
-              label: const Text('Маршрут к точке сбора'),
+              label: Text(tr('Маршрут к точке сбора')),
               onPressed: () {
                 Navigator.pop(ctx);
-                showOpenIn(context, t.meetingLat!, t.meetingLng!, t.meetingText ?? 'Точка сбора');
+                showOpenIn(context, t.meetingLat!, t.meetingLng!, t.meetingText ?? tr('Точка сбора'));
               },
             ),
           ),
@@ -610,14 +611,14 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
       builder: (ctx) => SafeArea(
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            const ListTile(title: Text('Моё место в этой поездке', style: TextStyle(fontWeight: FontWeight.w600))),
+            ListTile(title: Text(tr('Моё место в этой поездке'), style: TextStyle(fontWeight: FontWeight.w600))),
             if (child)
-              const ListTile(leading: Icon(Icons.child_care), title: Text('Детский режим: место видно всегда, менять его может только родитель'))
+              ListTile(leading: Icon(Icons.child_care), title: Text(tr('Детский режим: место видно всегда, менять его может только родитель')))
             else
               for (final (m, title, sub) in [
-                ('always', 'Всегда', 'Свои видят, где вы, пока идёт поездка'),
-                ('ask', 'По запросу', 'Только когда кто-то спросит «Где ты?» и вы согласитесь'),
-                ('off', 'Выключено', 'Никто не видит'),
+                ('always', tr('Всегда'), tr('Свои видят, где вы, пока идёт поездка')),
+                ('ask', tr('По запросу'), tr('Только когда кто-то спросит «Где ты?» и вы согласитесь')),
+                ('off', tr('Выключено'), tr('Никто не видит')),
               ])
                 ListTile(
                   leading: Icon(_mode == m ? Icons.radio_button_checked : Icons.radio_button_unchecked, color: Theme.of(ctx).colorScheme.primary),
@@ -630,13 +631,13 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
                   },
                 ),
             const Divider(),
-            const ListTile(title: Text('Невидимка во всех поездках')),
+            ListTile(title: Text(tr('Невидимка во всех поездках'))),
             if (!child) ...[
               for (final (label, d) in [
-                ('на 1 час', const Duration(hours: 1)),
-                ('на 2 часа', const Duration(hours: 2)),
-                ('на 4 часа', const Duration(hours: 4)),
-                ('на 8 часов', const Duration(hours: 8)),
+                (tr('на 1 час'), const Duration(hours: 1)),
+                (tr('на 2 часа'), const Duration(hours: 2)),
+                (tr('на 4 часа'), const Duration(hours: 4)),
+                (tr('на 8 часов'), const Duration(hours: 8)),
               ])
                 ListTile(
                   dense: true,
@@ -651,7 +652,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
               ListTile(
                 dense: true,
                 leading: const Icon(Icons.bedtime_outlined),
-                title: const Text('до утра (8:00)'),
+                title: Text(tr('до утра (8:00)')),
                 onTap: () {
                   Navigator.pop(ctx);
                   final now = DateTime.now();
@@ -664,7 +665,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
               ListTile(
                 dense: true,
                 leading: const Icon(Icons.schedule),
-                title: const Text('до своего времени…'),
+                title: Text(tr('до своего времени…')),
                 onTap: () async {
                   Navigator.pop(ctx);
                   final tm = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(DateTime.now().add(const Duration(hours: 3))));
@@ -680,16 +681,16 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             if (_hidden != null)
               ListTile(
                 leading: const Icon(Icons.visibility_outlined),
-                title: Text('Снять невидимку (до ${_hidden!.hour.toString().padLeft(2, '0')}:${_hidden!.minute.toString().padLeft(2, '0')})'),
+                title: Text(trf('Снять невидимку (до {0}:{1})', [_hidden!.hour.toString().padLeft(2, '0'), _hidden!.minute.toString().padLeft(2, '0')])),
                 onTap: () {
                   Navigator.pop(ctx);
                   s.location.hideFor(null);
                   _loadState();
                 },
               ),
-            const ListTile(
+            ListTile(
               dense: true,
-              title: Text('SOS работает всегда, даже в невидимке.', style: TextStyle(fontSize: 12)),
+              title: Text(tr('SOS работает всегда, даже в невидимке.'), style: TextStyle(fontSize: 12)),
             ),
           ]),
         ),
@@ -738,7 +739,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
         child: Row(children: [
           ActionChip(
             avatar: Icon(visible ? Icons.visibility_outlined : Icons.visibility_off_outlined, size: 18),
-            label: Text(visible ? 'Вас видят свои' : (_hidden != null ? 'Невидимка' : (_mode == 'ask' ? 'По запросу' : 'Вас не видно'))),
+            label: Text(visible ? tr('Вас видят свои') : (_hidden != null ? tr('Невидимка') : (_mode == 'ask' ? tr('По запросу') : tr('Вас не видно')))),
             onPressed: _visibilitySheet,
           ),
           const Spacer(),
@@ -749,7 +750,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
               if (p == null) return const SizedBox.shrink();
               return Chip(
                 avatar: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, value: p == 0 ? null : p)),
-                label: Text('Карта вокруг ${(p * 100).round()}%'),
+                label: Text(trf('Карта вокруг {0}%', [(p * 100).round()])),
               );
             },
           ),
@@ -762,7 +763,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
           if (me != null)
             FloatingActionButton.small(
               heroTag: 'map-me',
-              tooltip: 'Где я',
+              tooltip: tr('Где я'),
               onPressed: () => _moveTo(me.latitude, me.longitude),
               child: const Icon(Icons.my_location),
             ),
@@ -770,7 +771,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             const SizedBox(height: 8),
             FloatingActionButton.small(
               heroTag: 'map-meet',
-              tooltip: 'Точка сбора',
+              tooltip: tr('Точка сбора'),
               onPressed: () {
                 _moveTo(t.meetingLat!, t.meetingLng!);
                 _meetingSheet();
@@ -780,9 +781,9 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             const SizedBox(height: 8),
             FloatingActionButton.extended(
               heroTag: 'map-route',
-              onPressed: () => showOpenIn(context, t.meetingLat!, t.meetingLng!, t.meetingText ?? 'Точка сбора'),
+              onPressed: () => showOpenIn(context, t.meetingLat!, t.meetingLng!, t.meetingText ?? tr('Точка сбора')),
               icon: const Icon(Icons.directions),
-              label: const Text('Маршрут'),
+              label: Text(tr('Маршрут')),
             ),
           ],
         ]),
@@ -803,8 +804,8 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
                       padding: const EdgeInsets.all(16),
                       child: Text(
                         loc.permission
-                            ? 'Здесь появятся участники, когда их телефоны рядом или в интернете. Долгое нажатие на карту — метка или маршрут'
-                            : 'Разрешите доступ к геопозиции, чтобы видеть себя и своих',
+                            ? tr('Здесь появятся участники, когда их телефоны рядом или в интернете. Долгое нажатие на карту — метка или маршрут')
+                            : tr('Разрешите доступ к геопозиции, чтобы видеть себя и своих'),
                         textAlign: TextAlign.center,
                         style: TextStyle(color: cs.onSurfaceVariant),
                       ),
@@ -882,7 +883,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             ),
             InkWell(onTap: () => showOpenIn(context, p.lat, p.lng, m.name), child: Icon(Icons.directions, color: cs.primary)),
           ]),
-          if (_arrived.contains(m.id)) Text('на месте', style: TextStyle(fontSize: 12, color: cs.primary)),
+          if (_arrived.contains(m.id)) Text(tr('на месте'), style: TextStyle(fontSize: 12, color: cs.primary)),
         ]),
       ),
     );

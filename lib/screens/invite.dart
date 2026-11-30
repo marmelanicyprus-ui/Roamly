@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:roamly/i18n.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../app_state.dart';
@@ -15,9 +16,8 @@ Future<String?> phoneLimitBlock(AppState s, TripBundle b, {int adding = 1}) asyn
   final limit = s.features.phoneLimit;
   if (phones + adding <= limit) return null;
   return s.features.mePremium
-      ? 'В Premium — до $limit телефонов в поездке. Уже $phones.'
-      : 'В бесплатном тарифе — до $limit телефонов в поездке (уже $phones). '
-          'С Premium — до ${s.features.premiumPhones}. Premium выдаётся в поддержке (меню → «Мой ID»).';
+      ? trf('В Premium — до {0} телефонов в поездке. Уже {1}.', [limit, phones])
+      : trf('В бесплатном тарифе — до {0} телефонов в поездке (уже {1}). С Premium — до {2}. Premium выдаётся в поддержке (меню → «Мой ID»).', [limit, phones, s.features.premiumPhones]);
 }
 
 class InviteScreen extends StatefulWidget {
@@ -53,7 +53,7 @@ class _InviteScreenState extends State<InviteScreen> {
     final b = _b;
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Пригласить в поездку')),
+      appBar: AppBar(title: Text(tr('Пригласить в поездку'))),
       body: b == null
           ? const Center(child: CircularProgressIndicator())
           : _block != null
@@ -61,13 +61,13 @@ class _InviteScreenState extends State<InviteScreen> {
           : ListView(
               padding: const EdgeInsets.all(24),
               children: [
-                Text('${b.trip.name} · ${b.members.length} участников',
+                Text(trf('{0} · {1} участников', [b.trip.name, b.members.length]),
                     textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
                 const SizedBox(height: 16),
                 SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(value: false, label: Text('Участник')),
-                    ButtonSegment(value: true, label: Text('Ребёнок с телефоном')),
+                  segments: [
+                    ButtonSegment(value: false, label: Text(tr('Участник'))),
+                    ButtonSegment(value: true, label: Text(tr('Ребёнок с телефоном'))),
                   ],
                   selected: {_child},
                   showSelectedIcon: false,
@@ -90,13 +90,13 @@ class _InviteScreenState extends State<InviteScreen> {
                   ),
                 ),
                 const SizedBox(height: 20),
-                Text('Новый участник открывает Roamly → «Присоединиться» и сканирует этот код. Интернет не нужен: поездка копируется прямо из кода.',
+                Text(tr('Новый участник открывает Roamly → «Присоединиться» и сканирует этот код. Интернет не нужен: поездка копируется прямо из кода.'),
                     textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant, height: 1.4)),
                 const SizedBox(height: 24),
                 FilledButton(
                   style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
                   onPressed: () => Navigator.pop(context),
-                  child: const Text('Готово'),
+                  child: Text(tr('Готово')),
                 ),
               ],
             ),

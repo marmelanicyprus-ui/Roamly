@@ -1,4 +1,5 @@
 // Экранные части вложений: пузырь в чате, просмотр фото и видео, кружок, голосовое, запись.
+import 'package:roamly/i18n.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -33,7 +34,7 @@ Future<void> pickAndSend(BuildContext context, TripBundle b, Attach what, {int c
       case Attach.gallery:
         final files = await picker.pickMultiImage();
         if (files.isEmpty) return;
-        busy(files.length == 1 ? 'Отправляю фото…' : 'Отправляю ${files.length} фото…');
+        busy(files.length == 1 ? tr('Отправляю фото…') : trf('Отправляю {0} фото…', [files.length]));
         for (final f in files) {
           await s.media.addPhoto(b, f.path, channel: channel);
         }
@@ -50,9 +51,9 @@ Future<void> pickAndSend(BuildContext context, TripBundle b, Attach what, {int c
         if (f == null) return;
         final size = await File(f.path).length();
         if (size > 50 * 1024 * 1024) {
-          busy('Видео ${formatSize(size)}: через интернет такое не уйдёт, только рядом по Wi‑Fi');
+          busy(trf('Видео {0}: через интернет такое не уйдёт, только рядом по Wi‑Fi', [formatSize(size)]));
         } else {
-          busy('Отправляю видео…');
+          busy(tr('Отправляю видео…'));
         }
         await s.media.addVideo(b, f.path, durMs: await videoDuration(f.path), channel: channel);
       case Attach.note:
@@ -65,7 +66,7 @@ Future<void> pickAndSend(BuildContext context, TripBundle b, Attach what, {int c
         await s.media.addFile(b, f.path, f.name, mime: f.mimeType, channel: channel);
     }
   } catch (e) {
-    messenger.showSnackBar(SnackBar(content: Text('Не получилось: $e')));
+    messenger.showSnackBar(SnackBar(content: Text(trf('Не получилось: {0}', [e]))));
   }
 }
 
@@ -99,12 +100,12 @@ void showAttachSheet(BuildContext context, TripBundle b, {int channel = 0, List<
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             ...extra,
-            item(Icons.photo_library_outlined, 'Фото из галереи', Attach.gallery),
-            item(Icons.photo_camera_outlined, 'Снять фото', Attach.camera),
-            item(Icons.video_library_outlined, 'Видео из галереи', Attach.videoGallery),
-            item(Icons.videocam_outlined, 'Снять видео', Attach.videoCamera),
-            item(Icons.radio_button_checked, 'Видеосообщение (кружок)', Attach.note),
-            item(Icons.description_outlined, 'Файл: билет, бронь, PDF', Attach.file),
+            item(Icons.photo_library_outlined, tr('Фото из галереи'), Attach.gallery),
+            item(Icons.photo_camera_outlined, tr('Снять фото'), Attach.camera),
+            item(Icons.video_library_outlined, tr('Видео из галереи'), Attach.videoGallery),
+            item(Icons.videocam_outlined, tr('Снять видео'), Attach.videoCamera),
+            item(Icons.radio_button_checked, tr('Видеосообщение (кружок)'), Attach.note),
+            item(Icons.description_outlined, tr('Файл: билет, бронь, PDF'), Attach.file),
           ]),
         ),
       );
@@ -257,7 +258,7 @@ class MediaBubble extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(media.name ?? 'Файл', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w500)),
+              Text(media.name ?? tr('Файл'), maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w500)),
               Text(svc.failure(media.id, 'f') ?? formatSize(media.mainSize), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
             ]),
           ),
@@ -498,7 +499,7 @@ class _PhotoViewerState extends State<PhotoViewer> {
             actions: [
               if (_local['o'] == null && m.parts.containsKey('o'))
                 IconButton(
-                  tooltip: 'Скачать оригинал (${formatSize(m.parts['o']!.size)}) — только рядом',
+                  tooltip: trf('Скачать оригинал ({0}) — только рядом', [formatSize(m.parts['o']!.size)]),
                   icon: s.media.isActive(m.id, 'o')
                       ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                       : const Icon(Icons.hd_outlined),
@@ -506,13 +507,13 @@ class _PhotoViewerState extends State<PhotoViewer> {
                 ),
               if (path != null)
                 IconButton(
-                  tooltip: 'Сохранить в галерею',
+                  tooltip: tr('Сохранить в галерею'),
                   icon: const Icon(Icons.save_alt),
                   onPressed: () => _save(path),
                 ),
               if (mine)
                 IconButton(
-                  tooltip: 'Удалить у всех',
+                  tooltip: tr('Удалить у всех'),
                   icon: const Icon(Icons.delete_outline),
                   onPressed: () => confirmDeleteMedia(context, m, closeScreen: true),
                 ),
@@ -531,7 +532,7 @@ class _PhotoViewerState extends State<PhotoViewer> {
               Padding(
                 padding: const EdgeInsets.all(12),
                 child: Text(
-                  s.media.failure(m.id, 'o') ?? s.media.failure(m.id, 'p') ?? 'Загружается…',
+                  s.media.failure(m.id, 'o') ?? s.media.failure(m.id, 'p') ?? tr('Загружается…'),
                   style: const TextStyle(color: Colors.white70),
                 ),
               ),
@@ -545,9 +546,9 @@ class _PhotoViewerState extends State<PhotoViewer> {
     final messenger = ScaffoldMessenger.of(context);
     try {
       await Gal.putImage(path, album: 'Roamly');
-      messenger.showSnackBar(const SnackBar(content: Text('Сохранено в галерею')));
+      messenger.showSnackBar(SnackBar(content: Text(tr('Сохранено в галерею'))));
     } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('Не сохранилось: $e')));
+      messenger.showSnackBar(SnackBar(content: Text(trf('Не сохранилось: {0}', [e]))));
     }
   }
 }
@@ -558,11 +559,11 @@ Future<void> confirmDeleteMedia(BuildContext context, Media m, {bool closeScreen
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
-      title: const Text('Удалить у всех?'),
-      content: const Text('Вложение пропадёт у всех участников беседы.'),
+      title: Text(tr('Удалить у всех?')),
+      content: Text(tr('Вложение пропадёт у всех участников беседы.')),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Удалить')),
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Удалить'))),
       ],
     ),
   );
@@ -615,21 +616,21 @@ class _VideoScreenState extends State<VideoScreen> {
         foregroundColor: Colors.white,
         actions: [
           IconButton(
-            tooltip: 'Сохранить в галерею',
+            tooltip: tr('Сохранить в галерею'),
             icon: const Icon(Icons.save_alt),
             onPressed: () async {
               final messenger = ScaffoldMessenger.of(context);
               try {
                 await Gal.putVideo(widget.path, album: 'Roamly');
-                messenger.showSnackBar(const SnackBar(content: Text('Сохранено в галерею')));
+                messenger.showSnackBar(SnackBar(content: Text(tr('Сохранено в галерею'))));
               } catch (e) {
-                messenger.showSnackBar(SnackBar(content: Text('Не сохранилось: $e')));
+                messenger.showSnackBar(SnackBar(content: Text(trf('Не сохранилось: {0}', [e]))));
               }
             },
           ),
           if (mine)
             IconButton(
-              tooltip: 'Удалить у всех',
+              tooltip: tr('Удалить у всех'),
               icon: const Icon(Icons.delete_outline),
               onPressed: () => confirmDeleteMedia(context, widget.media, closeScreen: true),
             ),
@@ -690,7 +691,7 @@ class _NoteRecorderScreenState extends State<NoteRecorderScreen> {
   Future<void> _init() async {
     try {
       final cams = await availableCameras();
-      if (cams.isEmpty) throw 'камеры нет';
+      if (cams.isEmpty) throw tr('камеры нет');
       final front = cams.where((c) => c.lensDirection == CameraLensDirection.front).firstOrNull ?? cams.first;
       final c = CameraController(front, ResolutionPreset.medium, enableAudio: true, videoBitrate: 500000, audioBitrate: 48000);
       await c.initialize();
@@ -700,7 +701,7 @@ class _NoteRecorderScreenState extends State<NoteRecorderScreen> {
       }
       setState(() => _c = c);
     } catch (e) {
-      if (mounted) setState(() => _error = 'Камера не открылась: $e');
+      if (mounted) setState(() => _error = trf('Камера не открылась: {0}', [e]));
     }
   }
 
@@ -748,7 +749,7 @@ class _NoteRecorderScreenState extends State<NoteRecorderScreen> {
     final size = MediaQuery.of(context).size.width * 0.8;
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white, title: const Text('Видеосообщение')),
+      appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white, title: Text(tr('Видеосообщение'))),
       body: Center(
         child: _error != null
             ? Text(_error!, style: const TextStyle(color: Colors.white))
@@ -777,7 +778,7 @@ class _NoteRecorderScreenState extends State<NoteRecorderScreen> {
                   ]),
                 ),
                 const SizedBox(height: 24),
-                Text(_rec ? formatDur(elapsed.inMilliseconds) : 'До 60 секунд',
+                Text(_rec ? formatDur(elapsed.inMilliseconds) : tr('До 60 секунд'),
                     style: const TextStyle(color: Colors.white70, fontSize: 16)),
                 const SizedBox(height: 16),
                 GestureDetector(
@@ -800,7 +801,7 @@ class _NoteRecorderScreenState extends State<NoteRecorderScreen> {
                   ),
                 ),
                 const SizedBox(height: 8),
-                Text(_rec ? 'Нажмите, чтобы отправить' : 'Нажмите, чтобы начать',
+                Text(_rec ? tr('Нажмите, чтобы отправить') : tr('Нажмите, чтобы начать'),
                     style: const TextStyle(color: Colors.white54)),
               ]),
       ),

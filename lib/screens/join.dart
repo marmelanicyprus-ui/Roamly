@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:roamly/i18n.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../app_state.dart';
@@ -37,7 +38,7 @@ class _ScanScreenState extends State<ScanScreen> {
         Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => JoinScreen(payload: p)));
         return;
       }
-      setState(() => _hint = 'Это не приглашение Roamly');
+      setState(() => _hint = tr('Это не приглашение Roamly'));
     }
   }
 
@@ -48,10 +49,10 @@ class _ScanScreenState extends State<ScanScreen> {
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
-        title: const Text('Сканировать приглашение'),
+        title: Text(tr('Сканировать приглашение')),
         actions: [
           IconButton(
-            tooltip: 'Фонарик',
+            tooltip: tr('Фонарик'),
             icon: const Icon(Icons.flashlight_on_outlined),
             onPressed: () => _controller.toggleTorch(),
           ),
@@ -77,7 +78,7 @@ class _ScanScreenState extends State<ScanScreen> {
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(12)),
             child: Text(
-              _hint ?? 'Наведите камеру на QR-код в телефоне организатора',
+              _hint ?? tr('Наведите камеру на QR-код в телефоне организатора'),
               textAlign: TextAlign.center,
               style: const TextStyle(color: Colors.white, fontSize: 15),
             ),
@@ -132,7 +133,7 @@ class _JoinScreenState extends State<JoinScreen> {
       me.isMe = true;
       if (p.trip.isDirect) me.name = s.myName;
     } else {
-      newWallet = Wallet(id: newId(), tripId: p.trip.id, name: 'Кошелёк: ${s.myName}');
+      newWallet = Wallet(id: newId(), tripId: p.trip.id, name: trf('Кошелёк: {0}', [s.myName]));
       newMember = Member(id: newId(), tripId: p.trip.id, name: s.myName, isChild: p.asChild, walletId: newWallet.id, isMe: true);
       wallets.add(newWallet);
       members.add(newMember);
@@ -148,7 +149,7 @@ class _JoinScreenState extends State<JoinScreen> {
     final cs = Theme.of(context).colorScheme;
     final me = App.of(context).myName;
     return Scaffold(
-      appBar: AppBar(title: const Text('Присоединиться')),
+      appBar: AppBar(title: Text(tr('Присоединиться'))),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -157,7 +158,7 @@ class _JoinScreenState extends State<JoinScreen> {
               contentPadding: const EdgeInsets.all(16),
               leading: CircleAvatar(radius: 26, backgroundColor: tripColor(p.trip.type), child: Icon(tripIcon(p.trip.type), color: Colors.white)),
               title: Text(p.trip.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 17)),
-              subtitle: Text(p.trip.isGroup ? 'группа · ${p.members.length} участников' : '${p.trip.type.label} · ${dateRange(p.trip.start, p.trip.end)} · ${p.members.length} участников'),
+              subtitle: Text(p.trip.isGroup ? trf('группа · {0} участников', [p.members.length]) : trf('{0} · {1} · {2} участников', [p.trip.type.label, dateRange(p.trip.start, p.trip.end), p.members.length])),
             ),
           ),
           const SizedBox(height: 16),
@@ -166,11 +167,11 @@ class _JoinScreenState extends State<JoinScreen> {
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  const Text('Эта поездка уже есть на телефоне.'),
+                  Text(tr('Эта поездка уже есть на телефоне.')),
                   const SizedBox(height: 12),
                   FilledButton(
                     onPressed: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => TripScreen(tripId: p.trip.id))),
-                    child: const Text('Открыть поездку'),
+                    child: Text(tr('Открыть поездку')),
                   ),
                 ]),
               ),
@@ -178,7 +179,7 @@ class _JoinScreenState extends State<JoinScreen> {
           else ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-              child: Text(p.trip.isGroup ? 'Кто вы в этой группе?' : 'Кто вы в этой поездке?', style: TextStyle(fontWeight: FontWeight.w600, color: cs.onSurface)),
+              child: Text(p.trip.isGroup ? tr('Кто вы в этой группе?') : tr('Кто вы в этой поездке?'), style: TextStyle(fontWeight: FontWeight.w600, color: cs.onSurface)),
             ),
             Card(
               child: Column(children: [
@@ -186,14 +187,14 @@ class _JoinScreenState extends State<JoinScreen> {
                   ListTile(
                     leading: Avatar(m.name, size: 36),
                     title: Text(m.name),
-                    subtitle: m.isChild ? const Text('ребёнок') : null,
+                    subtitle: m.isChild ? Text(tr('ребёнок')) : null,
                     trailing: _picked == m.id ? Icon(Icons.check_circle, color: cs.primary) : const Icon(Icons.radio_button_unchecked),
                     onTap: () => setState(() => _picked = m.id),
                   ),
                 ListTile(
                   leading: const CircleAvatar(radius: 18, child: Icon(Icons.person_add_alt, size: 18)),
-                  title: Text('Меня нет в списке — добавить «$me»'),
-                  subtitle: Text(p.asChild ? 'как ребёнка со своим телефоном' : 'со своим кошельком'),
+                  title: Text(trf('Меня нет в списке — добавить «{0}»', [me])),
+                  subtitle: Text(p.asChild ? tr('как ребёнка со своим телефоном') : tr('со своим кошельком')),
                   trailing: _picked == null ? Icon(Icons.check_circle, color: cs.primary) : const Icon(Icons.radio_button_unchecked),
                   onTap: () => setState(() => _picked = null),
                 ),
@@ -202,8 +203,8 @@ class _JoinScreenState extends State<JoinScreen> {
             const SizedBox(height: 12),
             Text(
               p.trip.isGroup
-                  ? 'Группа копируется на ваш телефон. Дальше чат и фото сами обмениваются с участниками — рядом или через интернет.'
-                  : 'Поездка копируется на ваш телефон. Дальше чат, траты и план сами обмениваются с телефонами группы — рядом или через интернет.',
+                  ? tr('Группа копируется на ваш телефон. Дальше чат и фото сами обмениваются с участниками — рядом или через интернет.')
+                  : tr('Поездка копируется на ваш телефон. Дальше чат, траты и план сами обмениваются с телефонами группы — рядом или через интернет.'),
               style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
             ),
           ],
@@ -217,7 +218,7 @@ class _JoinScreenState extends State<JoinScreen> {
                 child: FilledButton(
                   style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
                   onPressed: _join,
-                  child: const Text('Присоединиться'),
+                  child: Text(tr('Присоединиться')),
                 ),
               ),
             ),

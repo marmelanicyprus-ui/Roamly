@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:roamly/i18n.dart';
 import 'package:flutter/material.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -84,7 +85,7 @@ class _CallScreenState extends State<CallScreen> {
     try {
       final perms = [Permission.microphone, if (widget.video) Permission.camera];
       final res = await perms.request();
-      if (res[Permission.microphone]?.isGranted != true) throw 'Нужно разрешение на микрофон';
+      if (res[Permission.microphone]?.isGranted != true) throw tr('Нужно разрешение на микрофон');
       final (url, token) = await s.calls.token(widget.tripId, widget.room, s.myName);
       final room = Room();
       room.addListener(_onRoom);
@@ -101,7 +102,7 @@ class _CallScreenState extends State<CallScreen> {
       } catch (_) {}
       _proximity();
     } catch (e) {
-      _error = 'Не удалось подключиться: $e';
+      _error = trf('Не удалось подключиться: {0}', [e]);
     }
     if (mounted) setState(() => _connecting = false);
   }
@@ -226,7 +227,7 @@ class _CallScreenState extends State<CallScreen> {
     setState(() {});
   }
 
-  String _nameOf(Participant p) => p is LocalParticipant ? 'Вы' : (p.name.isNotEmpty ? p.name : 'Участник');
+  String _nameOf(Participant p) => p is LocalParticipant ? tr('Вы') : (p.name.isNotEmpty ? p.name : tr('Участник'));
 
   /// Плитка участника: видео или аватарка; говорящий подсвечен.
   Widget _view(Participant p, {bool small = false, bool label = true}) {
@@ -303,12 +304,12 @@ class _CallScreenState extends State<CallScreen> {
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 const Icon(Icons.phone_missed, color: Colors.white70, size: 56),
                 const SizedBox(height: 16),
-                const Text('Звонок уже закончился', style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w600)),
+                Text(tr('Звонок уже закончился'), style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 24),
                 FilledButton.icon(
                   style: FilledButton.styleFrom(backgroundColor: const Color(0xFF16A34A), minimumSize: const Size(220, 50)),
                   icon: Icon(widget.video ? Icons.videocam : Icons.call),
-                  label: const Text('Перезвонить'),
+                  label: Text(tr('Перезвонить')),
                   onPressed: () async {
                     final nav = Navigator.of(context);
                     final b = await _s.repo.bundle(widget.tripId);
@@ -317,7 +318,7 @@ class _CallScreenState extends State<CallScreen> {
                         builder: (_) => CallScreen(tripId: widget.tripId, room: room, video: widget.video, title: widget.title, outgoing: true)));
                   },
                 ),
-                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Закрыть', style: TextStyle(color: Colors.white70))),
+                TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Закрыть'), style: TextStyle(color: Colors.white70))),
               ]),
             ),
           ),
@@ -334,19 +335,19 @@ class _CallScreenState extends State<CallScreen> {
     final size = MediaQuery.of(context).size;
     final status = _error ??
         switch (_endedHow) {
-          'declined' => 'Звонок отклонён',
-          'noanswer' || 'missed' => 'Не отвечает',
-          'ended' => 'Звонок завершён',
-          'over' => 'Звонок уже закончился',
+          'declined' => tr('Звонок отклонён'),
+          'noanswer' || 'missed' => tr('Не отвечает'),
+          'ended' => tr('Звонок завершён'),
+          'over' => tr('Звонок уже закончился'),
           _ => null,
         } ??
         (_connecting
-            ? 'Подключаюсь…'
+            ? tr('Подключаюсь…')
             : remotes.isEmpty
-                ? (widget.outgoing && !_everRemote ? 'Звоним…' : 'Ждём остальных…')
+                ? (widget.outgoing && !_everRemote ? tr('Звоним…') : tr('Ждём остальных…'))
                 : remotes.length == 1
-                    ? (_anyVideo ? '' : 'Идёт звонок')
-                    : 'В звонке: ${remotes.length + 1}');
+                    ? (_anyVideo ? '' : tr('Идёт звонок'))
+                    : trf('В звонке: {0}', [remotes.length + 1]));
 
     Widget stage;
     if (!_anyVideo || me == null) {
@@ -409,11 +410,11 @@ class _CallScreenState extends State<CallScreen> {
               padding: EdgeInsets.fromLTRB(12, 24, 12, MediaQuery.of(context).padding.bottom + 20),
               decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.bottomCenter, end: Alignment.topCenter, colors: [Colors.black54, Colors.transparent])),
               child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-                _round(_mic ? Icons.mic : Icons.mic_off, _mic ? 'Выключить микрофон' : 'Включить микрофон', _toggleMic, on: _mic),
-                _round(_cam ? Icons.videocam : Icons.videocam_off, _cam ? 'Выключить камеру' : 'Включить камеру', _toggleCam, on: _cam),
-                if (_cam) _round(Icons.cameraswitch_outlined, 'Переключить камеру', _flipCamera),
-                _round(_speaker ? Icons.volume_up : Icons.hearing, _speaker ? 'Динамик' : 'Телефон у уха', _toggleSpeaker, on: _speaker),
-                _round(Icons.call_end, 'Завершить', _hangUp, color: sosColor(context)),
+                _round(_mic ? Icons.mic : Icons.mic_off, _mic ? tr('Выключить микрофон') : tr('Включить микрофон'), _toggleMic, on: _mic),
+                _round(_cam ? Icons.videocam : Icons.videocam_off, _cam ? tr('Выключить камеру') : tr('Включить камеру'), _toggleCam, on: _cam),
+                if (_cam) _round(Icons.cameraswitch_outlined, tr('Переключить камеру'), _flipCamera),
+                _round(_speaker ? Icons.volume_up : Icons.hearing, _speaker ? tr('Динамик') : tr('Телефон у уха'), _toggleSpeaker, on: _speaker),
+                _round(Icons.call_end, tr('Завершить'), _hangUp, color: sosColor(context)),
               ]),
             ),
           ),
@@ -541,15 +542,15 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
             Text(name, style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w600)),
             const SizedBox(height: 6),
             Text(
-              _ended != null ? 'Звонок завершён' : '${widget.video ? 'Видеозвонок' : 'Звонок'} · ${widget.tripName}',
+              _ended != null ? tr('Звонок завершён') : '${widget.video ? 'Видеозвонок' : 'Звонок'} · ${widget.tripName}',
               style: const TextStyle(color: Colors.white70),
             ),
             const Spacer(),
             if (_ended == null)
               Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-                _btn(context, Icons.call_end, 'Отклонить', sosColor(context), _decline),
-                _btn(context, Icons.call, 'Ответить', const Color(0xFF16A34A), () => _answer(false)),
-                if (widget.video) _btn(context, Icons.videocam, 'С видео', const Color(0xFF16A34A), () => _answer(true)),
+                _btn(context, Icons.call_end, tr('Отклонить'), sosColor(context), _decline),
+                _btn(context, Icons.call, tr('Ответить'), const Color(0xFF16A34A), () => _answer(false)),
+                if (widget.video) _btn(context, Icons.videocam, tr('С видео'), const Color(0xFF16A34A), () => _answer(true)),
               ]),
             const SizedBox(height: 24),
           ]),

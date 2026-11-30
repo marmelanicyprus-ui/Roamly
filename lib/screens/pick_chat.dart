@@ -1,4 +1,5 @@
 // Выбор беседы: куда переслать сообщение или заметку.
+import 'package:roamly/i18n.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -42,7 +43,7 @@ Widget chatIcon(Trip t, String title, {String? device, double size = 40}) {
     return CircleAvatar(radius: size / 2, backgroundImage: img);
   }
   final (IconData icon, Color color) = switch (t.kind) {
-    2 => (Icons.groups_2_outlined, const Color(0xFF7C3AED)),
+    2 => (Icons.groups_2_outlined, Color(0xFF7C3AED)),
     3 => (Icons.bookmark_outline, accentLight),
     _ => (tripIcon(t.type), tripColor(t.type)),
   };
@@ -67,10 +68,10 @@ Future<Trip?> pickChat(BuildContext context, {String? except, String title = 'П
           ListTile(
             leading: chatIcon(c.trip, c.title, device: c.device),
             title: Text(c.title),
-            subtitle: Text(switch (c.trip.kind) { 1 => 'личный чат', 2 => 'группа', 3 => 'только вы', _ => 'поездка' }),
+            subtitle: Text(switch (c.trip.kind) { 1 => tr('личный чат'), 2 => tr('группа'), 3 => tr('только вы'), _ => tr('поездка') }),
             onTap: () => Navigator.pop(ctx, c.trip),
           ),
-        if (list.isEmpty) const ListTile(title: Text('Других бесед пока нет')),
+        if (list.isEmpty) ListTile(title: Text(tr('Других бесед пока нет'))),
       ]),
     ),
   );

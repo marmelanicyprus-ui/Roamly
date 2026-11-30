@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'package:roamly/i18n.dart';
 import '../app_state.dart';
 import '../data.dart';
 import '../money.dart';
@@ -94,13 +95,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   }
 
   String? get _error {
-    if (_amountCents <= 0) return 'Введите сумму';
-    if (_currency != _b!.trip.currency && _rateValue <= 0) return 'Укажите курс';
+    if (_amountCents <= 0) return tr('Введите сумму');
+    if (_currency != _b!.trip.currency && _rateValue <= 0) return tr('Укажите курс');
     final parts = _parts();
-    if (parts.isEmpty) return 'Отметьте, на кого делим';
+    if (parts.isEmpty) return tr('Отметьте, на кого делим');
     final sum = parts.values.fold<int>(0, (a, v) => a + v);
     if (_mode == SplitMode.manual && sum != _tripCents) {
-      return 'Сумма долей ${money(sum, _b!.trip.currency)} ≠ ${money(_tripCents, _b!.trip.currency)}';
+      return trf('Сумма долей {0} ≠ {1}', [money(sum, _b!.trip.currency), money(_tripCents, _b!.trip.currency)]);
     }
     return null;
   }
@@ -134,7 +135,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         ? ms.length.toDouble()
         : ms.fold<double>(0, (a, m) => a + weightOf(m, _b!.trip.childPercent));
     final s = shares == shares.roundToDouble() ? shares.toInt().toString() : shares.toStringAsFixed(1).replaceAll('.', ',');
-    return '${ms.map((m) => m.name).join(', ')} · $adults взр.${kids > 0 ? ' + $kids дет.' : ''} · $s дол.';
+    return trf('{0} · {1} взр.{2} · {3} дол.', [ms.map((m) => m.name).join(', '), adults, kids > 0 ? ' + $kids дет.' : '', s]);
   }
 
   @override
@@ -146,7 +147,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     final parts = _parts();
     final err = _error;
     return Scaffold(
-      appBar: AppBar(title: const Text('Новая трата')),
+      appBar: AppBar(title: Text(tr('Новая трата'))),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -181,20 +182,20 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                   TextField(
                     controller: _rate,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: InputDecoration(labelText: 'Курс: 1 $_currency = ? $cur', helperText: App.read(context).rates.date.isEmpty
-                        ? 'Курса ещё нет — введите вручную (появится при интернете)'
-                        : 'Курс ЕЦБ на ${App.read(context).rates.date}; можно поправить'),
+                    decoration: InputDecoration(labelText: trf('Курс: 1 {0} = ? {1}', [_currency, cur]), helperText: App.read(context).rates.date.isEmpty
+                        ? tr('Курса ещё нет — введите вручную (появится при интернете)')
+                        : trf('Курс ЕЦБ на {0}; можно поправить', [App.read(context).rates.date])),
                     onChanged: (_) => setState(() {}),
                   ),
                   const SizedBox(height: 4),
-                  Text('В валюте поездки: ${money(_tripCents, cur)}', style: TextStyle(color: cs.onSurfaceVariant)),
+                  Text(trf('В валюте поездки: {0}', [money(_tripCents, cur)]), style: TextStyle(color: cs.onSurfaceVariant)),
                 ],
                 const SizedBox(height: 12),
                 Wrap(spacing: 6, runSpacing: 6, children: [
                   for (final c in categories)
                     ChoiceChip(
                       avatar: Icon(categoryIcon(c), size: 18),
-                      label: Text(c),
+                      label: Text(tr(c)),
                       selected: _category == c,
                       showCheckmark: false,
                       onSelected: (_) => setState(() => _category = c),
@@ -204,11 +205,11 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                 TextField(
                   controller: _title,
                   textCapitalization: TextCapitalization.sentences,
-                  decoration: InputDecoration(labelText: 'Описание', hintText: _category),
+                  decoration: InputDecoration(labelText: tr('Описание'), hintText: _category),
                 ),
                 const SizedBox(height: 8),
                 Row(children: [
-                  Text('Платил', style: TextStyle(color: cs.onSurfaceVariant)),
+                  Text(tr('Платил'), style: TextStyle(color: cs.onSurfaceVariant)),
                   const SizedBox(width: 12),
                   Expanded(
                     child: DropdownButton<String>(
@@ -218,7 +219,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                         for (final m in b.members)
                           DropdownMenuItem(
                             value: m.id,
-                            child: Row(children: [Avatar(m.name, size: 26, device: m.device), const SizedBox(width: 8), Text(m.isMe ? '${m.name} (вы)' : m.name)]),
+                            child: Row(children: [Avatar(m.name, size: 26, device: m.device), const SizedBox(width: 8), Text(m.isMe ? trf('{0} (вы)', [m.name]) : m.name)]),
                           ),
                       ],
                       onChanged: (v) => setState(() => _payer = v),
@@ -234,10 +235,10 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 SegmentedButton<SplitMode>(
-                  segments: const [
-                    ButtonSegment(value: SplitMode.rules, label: Text('По правилам')),
-                    ButtonSegment(value: SplitMode.equal, label: Text('Поровну')),
-                    ButtonSegment(value: SplitMode.manual, label: Text('Вручную')),
+                  segments: [
+                    ButtonSegment(value: SplitMode.rules, label: Text(tr('По правилам'))),
+                    ButtonSegment(value: SplitMode.equal, label: Text(tr('Поровну'))),
+                    ButtonSegment(value: SplitMode.manual, label: Text(tr('Вручную'))),
                   ],
                   selected: {_mode},
                   showSelectedIcon: false,
@@ -246,9 +247,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                 const SizedBox(height: 8),
                 Text(
                   switch (_mode) {
-                    SplitMode.rules => 'Правило поездки: дети платят ${b.trip.childPercent}%',
-                    SplitMode.equal => 'Каждый участник — одна доля, дети тоже',
-                    SplitMode.manual => 'Впишите сумму каждого кошелька в $cur',
+                    SplitMode.rules => trf('Правило поездки: дети платят {0}%', [b.trip.childPercent]),
+                    SplitMode.equal => tr('Каждый участник — одна доля, дети тоже'),
+                    SplitMode.manual => trf('Впишите сумму каждого кошелька в {0}', [cur]),
                   },
                   style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
                 ),
@@ -294,10 +295,10 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
             FilledButton(
               style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
               onPressed: err == null ? _save : null,
-              child: const Text('Сохранить'),
+              child: Text(tr('Сохранить')),
             ),
             const SizedBox(height: 4),
-            Text('Появится в чате поездки', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+            Text(tr('Появится в чате поездки'), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           ]),
         ),
       ),

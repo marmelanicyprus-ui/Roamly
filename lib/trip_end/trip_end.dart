@@ -2,6 +2,7 @@
 // Организатор завершает у всех (запись trip.finish), любой участник — только у себя; без действий — само
 // через 3 дня после окончания. Дальше: день на фото → фотокнига (собирает телефон организатора)
 // → 7 дней на скачивание → вложения удаляются с сервера (или раньше, когда все скачали).
+import 'package:roamly/i18n.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -19,14 +20,14 @@ import '../sync/nearby_sync.dart' show NearbySync;
 import '../sync/server_sync.dart' show serverHost;
 import 'photobook.dart';
 
-final _dm = DateFormat('d MMMM', 'ru');
+DateFormat get _dm => DateFormat('d MMMM', lang);
 
 String _left(DateTime until) {
   final d = until.difference(DateTime.now());
-  if (d.isNegative) return 'уже';
-  if (d.inHours >= 24) return '${d.inDays} дн.';
-  if (d.inHours >= 1) return '${d.inHours} ч';
-  return '${d.inMinutes} мин';
+  if (d.isNegative) return tr('уже');
+  if (d.inHours >= 24) return trf('{0} дн.', [d.inDays]);
+  if (d.inHours >= 1) return trf('{0} ч', [d.inHours]);
+  return trf('{0} мин', [d.inMinutes]);
 }
 
 /// Сообщить серверу, когда поездка завершена: от этого считаются 8 дней хранения вложений.
@@ -90,8 +91,7 @@ Future<PhotobookResult> publishPhotobook(AppState s, TripBundle b, FinishState s
     tripId: b.trip.id,
     authorId: b.me?.id,
     kind: MsgKind.text,
-    text: '📖 Фотокнига ${update ? 'обновлена' : 'готова'}: ${r.photos} фото. '
-        'Фото хранятся на сервере до ${_dm.format(st.deleteAt)} — скачайте («Скачать все фото» вверху поездки).',
+    text: trf('📖 Фотокнига {0}: {1} фото. Фото хранятся на сервере до {2} — скачайте («Скачать все фото» вверху поездки).', [update ? 'обновлена' : 'готова', r.photos, _dm.format(st.deleteAt)]),
     created: DateTime.now(),
     channel: 1,
   ));
@@ -104,31 +104,29 @@ Future<void> confirmFinish(BuildContext context, TripBundle b) async {
   if (!s.features.check(context, 'trip.finish')) return;
   final organizer = await s.repo.isOrganizer(b.trip.id);
   final ex = await s.repo.expenses(b.trip.id);
-  final tr = await s.repo.transfers(b.trip.id);
-  final debts = settle(balances(b, ex, tr));
+  final trs = await s.repo.transfers(b.trip.id);
+  final debts = settle(balances(b, ex, trs));
   if (!context.mounted) return;
   final forAll = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
-      title: const Text('Завершить поездку?'),
+      title: Text(tr('Завершить поездку?')),
       content: SingleChildScrollView(
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           if (debts.isNotEmpty) ...[
-            Text('Остались долги:', style: TextStyle(fontWeight: FontWeight.w600, color: Theme.of(ctx).colorScheme.error)),
+            Text(tr('Остались долги:'), style: TextStyle(fontWeight: FontWeight.w600, color: Theme.of(ctx).colorScheme.error)),
             for (final d in debts.take(6))
               Text('${b.wallet(d.fromWallet)?.name ?? '—'} → ${b.wallet(d.toWallet)?.name ?? '—'}: ${money(d.cents, b.trip.currency)}'),
             const SizedBox(height: 10),
           ],
           Text(organizer
-              ? 'У всех участников:\n• выключится показ места на карте\n• пропадут точка сбора и метки\n• траты и план — только чтение\n'
-                  '• сутки на то, чтобы добавить фото, потом — фотокнига\n• фото хранятся на сервере ещё 7 дней'
-              : 'Поездка завершится только у вас: место перестанет показываться, траты и план — только чтение. '
-                  'У остальных поездка продолжится, фотокнигу соберёт организатор.'),
+              ? tr('У всех участников:\n• выключится показ места на карте\n• пропадут точка сбора и метки\n• траты и план — только чтение\n• сутки на то, чтобы добавить фото, потом — фотокнига\n• фото хранятся на сервере ещё 7 дней')
+              : tr('Поездка завершится только у вас: место перестанет показываться, траты и план — только чтение. У остальных поездка продолжится, фотокнигу соберёт организатор.')),
         ]),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-        FilledButton(onPressed: () => Navigator.pop(ctx, organizer), child: Text(organizer ? 'Завершить у всех' : 'Завершить у себя')),
+        TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
+        FilledButton(onPressed: () => Navigator.pop(ctx, organizer), child: Text(organizer ? tr('Завершить у всех') : tr('Завершить у себя'))),
       ],
     ),
   );
@@ -144,7 +142,7 @@ Future<void> addTripPhotos(BuildContext context, TripBundle b) async {
   final messenger = ScaffoldMessenger.of(context);
   final files = await ImagePicker().pickMultiImage(limit: 100);
   if (files.isEmpty) return;
-  messenger.showSnackBar(SnackBar(content: Text('Добавляю фото: ${files.length}…')));
+  messenger.showSnackBar(SnackBar(content: Text(trf('Добавляю фото: {0}…', [files.length]))));
   var n = 0;
   for (final f in files) {
     try {
@@ -152,7 +150,7 @@ Future<void> addTripPhotos(BuildContext context, TripBundle b) async {
       n++;
     } catch (_) {}
   }
-  messenger.showSnackBar(SnackBar(content: Text('Добавлено фото: $n. Они уйдут всем и попадут в фотокнигу')));
+  messenger.showSnackBar(SnackBar(content: Text(trf('Добавлено фото: {0}. Они уйдут всем и попадут в фотокнигу', [n]))));
 }
 
 /// «Скачать все фото» в галерею телефона (что ещё не скачалось — догрузится, нажмите ещё раз).
@@ -191,7 +189,7 @@ Future<void> downloadAllPhotos(BuildContext context, TripBundle b) async {
   await s.repo.setJson('gal_saved:${b.trip.id}', done.toList());
   messenger.showSnackBar(SnackBar(
     duration: const Duration(seconds: 6),
-    content: Text(waiting == 0 ? 'В галерее (альбом Roamly): $saved' : 'В галерее: $saved. Ещё $waiting догружаются — нажмите снова чуть позже'),
+    content: Text(waiting == 0 ? trf('В галерее (альбом Roamly): {0}', [saved]) : trf('В галерее: {0}. Ещё {1} догружаются — нажмите снова чуть позже', [saved, waiting])),
   ));
 }
 
@@ -205,7 +203,7 @@ Future<void> openPhotobook(BuildContext context, Media book) async {
   }
   s.media.request(book, 'f');
   if (context.mounted) {
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Фотокнига скачивается — откройте через минуту')));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Фотокнига скачивается — откройте через минуту'))));
   }
 }
 
@@ -275,9 +273,9 @@ class _TripEndBannerState extends State<TripEndBanner> {
     try {
       final r = await publishPhotobook(s, widget.b, _st, update: update);
       messenger.showSnackBar(SnackBar(
-          content: Text('Фотокнига отправлена всем: ${r.photos} фото${r.missing > 0 ? '. Не скачались ещё ${r.missing} — они войдут при обновлении' : ''}')));
+          content: Text(trf('Фотокнига отправлена всем: {0} фото{1}', [r.photos, r.missing > 0 ? '. Не скачались ещё ${r.missing} — они войдут при обновлении' : '']))));
     } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('Не получилось: $e')));
+      messenger.showSnackBar(SnackBar(content: Text(trf('Не получилось: {0}', [e]))));
     }
     if (mounted) setState(() => _busy = false);
   }
@@ -311,14 +309,14 @@ class _TripEndBannerState extends State<TripEndBanner> {
 
     if (!_st.finished) {
       if (now.isBefore(ended)) return const SizedBox.shrink();
-      return bar(Icons.flag_circle_outlined, 'Поездка закончилась',
-          _organizer ? 'Завершите — участники добавят фото, и соберётся фотокнига' : 'Организатор завершит её у всех; можно завершить у себя', [
-        FilledButton(onPressed: () => confirmFinish(context, widget.b), child: Text(_organizer ? 'Завершить' : 'Завершить у себя')),
+      return bar(Icons.flag_circle_outlined, tr('Поездка закончилась'),
+          _organizer ? tr('Завершите — участники добавят фото, и соберётся фотокнига') : tr('Организатор завершит её у всех; можно завершить у себя'), [
+        FilledButton(onPressed: () => confirmFinish(context, widget.b), child: Text(_organizer ? tr('Завершить') : tr('Завершить у себя'))),
       ]);
     }
     if (!_st.forAll) {
-      return bar(Icons.check_circle_outline, 'Вы завершили поездку у себя', 'Фотокнигу соберёт организатор, когда завершит у всех', [
-        TextButton(onPressed: () => addTripPhotos(context, widget.b), child: const Text('Добавить фото')),
+      return bar(Icons.check_circle_outline, tr('Вы завершили поездку у себя'), tr('Фотокнигу соберёт организатор, когда завершит у всех'), [
+        TextButton(onPressed: () => addTripPhotos(context, widget.b), child: Text(tr('Добавить фото'))),
       ]);
     }
     final deleted = now.isAfter(_st.deleteAt);
@@ -326,28 +324,28 @@ class _TripEndBannerState extends State<TripEndBanner> {
       final soon = now.isBefore(_st.photobookAt);
       return bar(
         Icons.add_photo_alternate_outlined,
-        soon ? 'Добавьте свои фото из поездки' : 'Собираем фотокнигу',
+        soon ? tr('Добавьте свои фото из поездки') : tr('Собираем фотокнигу'),
         soon
-            ? 'До фотокниги ${_left(_st.photobookAt)} · фото: $_photos от $_contributors из ${widget.b.members.length}'
-            : (_organizer ? 'Соберётся на этом телефоне' : 'Её соберёт организатор'),
+            ? trf('До фотокниги {0} · фото: {1} от {2} из {3}', [_left(_st.photobookAt), _photos, _contributors, widget.b.members.length])
+            : (_organizer ? tr('Соберётся на этом телефоне') : tr('Её соберёт организатор')),
         [
-          TextButton(onPressed: () => addTripPhotos(context, widget.b), child: const Text('Добавить фото')),
+          TextButton(onPressed: () => addTripPhotos(context, widget.b), child: Text(tr('Добавить фото'))),
           if (_organizer)
-            FilledButton(onPressed: _busy ? null : () => _make(), child: Text(_busy ? 'Собираю…' : 'Собрать сейчас')),
+            FilledButton(onPressed: _busy ? null : () => _make(), child: Text(_busy ? tr('Собираю…') : tr('Собрать сейчас'))),
         ],
       );
     }
     final fresh = _photos - _bookPhotos;
     return bar(
       Icons.menu_book_outlined,
-      'Фотокнига готова',
-      deleted ? 'Фото на сервере уже удалены — у вас остались скачанные' : 'Фото на сервере до ${_dm.format(_st.deleteAt)} — скачайте',
+      tr('Фотокнига готова'),
+      deleted ? tr('Фото на сервере уже удалены — у вас остались скачанные') : trf('Фото на сервере до {0} — скачайте', [_dm.format(_st.deleteAt)]),
       [
-        if (!deleted) TextButton(onPressed: () => addTripPhotos(context, widget.b), child: const Text('Добавить фото')),
+        if (!deleted) TextButton(onPressed: () => addTripPhotos(context, widget.b), child: Text(tr('Добавить фото'))),
         if (_organizer && fresh > 0 && !deleted)
-          TextButton(onPressed: _busy ? null : () => _make(update: true), child: Text(_busy ? 'Собираю…' : 'Обновить (+$fresh фото)')),
-        TextButton(onPressed: () => downloadAllPhotos(context, widget.b), child: const Text('Скачать все фото')),
-        FilledButton(onPressed: () => openPhotobook(context, _book!), child: const Text('Открыть')),
+          TextButton(onPressed: _busy ? null : () => _make(update: true), child: Text(_busy ? tr('Собираю…') : trf('Обновить (+{0} фото)', [fresh]))),
+        TextButton(onPressed: () => downloadAllPhotos(context, widget.b), child: Text(tr('Скачать все фото'))),
+        FilledButton(onPressed: () => openPhotobook(context, _book!), child: Text(tr('Открыть'))),
       ],
     );
   }
