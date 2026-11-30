@@ -1,7 +1,7 @@
 name: roamly
 description: Roamly offline — приложение для поездок компаний и гидов, работает без интернета.
 publish_to: 'none'
-version: 0.16.0+19
+version: 0.17.0+20
 
 environment:
   sdk: '>=3.5.0 <4.0.0'
@@ -48,6 +48,9 @@ dependencies:
   flutter_local_notifications: 22.3.3 # 23.x требует compileSdk 37 (androidx.core 1.19)
   proximity_screen_lock: ^2.3.0
   pdf: ^3.11.0
+  sensors_plus: ^7.0.0
+  roamly_net:
+    path: packages/roamly_net
 
 dev_dependencies:
   flutter_test:

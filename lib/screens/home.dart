@@ -57,6 +57,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Set<String> _requests = {}; // личные чаты, которые начал другой и которые ещё не приняты
   Map<String, Map> _invites = {}; // приглашения в группы и поездки, ждут ответа
   String? _search; // строка поиска (null — поиск закрыт)
+  bool _netHintClosed = false;
   bool _loaded = false;
   Repo? _repoRef;
   Repo get _repo => _repoRef!;
@@ -514,7 +515,7 @@ class _HomeScreenState extends State<HomeScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text('Roamly offline', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 20)),
-            SyncBadge(suffix: ' · ${s.traffic.label}'),
+            SyncBadge(suffix: ' · ${s.trafficLabel}'),
           ],
         ),
         actions: [
@@ -548,6 +549,21 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           if (_invites.isNotEmpty) _invitesCard(cs),
+          if (s.traffic == TrafficMode.normal && (s.net.roaming || s.net.hotspot) && !_netHintClosed)
+            Material(
+              color: cs.secondaryContainer,
+              child: ListTile(
+                dense: true,
+                leading: Icon(s.net.roaming ? Icons.public : Icons.wifi_tethering, color: cs.onSecondaryContainer),
+                title: Text(s.net.roaming ? 'Вы в роуминге. Включить «Экономный»?' : 'Вы раздаёте интернет. Включить «Экономный»?',
+                    style: TextStyle(color: cs.onSecondaryContainer)),
+                subtitle: s.net.hotspot ? Text('У подключённых к вам Roamly экономит сам', style: TextStyle(color: cs.onSecondaryContainer)) : null,
+                trailing: Wrap(children: [
+                  TextButton(onPressed: () => setState(() => _netHintClosed = true), child: const Text('Нет')),
+                  FilledButton(onPressed: () => s.setTraffic(TrafficMode.economy), child: const Text('Включить')),
+                ]),
+              ),
+            ),
           if (s.features.notice.isNotEmpty)
             Material(
               color: cs.tertiaryContainer,
@@ -973,7 +989,34 @@ class _Menu extends StatelessWidget {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
-            child: Text('«Роуминг» — без интернета: только телефоны рядом. «Экономия» и «Только важное» — меньше трафика на вложения.',
+            child: Text(
+              switch (s.traffic) {
+                TrafficMode.normal => 'Всё приходит само.',
+                TrafficMode.economy => 'Само — сообщения, траты, места, голосовые, превью. Фото в хорошем качестве, видео и файлы — по нажатию. Карты и обновления — только в бесплатном Wi‑Fi.',
+                TrafficMode.offline => 'Интернет не тратится совсем: только телефоны рядом.',
+              },
+              style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+            ),
+          ),
+          if (s.traffic == TrafficMode.normal)
+            SwitchListTile(
+              dense: true,
+              value: s.saveOnMetered,
+              onChanged: s.setSaveOnMetered,
+              title: const Text('Экономить в мобильной сети и на раздаче'),
+              subtitle: Text(s.economyNow ? 'Сейчас экономим: ${s.trafficLabel.replaceFirst('Экономный · ', '')}' : 'Сейчас бесплатная сеть'),
+            ),
+          if (s.net.wifi && s.net.ssid != null)
+            CheckboxListTile(
+              dense: true,
+              value: s.meteredSsids.contains(s.net.ssid),
+              onChanged: (v) => s.markSsid(s.net.ssid!, v ?? false),
+              title: Text('«${s.net.ssid}» — раздача с телефона'),
+              subtitle: const Text('Отметьте, если телефон не понял сам'),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+            child: Text('Roamly за сегодня: ${(TrafficMeter.today / 1048576).toStringAsFixed(1)} МБ (без карт и звонков)',
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           ),
           const Divider(height: 24),
@@ -995,7 +1038,7 @@ class _Menu extends StatelessWidget {
                 subtitle: Text(u.error ??
                     (u.available != null
                         ? 'Есть версия ${u.available!.version}'
-                        : (u.current.isEmpty ? 'Установлена 0.16.0' : 'Установлена ${u.current} — последняя'))),
+                        : (u.current.isEmpty ? 'Установлена 0.17.0' : 'Установлена ${u.current} — последняя'))),
                 onTap: () async {
                   final has = await u.check(force: true);
                   if (has) {
@@ -1057,7 +1100,7 @@ class _Menu extends StatelessWidget {
           const Divider(height: 24),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-            child: Text('Roamly offline 0.16.0 · данные на телефонах, сервер только передаёт',
+            child: Text('Roamly offline 0.17.0 · данные на телефонах, сервер только передаёт',
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           ),
         ],

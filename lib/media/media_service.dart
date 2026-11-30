@@ -19,6 +19,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../app_state.dart' show TrafficMeter;
 import '../data.dart';
 import '../sync/nearby_sync.dart';
 import '../sync/server_sync.dart' show serverHost;
@@ -30,7 +31,7 @@ const _serverMax = 50 * 1024 * 1024; // больше — только рядом
 const _roamingFileMax = 2 * 1024 * 1024; // файлы до 2 МБ идут даже в роуминге
 
 class MediaService extends ChangeNotifier {
-  MediaService(this.repo, {required this.isRoaming, required this.serverOn}) {
+  MediaService(this.repo, {required this.isRoaming, required this.isEconomy, required this.serverOn}) {
     repo.ingestListeners.add((evs) {
       if (evs.any((e) => e.type == 'media')) schedule();
     });
@@ -42,6 +43,9 @@ class MediaService extends ChangeNotifier {
 
   final Repo repo;
   final bool Function() isRoaming;
+
+  /// Экономный режим (или платная сеть): само качается только лёгкое, остальное — по нажатию.
+  final bool Function() isEconomy;
   final bool Function() serverOn;
   NearbySync? nearby;
   Timer? _timer;
@@ -267,7 +271,7 @@ class MediaService extends ChangeNotifier {
           _lastTry[key] = DateTime.now();
           continue;
         }
-        final via = isRoaming() ? Via.roaming : Via.server;
+        final via = isRoaming() || isEconomy() ? Via.roaming : Via.server;
         if (serverOn() && auto(m, part, via)) {
           _lastTry[key] = DateTime.now();
           await _fetch(m, part);
@@ -322,6 +326,7 @@ class MediaService extends ChangeNotifier {
       final k = await _key(m.tripId).extractBytes();
       final enc = await compute(_encrypt, [Uint8List.fromList(k), plain]);
       final r = await http.put(_blobUri(m, part), body: enc, headers: {'content-type': 'application/octet-stream', 'x-dev': repo.deviceId});
+      TrafficMeter.add(enc.length);
       if (r.statusCode != 200) throw 'сервер ответил ${r.statusCode}';
     } finally {
       active.remove(key);
@@ -340,6 +345,7 @@ class MediaService extends ChangeNotifier {
         return;
       }
       if (r.statusCode != 200) throw 'сервер ответил ${r.statusCode}';
+      TrafficMeter.add(r.bodyBytes.length);
       final k = await _key(m.tripId).extractBytes();
       final plain = await compute(_decrypt, [Uint8List.fromList(k), r.bodyBytes]);
       final tmp = p.join((await getTemporaryDirectory()).path, 'dl_${newId()}');

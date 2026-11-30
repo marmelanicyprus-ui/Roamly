@@ -18,6 +18,7 @@
 //   POST /call-active {t, room}           →  {active}       есть ли кто-то в звонке
 //   POST /blob-have {t, dev, ids}          вложения получены (когда у всех — удаляются)
 //   POST /trip-finished {t, at}            поездка завершена (вложения живут ещё 8 дней)
+//   GET  /rates                            курсы валют ЕЦБ (кеш 12 ч)
 //   PUT|GET /blob/<hash>/<id>              вложения (зашифрованы ключом поездки): пока не получили все,
 //                                          но не дольше 8 дней после завершения поездки (без завершения — 30 дней)
 //   GET  /tiles/z/x/y.png                  карта
@@ -395,6 +396,28 @@ setInterval(() => {
   for (const [k, h] of hits) if (Date.now() - h.start > 3600e3) hits.delete(k);
 }, 600e3);
 
+// Курсы валют ЕЦБ (frankfurter.app, запасной — open.er-api.com): кеш 12 ч, телефоны берут у нас.
+let ratesCache = { at: 0, data: { date: '', base: 'EUR', rates: {} } };
+async function getRates() {
+  if (Date.now() - ratesCache.at < 12 * 3600e3 && ratesCache.data.date) return ratesCache.data;
+  try {
+    const r = await fetch('https://api.frankfurter.app/latest?from=EUR');
+    if (r.ok) {
+      const j = await r.json();
+      if (j.rates) ratesCache = { at: Date.now(), data: { date: j.date, base: 'EUR', rates: j.rates } };
+      return ratesCache.data;
+    }
+  } catch {}
+  try {
+    const r = await fetch('https://open.er-api.com/v6/latest/EUR');
+    if (r.ok) {
+      const j = await r.json();
+      if (j.rates) ratesCache = { at: Date.now(), data: { date: (j.time_last_update_utc || '').slice(5, 16), base: 'EUR', rates: j.rates } };
+    }
+  } catch {}
+  return ratesCache.data;
+}
+
 function healthInfo() {
   return { ok: true, calls: Boolean(LK_KEY && LK_SECRET), push: Boolean(fcm), online: online.size, map: MAPTILER_KEY ? 'maptiler' : 'opentopomap', admin: true };
 }
@@ -455,6 +478,7 @@ const http = createServer(async (req, res) => {
     // Комната всегда привязана к поездке: чужую комнату по хешу другой поездки не открыть.
     return json(200, { url: LK_URL, token: livekitToken({ room: `${b.t}-${b.room}`, id: b.id, name }) });
   }
+  if (req.method === 'GET' && req.url === '/rates') return json(200, await getRates());
   if (req.method === 'POST' && req.url === '/blob-have') {
     // телефон получил вложения (с сервера или рядом): когда получили все — удаляем
     const b = await readJson(req, 32768);

@@ -445,6 +445,8 @@ class PlanItem {
   final String time;
   final String title;
   bool done;
+  final double? lat; // место на карте (точка плана; по ним — коридор офлайн-карты)
+  final double? lng;
   PlanItem({
     required this.id,
     required this.tripId,
@@ -452,6 +454,8 @@ class PlanItem {
     required this.time,
     required this.title,
     this.done = false,
+    this.lat,
+    this.lng,
   });
   Map<String, Object?> toMap() => {
         'id': id,
@@ -460,6 +464,8 @@ class PlanItem {
         'time': time,
         'title': title,
         'done': done ? 1 : 0,
+        if (lat != null) 'lat': lat,
+        if (lng != null) 'lng': lng,
       };
   static PlanItem fromMap(Map<String, Object?> m) => PlanItem(
         id: m['id'] as String,
@@ -468,6 +474,8 @@ class PlanItem {
         time: m['time'] as String,
         title: m['title'] as String,
         done: (m['done'] as int) == 1,
+        lat: (m['lat'] as num?)?.toDouble(),
+        lng: (m['lng'] as num?)?.toDouble(),
       );
 }
 
@@ -658,7 +666,7 @@ class Repo extends ChangeNotifier {
     final dir = path == null ? await getDatabasesPath() : '';
     final db = await openDatabase(
       path ?? p.join(dir, 'roamly.db'),
-      version: 12,
+      version: 13,
       onUpgrade: (db, from, to) async {
         if (from < 2) {
           await db.execute('ALTER TABLE trips ADD COLUMN meeting_lat REAL');
@@ -699,6 +707,10 @@ class Repo extends ChangeNotifier {
           await db.execute('ALTER TABLE trips ADD COLUMN finished_at INTEGER DEFAULT 0');
           await db.execute('ALTER TABLE trips ADD COLUMN finished_by TEXT');
         }
+        if (from < 13) {
+          await db.execute('ALTER TABLE plan_items ADD COLUMN lat REAL');
+          await db.execute('ALTER TABLE plan_items ADD COLUMN lng REAL');
+        }
         if (from < 12) {
           await db.execute('ALTER TABLE trips ADD COLUMN avatar TEXT');
           await db.execute('ALTER TABLE trips ADD COLUMN avatar_ts INTEGER DEFAULT 0');
@@ -725,7 +737,7 @@ class Repo extends ChangeNotifier {
         await db.execute('''CREATE TABLE transfers (id TEXT PRIMARY KEY, trip_id TEXT, from_wallet TEXT,
           to_wallet TEXT, cents INTEGER, created INTEGER)''');
         await db.execute('''CREATE TABLE plan_items (id TEXT PRIMARY KEY, trip_id TEXT, day INTEGER,
-          time TEXT, title TEXT, done INTEGER, done_ts INTEGER DEFAULT 0)''');
+          time TEXT, title TEXT, done INTEGER, done_ts INTEGER DEFAULT 0, lat REAL, lng REAL)''');
         await _createSyncTables(db);
         await _createV5Tables(db);
         await _createV6Tables(db);
@@ -1077,6 +1089,8 @@ class Repo extends ChangeNotifier {
           'UPDATE receipts SET member_id = ?, delivered = MAX(delivered, ?), read = MAX(read, ?) WHERE trip_id = ? AND device = ?',
           [d['member'], (d['d'] as num?)?.toInt() ?? 0, (d['r'] as num?)?.toInt() ?? 0, e.tripId, e.device],
         );
+      case 'loc.ask':
+        break; // «Где ты?» показывает приложение получателя (LocationService.asked)
       case 'dm':
       case 'invite.no':
         break; // приглашения и отказы обрабатывает DirectService
@@ -1174,7 +1188,7 @@ class Repo extends ChangeNotifier {
           );
         }
       case 'plan':
-        final i = _cols((d['i'] as Map).cast<String, dynamic>(), ['id', 'trip_id', 'day', 'time', 'title', 'done']);
+        final i = _cols((d['i'] as Map).cast<String, dynamic>(), ['id', 'trip_id', 'day', 'time', 'title', 'done', 'lat', 'lng']);
         if (!await _isDeleted(tx, i['id'] as String) && await tx.insert('plan_items', {...i, 'done_ts': 0}, conflictAlgorithm: ignore) > 0) {
           await _replay(tx, e.tripId, 'plan.done', (x) => x['id'] == i['id']); // галочка могла прийти раньше пункта
         }
@@ -2222,6 +2236,9 @@ class Repo extends ChangeNotifier {
         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.trip_id = m.trip_id AND e.device = m.device)''', [tripId]);
     return {for (final x in r) x['id'] as String};
   }
+
+  /// «Где ты?»: попросить участника показать место один раз (для режима «по запросу»).
+  Future<void> askWhere(String tripId, String toMemberId, String fromName) => _one(tripId, 'loc.ask', {'to': toMemberId, 'name': fromName});
 
   Future<void> removeMember(String tripId, String memberId, String text) => _one(tripId, 'member.del', {'member': memberId, 'text': text});
 

@@ -41,6 +41,13 @@ const featureKeys = {
   'chat.drafts': 'Чат: черновики',
   'home.search': 'Главная: поиск',
   'invites.confirm': 'Приглашения с подтверждением',
+  'traffic.economy': 'Режим «Экономный» и экономия на раздаче с телефона',
+  'rates.auto': 'Курсы валют (ЕЦБ) автоматически',
+  'loc.ask': 'Место «по запросу» и «Где ты?»',
+  'loc.background': 'Место в фоне',
+  'map.plan_points': 'Точки плана на карте',
+  'map.corridor': 'Карта вдоль маршрута без интернета',
+  'map.find': '«Найти своего» — стрелка-компас',
 };
 
 class Features extends ChangeNotifier {

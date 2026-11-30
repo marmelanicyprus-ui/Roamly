@@ -168,7 +168,12 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                   DropdownButton<String>(
                     value: _currency,
                     items: [for (final c in currencies) DropdownMenuItem(value: c, child: Text(c))],
-                    onChanged: (v) => setState(() => _currency = v ?? cur),
+                    onChanged: (v) => setState(() {
+                      _currency = v ?? cur;
+                      // курс дня ЕЦБ (или последний известный без интернета)
+                      final r = App.read(context).rates.rate(_currency, cur);
+                      if (r != null) _rate.text = r.toStringAsFixed(4);
+                    }),
                   ),
                 ]),
                 if (_currency != cur) ...[
@@ -176,7 +181,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                   TextField(
                     controller: _rate,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: InputDecoration(labelText: 'Курс: 1 $_currency = ? $cur', helperText: 'Курс вводится вручную, автоматический — в следующей сборке'),
+                    decoration: InputDecoration(labelText: 'Курс: 1 $_currency = ? $cur', helperText: App.read(context).rates.date.isEmpty
+                        ? 'Курса ещё нет — введите вручную (появится при интернете)'
+                        : 'Курс ЕЦБ на ${App.read(context).rates.date}; можно поправить'),
                     onChanged: (_) => setState(() {}),
                   ),
                   const SizedBox(height: 4),

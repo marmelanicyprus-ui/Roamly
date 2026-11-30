@@ -44,10 +44,26 @@ Future<void> tripEndAutopilot(AppState s) async {
   for (final t in await s.repo.trips()) {
     if (!t.isTrip) continue;
     final st = await s.repo.finishState(t);
+    // заранее, в бесплатной сети: коридор карты вдоль маршрута для поездки, что начнётся в ближайшие 2 дня или уже идёт
+    if (!st.finished && !s.economyNow && t.start.difference(DateTime.now()).inDays <= 2) {
+      final day = DateTime.now().toIso8601String().substring(0, 10);
+      if (await s.repo.getSetting('corridor:${t.id}') != day) {
+        final pts = [
+          for (final p in await s.repo.plan(t.id))
+            if (p.lat != null && p.lng != null) (p.lat!, p.lng!),
+          if (t.meetingLat != null) (t.meetingLat!, t.meetingLng!),
+        ];
+        if (pts.isNotEmpty && await s.offlineMaps.corridor(t.id, pts) > 0) await s.repo.setSetting('corridor:${t.id}', day);
+      }
+    }
     if (!st.finished || !st.forAll) continue;
     if (await s.repo.getSetting('fin_reported:${t.id}') != '${st.at}') {
       await reportFinished(t.id, st.at);
       await s.repo.setSetting('fin_reported:${t.id}', '${st.at}');
+    }
+    if (await s.repo.getSetting('maps_dropped:${t.id}') != '1') {
+      await s.offlineMaps.dropTrip(t.id);
+      await s.repo.setSetting('maps_dropped:${t.id}', '1');
     }
     if (DateTime.now().isBefore(st.photobookAt)) continue;
     if (!await s.repo.isOrganizer(t.id)) continue;

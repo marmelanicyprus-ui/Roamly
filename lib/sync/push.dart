@@ -280,6 +280,8 @@ Future<void> showPushNotification(Map<String, dynamic> data) async {
           'meeting' => '📍 Точка сбора: ${x['text'] ?? ''}',
           'poll' => '📊 ${x['q'] ?? ''}',
           'pin' => '📌 ${x['text'] ?? ''}',
+          'loc.ask' => '📍 спрашивает, где вы — откройте, чтобы показать место',
+          'sos' => '🆘 SOS',
           'call' => x['video'] == true ? 'Видеозвонок' : 'Звонок',
           _ => null,
         };

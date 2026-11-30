@@ -77,6 +77,60 @@ class OfflineMaps extends ChangeNotifier {
     }
   }
 
+  /// Коридор вдоль маршрута (ТЗ 6.9): ±10 км вокруг каждой точки плана и полоса между соседними точками
+  /// (по прямой, расширенная на 10% длины). Полосы — до масштаба 12 (дороги и посёлки), точки — до 14.
+  Future<int> corridor(String tripId, List<(double, double)> pts) async {
+    if (!canDownload() || pts.isEmpty) return 0;
+    var n = 0;
+    final kind = 'corridor:$tripId';
+    try {
+      final old = (await ml.getListOfRegions()).where((r) => r.metadata['kind'] == kind);
+      for (final r in old) {
+        await ml.deleteOfflineRegion(r.id);
+      }
+    } catch (_) {}
+    Future<void> region(double s, double w, double nn, double e, double maxZ) async {
+      try {
+        await ml.downloadOfflineRegion(
+          ml.OfflineRegionDefinition(
+            bounds: ml.LatLngBounds(southwest: ml.LatLng(s, w), northeast: ml.LatLng(nn, e)),
+            mapStyleUrl: mapStyle,
+            minZoom: 5,
+            maxZoom: maxZ,
+          ),
+          metadata: {'kind': kind, 'ts': DateTime.now().millisecondsSinceEpoch},
+          onEvent: (_) {},
+        );
+        n++;
+      } catch (e) {
+        debugPrint('offline: коридор: $e');
+      }
+    }
+
+    for (final p in pts.take(30)) {
+      final dLat = _radiusKm / 111.0;
+      final dLng = _radiusKm / (111.0 * max(0.1, cos(p.$1 * pi / 180)));
+      await region(p.$1 - dLat, p.$2 - dLng, p.$1 + dLat, p.$2 + dLng, 14);
+    }
+    for (var i = 0; i + 1 < pts.length && i < 30; i++) {
+      final a = pts[i], b = pts[i + 1];
+      final len = distanceM(a.$1, a.$2, b.$1, b.$2) / 1000;
+      if (len < 15 || len > 600) continue; // близко — уже покрыто кругами; слишком далеко — перелёт
+      final pad = (_radiusKm + len * 0.1) / 111.0;
+      await region(min(a.$1, b.$1) - pad, min(a.$2, b.$2) - pad, max(a.$1, b.$1) + pad, max(a.$2, b.$2) + pad, 12);
+    }
+    return n;
+  }
+
+  /// Поездка завершена — её коридор и карту у точки сбора можно удалить (ТЗ 6.9).
+  Future<void> dropTrip(String tripId) async {
+    try {
+      for (final r in await ml.getListOfRegions()) {
+        if (r.metadata['kind'] == 'corridor:$tripId') await ml.deleteOfflineRegion(r.id);
+      }
+    } catch (_) {}
+  }
+
   /// Держим не больше трёх последних квадратов каждого вида.
   Future<void> _prune(String kind, {int keep = 3}) async {
     try {

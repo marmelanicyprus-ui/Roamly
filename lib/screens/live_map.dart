@@ -13,6 +13,7 @@ import '../data.dart';
 import '../geo/location_service.dart';
 import '../geo/offline_maps.dart';
 import '../geo/open_in.dart';
+import '../geo/find_screen.dart';
 import '../theme.dart';
 import 'trip.dart' show openDirect;
 import 'meeting.dart' show editMeeting;
@@ -34,6 +35,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
   DateTime? _hidden;
   Set<String> _arrived = {};
   List<MapPin> _pins = [];
+  List<PlanItem> _planPts = []; // пункты плана с местом
   final Set<String> _images = {}; // аватарки, уже добавленные в стиль карты
   LocationService? _loc;
   Repo? _repo;
@@ -66,17 +68,21 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
   Future<void> _loadState() async {
     final s = App.read(context);
     final t = widget.b.trip;
-    final sharing = await s.location.sharing(t.id);
+    final mode = await s.location.mode(t.id);
+    final sharing = mode == 'always';
     final hidden = await s.location.hiddenUntil();
     final arrived = t.meetingLat == null ? <String>{} : await s.repo.arrivals(t.id, LocationService.meetingKey(t));
     final pins = await s.repo.pins(t.id);
+    final planPts = (await s.repo.plan(t.id)).where((p) => p.lat != null && p.lng != null).toList();
     if (t.meetingLat != null) s.offlineMaps.around(t.meetingLat!, t.meetingLng!, kind: 'meeting');
     if (!mounted) return;
     setState(() {
       _sharing = sharing;
+      _mode = mode;
       _hidden = hidden;
       _arrived = arrived;
       _pins = pins;
+      _planPts = planPts;
     });
     _scheduleDraw();
   }
@@ -108,7 +114,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     final t = widget.b.trip;
     final pos = _loc!.positions(t.id);
     try {
-      final key = '${t.meetingLat},${t.meetingLng},${t.meetingTime}|${_pins.map((p) => '${p.id}:${p.text}').join(',')}';
+      final key = '${t.meetingLat},${t.meetingLng},${t.meetingTime}|${_pins.map((p) => '${p.id}:${p.text}').join(',')}|${_planPts.map((p) => p.id).join(',')}';
       if (key != _staticKey) {
         _staticKey = key;
         if (_staticCircles.isNotEmpty) await c.removeCircles(List.of(_staticCircles));
@@ -134,6 +140,27 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             textHaloWidth: 1.5,
             fontNames: const ['Noto Sans Bold'],
           ), {'meet': 1}));
+        }
+        // точки плана — синие
+        for (final it in _planPts) {
+          final g = ml.LatLng(it.lat!, it.lng!);
+          _staticCircles.add(await c.addCircle(ml.CircleOptions(
+            geometry: g,
+            circleRadius: 7,
+            circleColor: '#2563EB',
+            circleStrokeColor: '#FFFFFF',
+            circleStrokeWidth: 2,
+          ), {'plan': it.id}));
+          _staticSymbols.add(await c.addSymbol(ml.SymbolOptions(
+            geometry: g,
+            textField: '${it.time} ${it.title}',
+            textSize: 11,
+            textOffset: const Offset(0, 1.4),
+            textColor: '#1E3A8A',
+            textHaloColor: '#FFFFFF',
+            textHaloWidth: 1.5,
+            fontNames: const ['Noto Sans Regular'],
+          ), {'plan': it.id}));
         }
         for (final pin in _pins) {
           final g = ml.LatLng(pin.lat, pin.lng);
@@ -250,6 +277,10 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     if (d['m'] is String) _memberSheet(d['m'] as String);
     if (d['meet'] != null) _meetingSheet();
     if (d['pin'] is String) _pinSheet(d['pin'] as String);
+    if (d['plan'] is String) {
+      final it = _planPts.where((p) => p.id == d['plan']).firstOrNull;
+      if (it != null) showOpenIn(context, it.lat!, it.lng!, it.title);
+    }
   }
 
   void _onMapCreated(ml.MapLibreMapController c) {
@@ -446,6 +477,15 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             ].join(' · ')),
           ),
           ListTile(
+            leading: const Icon(Icons.explore_outlined),
+            title: const Text('Найти: стрелка и расстояние'),
+            subtitle: const Text('Работает и без интернета'),
+            onTap: () {
+              Navigator.pop(ctx);
+              Navigator.push(context, MaterialPageRoute(builder: (_) => FindScreen(tripId: widget.b.trip.id, memberId: m.id, name: m.name, device: m.device)));
+            },
+          ),
+          ListTile(
             leading: const Icon(Icons.center_focus_strong),
             title: const Text('Показать на карте'),
             onTap: () {
@@ -538,57 +578,102 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     );
   }
 
+  String _mode = 'always';
+
   void _visibilitySheet() {
     final s = App.read(context);
     final t = widget.b.trip;
+    final child = widget.b.me?.isChild ?? false;
     showModalBottomSheet(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          SwitchListTile(
-            value: _sharing,
-            title: const Text('Показывать моё место в этой поездке'),
-            subtitle: const Text('Видят только участники поездки'),
-            onChanged: (v) {
-              Navigator.pop(ctx);
-              s.location.setSharing(t.id, v);
-              _loadState();
-            },
-          ),
-          const Divider(),
-          const ListTile(title: Text('Невидимка во всех поездках')),
-          for (final (label, d) in [
-            ('на 1 час', const Duration(hours: 1)),
-            ('на 2 часа', const Duration(hours: 2)),
-            ('на 4 часа', const Duration(hours: 4)),
-            ('на 8 часов', const Duration(hours: 8)),
-          ])
-            ListTile(
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const ListTile(title: Text('Моё место в этой поездке', style: TextStyle(fontWeight: FontWeight.w600))),
+            if (child)
+              const ListTile(leading: Icon(Icons.child_care), title: Text('Детский режим: место видно всегда, менять его может только родитель'))
+            else
+              for (final (m, title, sub) in [
+                ('always', 'Всегда', 'Свои видят, где вы, пока идёт поездка'),
+                ('ask', 'По запросу', 'Только когда кто-то спросит «Где ты?» и вы согласитесь'),
+                ('off', 'Выключено', 'Никто не видит'),
+              ])
+                ListTile(
+                  leading: Icon(_mode == m ? Icons.radio_button_checked : Icons.radio_button_unchecked, color: Theme.of(ctx).colorScheme.primary),
+                  title: Text(title),
+                  subtitle: Text(sub),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    s.location.setMode(t.id, m);
+                    _loadState();
+                  },
+                ),
+            const Divider(),
+            const ListTile(title: Text('Невидимка во всех поездках')),
+            if (!child) ...[
+              for (final (label, d) in [
+                ('на 1 час', const Duration(hours: 1)),
+                ('на 2 часа', const Duration(hours: 2)),
+                ('на 4 часа', const Duration(hours: 4)),
+                ('на 8 часов', const Duration(hours: 8)),
+              ])
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.visibility_off_outlined),
+                  title: Text(label),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    s.location.hideFor(d);
+                    _loadState();
+                  },
+                ),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.bedtime_outlined),
+                title: const Text('до утра (8:00)'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  final now = DateTime.now();
+                  var morning = DateTime(now.year, now.month, now.day, 8);
+                  if (!morning.isAfter(now)) morning = morning.add(const Duration(days: 1));
+                  s.location.hideUntil(morning);
+                  _loadState();
+                },
+              ),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.schedule),
+                title: const Text('до своего времени…'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final tm = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(DateTime.now().add(const Duration(hours: 3))));
+                  if (tm == null) return;
+                  final now = DateTime.now();
+                  var until = DateTime(now.year, now.month, now.day, tm.hour, tm.minute);
+                  if (!until.isAfter(now)) until = until.add(const Duration(days: 1));
+                  await s.location.hideUntil(until);
+                  _loadState();
+                },
+              ),
+            ],
+            if (_hidden != null)
+              ListTile(
+                leading: const Icon(Icons.visibility_outlined),
+                title: Text('Снять невидимку (до ${_hidden!.hour.toString().padLeft(2, '0')}:${_hidden!.minute.toString().padLeft(2, '0')})'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  s.location.hideFor(null);
+                  _loadState();
+                },
+              ),
+            const ListTile(
               dense: true,
-              leading: const Icon(Icons.visibility_off_outlined),
-              title: Text(label),
-              onTap: () {
-                Navigator.pop(ctx);
-                s.location.hideFor(d);
-                _loadState();
-              },
+              title: Text('SOS работает всегда, даже в невидимке.', style: TextStyle(fontSize: 12)),
             ),
-          if (_hidden != null)
-            ListTile(
-              leading: const Icon(Icons.visibility_outlined),
-              title: const Text('Снять невидимку'),
-              onTap: () {
-                Navigator.pop(ctx);
-                s.location.hideFor(null);
-                _loadState();
-              },
-            ),
-          const ListTile(
-            dense: true,
-            title: Text('SOS работает всегда, даже в невидимке.', style: TextStyle(fontSize: 12)),
-          ),
-        ]),
+          ]),
+        ),
       ),
     );
   }
@@ -634,7 +719,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
         child: Row(children: [
           ActionChip(
             avatar: Icon(visible ? Icons.visibility_outlined : Icons.visibility_off_outlined, size: 18),
-            label: Text(visible ? 'Вас видят свои' : (_hidden != null ? 'Невидимка' : 'Вас не видно')),
+            label: Text(visible ? 'Вас видят свои' : (_hidden != null ? 'Невидимка' : (_mode == 'ask' ? 'По запросу' : 'Вас не видно'))),
             onPressed: _visibilitySheet,
           ),
           const Spacer(),

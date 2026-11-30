@@ -53,6 +53,7 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
       Future.delayed(const Duration(seconds: 5), s.updater.check);
       s.calls.incoming.addListener(_showIncoming);
       s.calls.incomingSos.addListener(_showSos);
+      s.location.asked.addListener(_showAsk);
       Push.init(onMessage: s.server.poke, onOpen: _openByHash, onCall: _onCallTap, onSos: (t) => _openSos(t.tripId, t.toRow())).then((token) async {
         if (token != null) s.server.setPushToken(token);
         // один раз: разрешить показывать звонок поверх блокировки (Android 14+ открывает настройки, если нельзя)
@@ -103,11 +104,34 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
       s0.setForeground(true);
       s0.server.setForeground(true);
       s0.features.refresh();
+      s0.location.recheck();
       final s = App.read(context);
       s.server.poke();
       s.direct.ensureIdent().catchError((_) => 0);
       s.updater.check();
     }
+  }
+
+  /// «Где ты?» от участника: показать место один раз или нет.
+  Future<void> _showAsk() async {
+    final s = App.read(context);
+    final v = s.location.asked.value;
+    if (v == null) return;
+    s.location.asked.value = null;
+    final ctx = navigatorKey.currentContext;
+    if (ctx == null) return;
+    final ok = await showDialog<bool>(
+      context: ctx,
+      builder: (c) => AlertDialog(
+        title: Text('${v.$2} спрашивает, где вы'),
+        content: const Text('Показать ваше место один раз? Его увидят только участники этой беседы.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Нет')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Показать')),
+        ],
+      ),
+    );
+    if (ok == true) await s.location.sendOnce(v.$1);
   }
 
   String? _shownSos;

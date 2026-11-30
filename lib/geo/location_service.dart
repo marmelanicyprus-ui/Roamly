@@ -54,7 +54,8 @@ String ageText(Duration d) {
 }
 
 class LocationService extends ChangeNotifier {
-  LocationService(this.repo, {required this.isRoaming});
+  LocationService(this.repo, {required this.isRoaming, required this.isEconomy});
+  final bool Function() isEconomy;
 
   final Repo repo;
   final bool Function() isRoaming;
@@ -81,13 +82,38 @@ class LocationService extends ChangeNotifier {
 
   // ---------------- видимость ----------------
 
-  Future<bool> sharing(String tripId) async => (await repo.getSetting('loc_share:$tripId')) != '0';
-
-  Future<void> setSharing(String tripId, bool on) async {
-    await repo.setSetting('loc_share:$tripId', on ? '1' : '0');
-    notifyListeners();
-    if (on) _broadcast(force: true);
+  /// Режим показа места в беседе (ТЗ 6.2): always — всегда, ask — по запросу «Где ты?», off — выключено.
+  Future<String> mode(String tripId) async {
+    final m = await repo.getSetting('loc_mode:$tripId');
+    if (m == 'always' || m == 'ask' || m == 'off') return m!;
+    return (await repo.getSetting('loc_share:$tripId')) == '0' ? 'off' : 'always';
   }
+
+  Future<bool> sharing(String tripId) async => await mode(tripId) == 'always';
+
+  Future<void> setMode(String tripId, String m) async {
+    await repo.setSetting('loc_mode:$tripId', m);
+    notifyListeners();
+    if (m == 'always') _broadcast(force: true);
+    _restartIfNeeded();
+  }
+
+  Future<void> setSharing(String tripId, bool on) => setMode(tripId, on ? 'always' : 'off');
+
+  /// Ответ на «Где ты?»: отправить своё место в эту беседу один раз (даже в режиме «по запросу»).
+  Future<void> sendOnce(String tripId) async {
+    final p = me;
+    final b = await repo.bundle(tripId);
+    if (p == null || b.me == null) return;
+    final pos = MemberPos(p.latitude, p.longitude, p.accuracy, DateTime.now().millisecondsSinceEpoch, _battery);
+    (_pos[tripId] ??= {})[b.me!.id] = pos;
+    final data = {'m': b.me!.id, ...pos.toJson()};
+    sendNearby?.call(tripId, data);
+    sendServer?.call(tripId, data);
+  }
+
+  /// Пришёл вопрос «Где ты?» для меня: беседа и кто спрашивает (показывает main.dart).
+  final asked = ValueNotifier<(String, String)?>(null);
 
   /// Невидимка до этого времени (null — видно).
   Future<DateTime?> hiddenUntil() async {
@@ -100,7 +126,11 @@ class LocationService extends ChangeNotifier {
     await repo.setSetting('loc_hide_until', d == null ? '0' : '${DateTime.now().add(d).millisecondsSinceEpoch}');
     notifyListeners();
     if (d == null) _broadcast(force: true);
+    _restartIfNeeded();
   }
+
+  /// Невидимка до определённого времени (до утра, своё время).
+  Future<void> hideUntil(DateTime t) => hideFor(t.difference(DateTime.now()));
 
   // ---------------- запуск ----------------
 
@@ -114,8 +144,21 @@ class LocationService extends ChangeNotifier {
       permission = perm == LocationPermission.always || perm == LocationPermission.whileInUse;
       notifyListeners();
       if (!permission) return;
+      _background = await _needBackground();
       _sub = Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 15),
+        // есть поездка, где место видно всегда, — продолжаем в фоне с постоянным уведомлением (ТЗ 6.9)
+        locationSettings: _background
+            ? AndroidSettings(
+                accuracy: LocationAccuracy.high,
+                distanceFilter: 15,
+                foregroundNotificationConfig: const ForegroundNotificationConfig(
+                  notificationTitle: 'Roamly делится местом',
+                  notificationText: 'Его видят только участники поездки. Выключить — на карте поездки',
+                  notificationChannelName: 'Место для поездки',
+                  setOngoing: true,
+                ),
+              )
+            : const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 15),
       ).listen(_onPosition, onError: (e) => debugPrint('loc: $e'));
       // раз в минуту — «я здесь», чтобы у остальных не устаревало время
       _beat = Timer.periodic(const Duration(minutes: 1), (_) => _broadcast());
@@ -130,6 +173,28 @@ class LocationService extends ChangeNotifier {
     _sub = null;
     _beat?.cancel();
   }
+
+  bool _background = false;
+
+  /// Нужна ли работа в фоне: идёт поездка (не завершена) и место в ней видно всегда.
+  Future<bool> _needBackground() async {
+    for (final t in await repo.trips()) {
+      if (!t.isTrip || t.phase != 'active' || await repo.isFinished(t.id)) continue;
+      if (await mode(t.id) == 'always' && await hiddenUntil() == null) return true;
+    }
+    return false;
+  }
+
+  /// Режим поменялся — при необходимости перезапустить слежение (включить или выключить фон).
+  Future<void> _restartIfNeeded() async {
+    if (_sub == null) return;
+    if (await _needBackground() == _background) return;
+    stop();
+    await start();
+  }
+
+  /// Вернулись в приложение — проверить, нужен ли ещё фон.
+  Future<void> recheck() => _restartIfNeeded();
 
   Future<void> _restore() async {
     if (_restored) return;
@@ -161,7 +226,7 @@ class LocationService extends ChangeNotifier {
     final p = me;
     if (p == null) return;
     final now = DateTime.now();
-    final minGap = isRoaming() ? const Duration(minutes: 5) : const Duration(seconds: 30);
+    final minGap = isRoaming() ? const Duration(minutes: 5) : (isEconomy() ? const Duration(minutes: 2) : const Duration(seconds: 30));
     final moved = _lastSentPos == null
         ? double.infinity
         : distanceM(_lastSentPos!.latitude, _lastSentPos!.longitude, p.latitude, p.longitude);

@@ -1,0 +1,19 @@
+name: roamly_net
+description: "Roamly offline: платная ли сеть, роуминг, раздача с телефона (Android)."
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+  flutter: '>=3.3.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.roamlyoffline.roamly_net
+        pluginClass: RoamlyNetPlugin

@@ -12,6 +12,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../app_state.dart' show TrafficMeter;
 import '../data.dart';
 import 'nearby_sync.dart' show NearbySync;
 
@@ -135,7 +136,11 @@ class ServerSync extends ChangeNotifier {
     _inFlight.clear();
   }
 
-  void _send(Map<String, Object?> m) => _ch?.sink.add(jsonEncode(m));
+  void _send(Map<String, Object?> m) {
+    final raw = jsonEncode(m);
+    TrafficMeter.add(raw.length);
+    _ch?.sink.add(raw);
+  }
 
   Future<void> _subscribe() async {
     final ids = await repo.tripIds();
@@ -155,6 +160,7 @@ class ServerSync extends ChangeNotifier {
   // ---------------- приём ----------------
 
   Future<void> _onData(dynamic raw) async {
+    if (raw is String) TrafficMeter.add(raw.length);
     Map<String, dynamic> m;
     try {
       m = (jsonDecode(raw as String) as Map).cast<String, dynamic>();

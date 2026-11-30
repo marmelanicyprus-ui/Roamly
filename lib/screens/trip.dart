@@ -14,6 +14,8 @@ import 'invite.dart';
 import 'live_map.dart';
 import 'photos.dart';
 import 'sos.dart';
+import 'meeting.dart' show MapPickerScreen;
+import 'package:latlong2/latlong.dart' show LatLng;
 import '../trip_end/trip_end.dart';
 import 'pick_chat.dart' show chatIcon;
 import 'people.dart' show addPeopleTo;
@@ -444,6 +446,16 @@ Future<void> showMembers(BuildContext context, TripBundle b) async {
             trailing: m.device == null
                 ? null
                 : Row(mainAxisSize: MainAxisSize.min, children: [
+                    if (b.trip.isTrip && !invited.contains(m.id))
+                      IconButton(
+                        icon: const Icon(Icons.share_location_outlined),
+                        tooltip: 'Где ты?',
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          App.read(context).repo.askWhere(b.trip.id, m.id, b.me?.name ?? App.read(context).myName);
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Спросили ${m.name}, где он(а)')));
+                        },
+                      ),
                     IconButton(
                       icon: const Icon(Icons.chat_bubble_outline),
                       tooltip: 'Написать лично',
@@ -691,6 +703,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
   Future<void> _add() async {
     final title = TextEditingController();
     TimeOfDay time = const TimeOfDay(hour: 9, minute: 0);
+    LatLng? place; // место на карте — точка плана
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -705,6 +718,15 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
               onPressed: () async {
                 final t = await showTimePicker(context: ctx, initialTime: time);
                 if (t != null) setD(() => time = t);
+              },
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              icon: Icon(place == null ? Icons.add_location_alt_outlined : Icons.check_circle_outline),
+              label: Text(place == null ? 'Место на карте (не обязательно)' : 'Место отмечено'),
+              onPressed: () async {
+                final p = await Navigator.push<LatLng>(ctx, MaterialPageRoute(builder: (_) => MapPickerScreen(initial: place)));
+                if (p != null) setD(() => place = p);
               },
             ),
           ]),
@@ -722,6 +744,8 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
       day: _day,
       time: '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}',
       title: title.text.trim(),
+      lat: place?.latitude,
+      lng: place?.longitude,
     ));
   }
 
