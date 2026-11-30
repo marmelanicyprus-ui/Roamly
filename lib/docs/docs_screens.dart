@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:printing/printing.dart';
@@ -13,6 +14,7 @@ import 'package:roamly_net/roamly_net.dart';
 import '../app_state.dart';
 import '../data.dart';
 import '../media/media_service.dart' show formatSize;
+import 'doc_recognize.dart';
 import 'docs_service.dart';
 
 DateFormat get _d => DateFormat('d MMM y', lang);
@@ -42,6 +44,39 @@ Future<String?> pickDocFile(BuildContext context) async {
   return x?.path;
 }
 
+/// Несколько документов сразу: из галереи — сколько угодно, файлы — несколько, камера — по одному.
+Future<List<String>> pickDocFiles(BuildContext context) async {
+  final src = await showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) => SafeArea(
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(
+          leading: const Icon(Icons.photo_library_outlined),
+          title: Text(tr('Из галереи')),
+          subtitle: Text(tr('Можно выбрать сразу несколько: паспорт, ID, права…')),
+          onTap: () => Navigator.pop(ctx, 'g'),
+        ),
+        ListTile(leading: const Icon(Icons.photo_camera_outlined), title: Text(tr('Сфотографировать')), onTap: () => Navigator.pop(ctx, 'c')),
+        ListTile(leading: const Icon(Icons.picture_as_pdf_outlined), title: Text(tr('PDF или другой файл')), onTap: () => Navigator.pop(ctx, 'f')),
+      ]),
+    ),
+  );
+  if (src == null) return [];
+  if (src == 'f') {
+    final fs = await openFiles(acceptedTypeGroups: [
+      XTypeGroup(label: tr('Документы'), extensions: ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic']),
+    ]);
+    return [for (final f in fs) f.path];
+  }
+  if (src == 'g') {
+    final xs = await ImagePicker().pickMultiImage(maxWidth: 2400, maxHeight: 2400, imageQuality: 85, limit: 20);
+    return [for (final x in xs) x.path];
+  }
+  final x = await ImagePicker().pickImage(source: ImageSource.camera, maxWidth: 2400, maxHeight: 2400, imageQuality: 85);
+  return x == null ? [] : [x.path];
+}
+
 class MyDocsScreen extends StatefulWidget {
   const MyDocsScreen({super.key});
   @override
@@ -65,12 +100,18 @@ class _MyDocsScreenState extends State<MyDocsScreen> {
   Future<void> _add() async {
     final s = App.read(context);
     if (!s.features.check(context, 'docs')) return;
-    final path = await pickDocFile(context);
-    if (path == null) return;
-    final d = await s.docs.add(path);
+    final paths = await pickDocFiles(context);
+    if (paths.isEmpty || !mounted) return;
+    setState(() => _busy = trf('Распознаю документы: {0}…', [paths.length]));
+    for (final path in paths) {
+      final d = await s.docs.add(path);
+      await s.docs.recognize(d);
+    }
+    if (mounted) setState(() => _busy = null);
     await _load();
-    if (mounted) await _edit(d);
   }
+
+  String? _busy;
 
   Future<void> _edit(MyDoc d) async {
     final name = TextEditingController(text: d.name);
@@ -167,7 +208,9 @@ class _MyDocsScreenState extends State<MyDocsScreen> {
     return Scaffold(
       appBar: AppBar(title: Text(tr('Мои документы'))),
       floatingActionButton: FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.add), label: Text(tr('Документ'))),
-      body: _docs.isEmpty
+      body: _busy != null
+          ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [const CircularProgressIndicator(), const SizedBox(height: 16), Text(_busy!)]))
+          : _docs.isEmpty
           ? Center(
               child: Padding(
                 padding: EdgeInsets.all(32),
@@ -186,7 +229,10 @@ class _MyDocsScreenState extends State<MyDocsScreen> {
                   trailing: d.expires > 0 && DateTime.fromMillisecondsSinceEpoch(d.expires).isBefore(DateTime.now().add(const Duration(days: 183)))
                       ? Icon(Icons.warning_amber_rounded, color: cs.error)
                       : null,
-                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DocViewer(title: d.name, path: d.path, pdf: d.path.toLowerCase().endsWith('.pdf')))),
+                  onTap: () async {
+                    await Navigator.push(context, MaterialPageRoute(builder: (_) => DocDetailScreen(doc: d)));
+                    _load();
+                  },
                   onLongPress: () => _menu(d),
                 ),
               Padding(
@@ -541,6 +587,139 @@ class _GuideDocsScreenState extends State<GuideDocsScreen> {
           if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Просьба отправлена в «Важное»'))));
         },
       ),
+    );
+  }
+}
+
+
+/// Документ: распознанные данные с кнопками «Скопировать» (для поиска билетов, брони и т. п.).
+class DocDetailScreen extends StatefulWidget {
+  const DocDetailScreen({super.key, required this.doc});
+  final MyDoc doc;
+  @override
+  State<DocDetailScreen> createState() => _DocDetailScreenState();
+}
+
+class _DocDetailScreenState extends State<DocDetailScreen> {
+  bool _busy = false;
+
+  MyDoc get d => widget.doc;
+
+  void _copy(String text) {
+    Clipboard.setData(ClipboardData(text: text));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Скопировано')), duration: const Duration(seconds: 1)));
+  }
+
+  String _value(String k, String v) => k == 'type' ? tr(docTypes[v] ?? v) : v;
+
+  Future<void> _editField(String k) async {
+    final c = TextEditingController(text: d.fields[k] ?? '');
+    final v = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr(docFieldNames[k] ?? k)),
+        content: TextField(controller: c, autofocus: true),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: Text(tr('Сохранить'))),
+        ],
+      ),
+    );
+    if (v == null) return;
+    setState(() => v.isEmpty ? d.fields.remove(k) : d.fields[k] = v);
+    if (k == 'expiry') d.expires = dmyToMs(v);
+    await App.read(context).docs.update(d);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final keys = [for (final k in docFieldNames.keys) if (k != 'type' && (d.fields[k] ?? '').isNotEmpty) k];
+    final all = [for (final k in docFieldNames.keys) if ((d.fields[k] ?? '').isNotEmpty) '${tr(docFieldNames[k]!)}: ${_value(k, d.fields[k]!)}'].join('\n');
+    return Scaffold(
+      appBar: AppBar(title: Text(d.name), actions: [
+        IconButton(
+          tooltip: tr('Открыть'),
+          icon: const Icon(Icons.image_outlined),
+          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DocViewer(title: d.name, path: d.path, pdf: d.path.toLowerCase().endsWith('.pdf')))),
+        ),
+      ]),
+      body: ListView(children: [
+        if (d.isImage && File(d.path).existsSync())
+          GestureDetector(
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DocViewer(title: d.name, path: d.path, pdf: false))),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.file(File(d.path), height: 200, fit: BoxFit.cover, cacheWidth: 900)),
+            ),
+          ),
+        if (d.fields.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(tr('Данные не распознались. Нажмите «Распознать ещё раз» или впишите их сами.'), style: TextStyle(color: cs.onSurfaceVariant)),
+          ),
+        ListTile(
+          leading: const Icon(Icons.category_outlined),
+          title: Text(tr('Тип')),
+          subtitle: Text(_value('type', d.fields['type'] ?? 'other')),
+          onTap: () async {
+            final v = await showDialog<String>(
+              context: context,
+              builder: (ctx) => SimpleDialog(children: [
+                for (final e in docTypes.entries) SimpleDialogOption(onPressed: () => Navigator.pop(ctx, e.key), child: Text(tr(e.value))),
+              ]),
+            );
+            if (v == null) return;
+            setState(() => d.fields['type'] = v);
+            if (!mounted) return;
+            await App.read(context).docs.update(d);
+          },
+        ),
+        for (final k in keys)
+          ListTile(
+            title: Text(tr(docFieldNames[k]!), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+            subtitle: Text(d.fields[k]!, style: const TextStyle(fontSize: 17)),
+            trailing: IconButton(icon: const Icon(Icons.copy, size: 20), tooltip: tr('Скопировать'), onPressed: () => _copy(d.fields[k]!)),
+            onTap: () => _copy(d.fields[k]!),
+            onLongPress: () => _editField(k),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: Wrap(spacing: 8, runSpacing: 8, children: [
+            if (all.isNotEmpty) FilledButton.icon(onPressed: () => _copy(all), icon: const Icon(Icons.copy_all), label: Text(tr('Скопировать всё'))),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final v = await showDialog<String>(
+                  context: context,
+                  builder: (ctx) => SimpleDialog(title: Text(tr('Добавить поле')), children: [
+                    for (final k in docFieldNames.keys)
+                      if (k != 'type' && (d.fields[k] ?? '').isEmpty) SimpleDialogOption(onPressed: () => Navigator.pop(ctx, k), child: Text(tr(docFieldNames[k]!))),
+                  ]),
+                );
+                if (v != null) _editField(v);
+              },
+              icon: const Icon(Icons.add),
+              label: Text(tr('Добавить поле')),
+            ),
+            OutlinedButton.icon(
+              onPressed: _busy
+                  ? null
+                  : () async {
+                      setState(() => _busy = true);
+                      await App.read(context).docs.recognize(d);
+                      if (mounted) setState(() => _busy = false);
+                    },
+              icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.document_scanner_outlined),
+              label: Text(tr('Распознать ещё раз')),
+            ),
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(tr('Нажатие — скопировать, долгое нажатие — исправить. Данные хранятся только на этом телефоне.'),
+              style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+        ),
+      ]),
     );
   }
 }

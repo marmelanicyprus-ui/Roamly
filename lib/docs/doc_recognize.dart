@@ -1,0 +1,193 @@
+// Распознавание документов (ТЗ 6.13, замечание 30.11.2026): тип, ФИО, номер, даты, гражданство, срок действия.
+// Паспорт, ID-карта, виза — по машиночитаемой строке внизу (MRZ, «<<<<»): она на латинице и надёжна;
+// права, свидетельство о рождении и прочее — по ключевым словам и датам. Всё на телефоне, без интернета.
+
+/// Поля документа: ключ → значение (ключи — см. [docFieldNames]).
+typedef DocFields = Map<String, String>;
+
+const docFieldNames = {
+  'type': 'Тип',
+  'surname': 'Фамилия',
+  'given': 'Имя',
+  'number': 'Номер',
+  'nationality': 'Гражданство',
+  'birth': 'Дата рождения',
+  'sex': 'Пол',
+  'issued': 'Дата выдачи',
+  'expiry': 'Действует до',
+  'country': 'Страна выдачи',
+};
+
+const docTypes = {
+  'passport': 'Паспорт',
+  'id': 'ID-карта',
+  'visa': 'Виза',
+  'license': 'Права',
+  'birth': 'Свидетельство о рождении',
+  'insurance': 'Страховка',
+  'other': 'Документ',
+};
+
+String _digits(String s) => s.replaceAll('O', '0').replaceAll('Q', '0').replaceAll('D', '0').replaceAll('I', '1').replaceAll('L', '1').replaceAll('Z', '2').replaceAll('S', '5').replaceAll('B', '8').replaceAll('G', '6');
+
+String _clean(String s) => s.replaceAll('<', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+
+/// YYMMDD → ДД.ММ.ГГГГ; [future] — срок действия (всегда 20xx), иначе дата рождения (век по смыслу).
+String? _date(String raw, {required bool future, DateTime? now}) {
+  final d = _digits(raw);
+  if (!RegExp(r'^\d{6}$').hasMatch(d)) return null;
+  final yy = int.parse(d.substring(0, 2)), mm = int.parse(d.substring(2, 4)), dd = int.parse(d.substring(4, 6));
+  if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return null;
+  final cur = (now ?? DateTime.now()).year % 100;
+  final year = future ? 2000 + yy : (yy > cur ? 1900 + yy : 2000 + yy);
+  return '${dd.toString().padLeft(2, '0')}.${mm.toString().padLeft(2, '0')}.$year';
+}
+
+int _check(String s) {
+  const w = [7, 3, 1];
+  var sum = 0;
+  for (var i = 0; i < s.length; i++) {
+    final c = s.codeUnitAt(i);
+    final v = c == 60 ? 0 : (c >= 48 && c <= 57 ? c - 48 : (c >= 65 && c <= 90 ? c - 55 : 0));
+    sum += v * w[i % 3];
+  }
+  return sum % 10;
+}
+
+void _names(String line, DocFields f) {
+  final parts = line.split('<<');
+  final sur = _clean(parts.first);
+  final given = parts.length > 1 ? _clean(parts.sublist(1).join(' ')) : '';
+  if (sur.isNotEmpty) f['surname'] = sur;
+  if (given.isNotEmpty) f['given'] = given;
+}
+
+/// MRZ из текста: null — не нашли.
+DocFields? parseMrz(String text, {DateTime? now}) {
+  final lines = [
+    for (final l in text.split('\n'))
+      if (l.contains('<')) l.toUpperCase().replaceAll(RegExp(r'[\s«»]'), '').replaceAll(RegExp(r'[^A-Z0-9<]'), '')
+  ].where((l) => l.length >= 28).toList();
+  if (lines.length < 2) return null;
+  final f = <String, String>{};
+  String fix(String l, int n) => (l.length >= n ? l.substring(0, n) : l.padRight(n, '<'));
+  // TD3 (паспорт, 2×44) или TD2 (2×36)
+  for (var i = 0; i + 1 < lines.length; i++) {
+    final a = lines[i], b = lines[i + 1];
+    final td3 = a.length >= 40 && b.length >= 40;
+    final td2 = !td3 && a.length >= 33 && b.length >= 33 && a.length <= 38;
+    if ((td3 || td2) && RegExp(r'^[PVAICS][A-Z<]').hasMatch(a)) {
+      final n = td3 ? 44 : 36;
+      final l1 = fix(a, n), l2 = fix(b, n);
+      f['type'] = l1[0] == 'P' ? 'passport' : (l1[0] == 'V' ? 'visa' : 'id');
+      f['country'] = _clean(l1.substring(2, 5));
+      _names(l1.substring(5), f);
+      final num = l2.substring(0, 9).replaceAll('<', '');
+      if (num.isNotEmpty) f['number'] = num;
+      f['nationality'] = _clean(l2.substring(10, 13));
+      final birth = _date(l2.substring(13, 19), future: false, now: now);
+      if (birth != null) f['birth'] = birth;
+      final sex = l2[20];
+      if (sex == 'M' || sex == 'F') f['sex'] = sex;
+      final exp = _date(l2.substring(21, 27), future: true, now: now);
+      if (exp != null) f['expiry'] = exp;
+      return f;
+    }
+  }
+  // TD1 (ID-карта, 3×30)
+  for (var i = 0; i + 2 < lines.length; i++) {
+    final a = fix(lines[i], 30), b = fix(lines[i + 1], 30), c = fix(lines[i + 2], 30);
+    if (!RegExp(r'^[IAC][A-Z<]').hasMatch(a)) continue;
+    f['type'] = 'id';
+    f['country'] = _clean(a.substring(2, 5));
+    final num = a.substring(5, 14).replaceAll('<', '');
+    if (num.isNotEmpty) f['number'] = num;
+    final birth = _date(b.substring(0, 6), future: false, now: now);
+    if (birth != null) f['birth'] = birth;
+    final sex = b[7];
+    if (sex == 'M' || sex == 'F') f['sex'] = sex;
+    final exp = _date(b.substring(8, 14), future: true, now: now);
+    if (exp != null) f['expiry'] = exp;
+    f['nationality'] = _clean(b.substring(15, 18));
+    _names(c, f);
+    return f;
+  }
+  return null;
+}
+
+/// Проверка контрольной цифры номера (для подсказки «проверьте номер»).
+bool mrzNumberOk(String line2) => line2.length >= 10 && _check(line2.substring(0, 9)) == int.tryParse(_digits(line2[9]));
+
+final _dateRe = RegExp(r'\b(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})\b');
+
+DateTime? parseDmy(String s) {
+  final m = _dateRe.firstMatch(s);
+  if (m == null) return null;
+  var y = int.parse(m[3]!);
+  if (y < 100) y += 2000;
+  final mo = int.parse(m[2]!), d = int.parse(m[1]!);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  return DateTime(y, mo, d);
+}
+
+String _fmt(DateTime d) => '${d.day.toString().padLeft(2, '0')}.${d.month.toString().padLeft(2, '0')}.${d.year}';
+
+/// Любой документ: сначала MRZ, иначе тип по словам и даты (самая поздняя будущая — срок действия).
+DocFields recognizeDoc(String text, {DateTime? now}) {
+  now ??= DateTime.now();
+  final mrz = parseMrz(text, now: now);
+  if (mrz != null) return mrz;
+  final low = text.toLowerCase();
+  final f = <String, String>{};
+  bool has(List<String> w) => w.any(low.contains);
+  f['type'] = has(['driving licence', 'driving license', 'permis de conduire', 'führerschein', 'водительское', 'permiso de conducción', 'carta de condução', 'patente'])
+      ? 'license'
+      : has(['birth', 'рождении', 'geburt', 'nacimiento', 'nascimento'])
+          ? 'birth'
+          : has(['visa', 'виза'])
+              ? 'visa'
+              : has(['insurance', 'страхов', 'versicherung', 'seguro', 'policy'])
+                  ? 'insurance'
+                  : has(['passport', 'паспорт', 'reisepass', 'pasaporte', 'passaporte'])
+                      ? 'passport'
+                      : has(['identity card', 'id card', 'personalausweis', 'удостоверение личности', 'documento nacional', 'carte d\'identité'])
+                          ? 'id'
+                          : 'other';
+  // явная подпись срока: «4b.», «Date of expiry», «Valid until», «Действителен до», «gültig bis»
+  final lines = text.split('\n');
+  for (var i = 0; i < lines.length; i++) {
+    final l = lines[i].toLowerCase();
+    if (RegExp(r'(^|\s)4b[.)]|expir|valid until|valid to|действителен до|действует до|срок действия|gültig bis|ablauf|caducidad|validade|válido hasta').hasMatch(l)) {
+      final d = parseDmy(lines[i]) ?? (i + 1 < lines.length ? parseDmy(lines[i + 1]) : null);
+      if (d != null) f['expiry'] = _fmt(d);
+    }
+    if (RegExp(r'(^|\s)3[.)]|date of birth|дата рождения|geburtsdatum|fecha de nacimiento|data de nascimento').hasMatch(l)) {
+      final d = parseDmy(lines[i]) ?? (i + 1 < lines.length ? parseDmy(lines[i + 1]) : null);
+      if (d != null && d.isBefore(now)) f['birth'] = _fmt(d);
+    }
+    if (RegExp(r'(^|\s)4a[.)]|date of issue|дата выдачи|ausstellungsdatum|fecha de expedición|data de emissão').hasMatch(l)) {
+      final d = parseDmy(lines[i]) ?? (i + 1 < lines.length ? parseDmy(lines[i + 1]) : null);
+      if (d != null && d.isBefore(now)) f['issued'] = _fmt(d);
+    }
+    if (RegExp(r'(^|\s)5[.)]\s').hasMatch(l) && f['type'] == 'license') {
+      final n = lines[i].replaceFirst(RegExp(r'^\s*5[.)]\s*'), '').trim();
+      if (n.length >= 5) f['number'] = n;
+    }
+  }
+  if (!f.containsKey('expiry')) {
+    final future = [for (final m in _dateRe.allMatches(text)) parseDmy(m[0]!)].whereType<DateTime>().where((d) => d.isAfter(now!)).toList()..sort();
+    if (future.isNotEmpty) f['expiry'] = _fmt(future.last);
+  }
+  return f;
+}
+
+/// Название по типу: «Паспорт — Anna».
+String docTitle(DocFields f) {
+  final type = docTypes[f['type'] ?? 'other'] ?? 'Документ';
+  final g = (f['given'] ?? '').split(' ').first;
+  if (g.isEmpty) return type;
+  return '$type — ${g[0]}${g.substring(1).toLowerCase()}';
+}
+
+/// «ДД.ММ.ГГГГ» → мс (0 — не дата).
+int dmyToMs(String? s) => s == null ? 0 : (parseDmy(s)?.millisecondsSinceEpoch ?? 0);

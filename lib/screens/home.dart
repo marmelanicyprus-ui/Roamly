@@ -8,20 +8,14 @@ import 'package:intl/intl.dart';
 import '../app_state.dart';
 import '../data.dart';
 import '../sync/sync_badge.dart';
-import '../theme.dart';
 import '../update/updater.dart';
 import 'contacts.dart';
 import 'create_trip.dart';
 import 'join.dart';
 import 'people.dart' show CreateGroupScreen;
 import 'pick_chat.dart' show chatIcon;
-import '../docs/docs_screens.dart' show MyDocsScreen;
-import '../backup/backup_screen.dart' show BackupScreen;
-import 'avatar_edit.dart';
-import 'roaming_prep.dart';
+import 'settings.dart' show AppDrawer;
 import 'trip.dart';
-
-const appVersion = '0.19.0';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -165,13 +159,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _open(String tripId) => Navigator.push(context, MaterialPageRoute(builder: (_) => TripScreen(tripId: tripId)));
 
-  Future<void> _openNotes() async {
-    final s = App.read(context);
-    if (!s.features.check(context, 'notes')) return;
-    final id = await s.repo.ensureNotes(s.myName);
-    if (mounted) _open(id);
-  }
-
   // ---------------- папки ----------------
 
   Future<String?> _askName(String title, [String initial = '']) {
@@ -251,14 +238,6 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(title: Text(trf('Папка «{0}»', [f.name]), style: const TextStyle(fontWeight: FontWeight.w600))),
-          ListTile(
-            leading: const Icon(Icons.playlist_add_check),
-            title: Text(tr('Добавить или убрать чаты')),
-            onTap: () {
-              Navigator.pop(ctx);
-              _fillFolder(f);
-            },
-          ),
           ListTile(
             leading: const Icon(Icons.edit_outlined),
             title: Text(tr('Переименовать')),
@@ -359,6 +338,17 @@ class _HomeScreenState extends State<HomeScreen> {
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             ListTile(title: Text(r.title, style: const TextStyle(fontWeight: FontWeight.w600))),
+            if (_openFolder != null && _openFolder!.trips.contains(id))
+              ListTile(
+                leading: const Icon(Icons.folder_off_outlined),
+                title: Text(tr('Убрать из папки')),
+                subtitle: Text(tr('Чат останется во «Все»')),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  setState(() => _openFolder!.trips.remove(id));
+                  await _saveFolders();
+                },
+              ),
             ListTile(
               leading: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined),
               title: Text(pinned ? tr('Открепить') : tr('Закрепить наверху')),
@@ -525,7 +515,6 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         actions: [
           IconButton(tooltip: tr('Поиск'), icon: Icon(_search == null ? Icons.search : Icons.search_off), onPressed: () => setState(() => _search = _search == null ? '' : null)),
-          IconButton(tooltip: tr('Мои заметки'), icon: const Icon(Icons.bookmark_outline), onPressed: _openNotes),
           IconButton(
             tooltip: tr('Контакты'),
             icon: const Icon(Icons.people_outline),
@@ -605,15 +594,6 @@ class _HomeScreenState extends State<HomeScreen> {
                         showCheckmark: false,
                         onSelected: (_) => setState(() => _tab = t.$1),
                       ),
-                    ),
-                  ),
-                if (_tab.startsWith('f:') && _folders.any((f) => 'f:${f.id}' == _tab))
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ActionChip(
-                      avatar: const Icon(Icons.playlist_add_check, size: 18),
-                      label: Text(tr('Чаты в папке')),
-                      onPressed: () => _fillFolder(_folders.firstWhere((f) => 'f:${f.id}' == _tab)),
                     ),
                   ),
                 ActionChip(avatar: const Icon(Icons.create_new_folder_outlined, size: 18), label: Text(tr('Папка')), onPressed: _newFolder),
@@ -710,7 +690,7 @@ class _HomeScreenState extends State<HomeScreen> {
       floatingActionButton: _rows.isEmpty
           ? null
           : FloatingActionButton(
-              onPressed: _choose,
+              onPressed: _openFolder != null ? _folderPlus : _choose,
               tooltip: tr('Новая беседа'),
               child: const Icon(Icons.edit_outlined),
             ),
@@ -725,6 +705,38 @@ class _HomeScreenState extends State<HomeScreen> {
     String? id;
     await _createHere(() async => id = await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => const CreateGroupScreen())));
     if (id != null && mounted) _open(id!);
+  }
+
+  /// Открытая папка (вкладка своей папки) или null.
+  _Folder? get _openFolder => _tab.startsWith('f:') ? _folders.where((f) => 'f:${f.id}' == _tab).firstOrNull : null;
+
+  /// «+» внутри папки: добавить в неё чаты или создать чат здесь.
+  void _folderPlus() {
+    final f = _openFolder!;
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.playlist_add),
+            title: Text(tr('Добавить чаты в папку')),
+            onTap: () {
+              Navigator.pop(ctx);
+              _fillFolder(f);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.edit_outlined),
+            title: Text(tr('Создать чат здесь')),
+            onTap: () {
+              Navigator.pop(ctx);
+              _choose();
+            },
+          ),
+        ]),
+      ),
+    );
   }
 
   void _choose() {
@@ -949,211 +961,7 @@ class _TripTile extends StatelessWidget {
 class _Menu extends StatelessWidget {
   const _Menu();
   @override
-  Widget build(BuildContext context) {
-    final s = App.of(context);
-    final cs = Theme.of(context).colorScheme;
-    return Drawer(
-      child: ListView(
-        padding: EdgeInsets.zero,
-        children: [
-          Container(
-            color: cs.primary,
-            padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 24, 20, 18),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              GestureDetector(
-                onTap: () => editAvatar(context),
-                child: Stack(children: [
-                  Avatar(s.myName, size: 56, device: s.repo.deviceId),
-                  Positioned(
-                    right: 0,
-                    bottom: 0,
-                    child: CircleAvatar(radius: 10, backgroundColor: cs.onPrimary, child: Icon(Icons.photo_camera, size: 12, color: cs.primary)),
-                  ),
-                ]),
-              ),
-              const SizedBox(height: 12),
-              Text(s.myName, style: TextStyle(color: cs.onPrimary, fontSize: 17, fontWeight: FontWeight.w600)),
-              Text(s.features.mePremium ? 'Premium' : tr('Free · тестовая сборка'), style: TextStyle(color: cs.onPrimary.withValues(alpha: 0.8), fontSize: 13)),
-            ]),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-            child: Text(tr('Режим трафика'), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Wrap(spacing: 6, runSpacing: 6, children: [
-              for (final m in TrafficMode.values)
-                ChoiceChip(
-                  label: Text(m.label),
-                  selected: s.traffic == m,
-                  showCheckmark: false,
-                  onSelected: (_) => s.setTraffic(m),
-                ),
-            ]),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
-            child: Text(
-              switch (s.traffic) {
-                TrafficMode.normal => tr('Всё приходит само.'),
-                TrafficMode.economy => tr('Само — сообщения, траты, места, голосовые, превью. Фото в хорошем качестве, видео и файлы — по нажатию. Карты и обновления — только в бесплатном Wi‑Fi.'),
-                TrafficMode.offline => tr('Интернет не тратится совсем: только телефоны рядом.'),
-              },
-              style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
-            ),
-          ),
-          if (s.traffic == TrafficMode.normal)
-            SwitchListTile(
-              dense: true,
-              value: s.saveOnMetered,
-              onChanged: s.setSaveOnMetered,
-              title: Text(tr('Экономить в мобильной сети и на раздаче')),
-              subtitle: Text(s.economyNow ? trf('Сейчас экономим: {0}', [s.trafficLabel.replaceFirst('Экономный · ', '')]) : tr('Сейчас бесплатная сеть')),
-            ),
-          if (s.net.wifi && s.net.ssid != null)
-            CheckboxListTile(
-              dense: true,
-              value: s.meteredSsids.contains(s.net.ssid),
-              onChanged: (v) => s.markSsid(s.net.ssid!, v ?? false),
-              title: Text(trf('«{0}» — раздача с телефона', [s.net.ssid])),
-              subtitle: Text(tr('Отметьте, если телефон не понял сам')),
-            ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
-            child: Text(trf('Roamly за сегодня: {0} МБ (без карт и звонков)', [(TrafficMeter.today / 1048576).toStringAsFixed(1)]),
-                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-          ),
-          const Divider(height: 24),
-          ListTile(
-            leading: const Icon(Icons.download_for_offline_outlined),
-            title: Text(tr('Подготовить к роумингу')),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const RoamingPrepScreen()));
-            },
-          ),
-          ListenableBuilder(
-            listenable: s.updater,
-            builder: (context, _) {
-              final u = s.updater;
-              return ListTile(
-                leading: const Icon(Icons.system_update_outlined),
-                title: Text(tr('Проверить обновления')),
-                subtitle: Text(u.error ??
-                    (u.available != null
-                        ? trf('Есть версия {0}', [u.available!.version])
-                        : (u.current.isEmpty ? trf('Установлена {0}', [appVersion]) : trf('Установлена {0} — последняя', [u.current])))),
-                onTap: () async {
-                  final has = await u.check(force: true);
-                  if (has) {
-                    u.dismissed = false;
-                    u.install();
-                  }
-                },
-              );
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.dark_mode_outlined),
-            title: Text(tr('Тема')),
-            subtitle: Text(switch (s.themeMode) {
-              ThemeMode.light => tr('Светлая'),
-              ThemeMode.dark => tr('Тёмная'),
-              ThemeMode.system => tr('Как в системе'),
-            }),
-            onTap: () {
-              final next = ThemeMode.values[(s.themeMode.index + 1) % 3];
-              s.setTheme(next);
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.language),
-            title: const Text('Язык · Language'),
-            subtitle: Text(languages[lang] ?? lang),
-            onTap: () async {
-              final v = await showDialog<String>(
-                context: context,
-                builder: (ctx) => SimpleDialog(
-                  title: const Text('Язык · Language'),
-                  children: [
-                    for (final e in languages.entries)
-                      SimpleDialogOption(
-                        onPressed: () => Navigator.pop(ctx, e.key),
-                        child: Row(children: [
-                          Expanded(child: Text(e.value)),
-                          if (e.key == lang) const Icon(Icons.check, size: 18),
-                        ]),
-                      ),
-                  ],
-                ),
-              );
-              if (v != null) await s.setLang(v);
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.person_outline),
-            title: Text(tr('Моё имя')),
-            subtitle: Text(s.myName),
-            onTap: () async {
-              final c = TextEditingController(text: s.myName);
-              final v = await showDialog<String>(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  title: Text(tr('Моё имя')),
-                  content: TextField(controller: c, autofocus: true),
-                  actions: [
-                    TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
-                    FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: Text(tr('Сохранить'))),
-                  ],
-                ),
-              );
-              if (v != null && v.trim().isNotEmpty) s.setName(v);
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.account_circle_outlined),
-            title: Text(tr('Аватарка')),
-            onTap: () => editAvatar(context),
-          ),
-          ListTile(
-            leading: const Icon(Icons.backup_outlined),
-            title: Text(tr('Копия и перенос')),
-            subtitle: Text(tr('Резервная копия, новый телефон')),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const BackupScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.folder_shared_outlined),
-            title: Text(tr('Мои документы')),
-            subtitle: Text(tr('Только на этом телефоне')),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const MyDocsScreen()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.badge_outlined),
-            title: Text(tr('Мой ID')),
-            subtitle: Text(s.repo.deviceId, style: const TextStyle(fontSize: 12)),
-            trailing: const Icon(Icons.copy, size: 18),
-            onTap: () {
-              Clipboard.setData(ClipboardData(text: s.repo.deviceId));
-              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('ID скопирован — его спросит поддержка'))));
-            },
-          ),
-          const Divider(height: 24),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-            child: Text(trf('Roamly offline {0} · данные на телефонах, сервер только передаёт', [appVersion]),
-                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => const AppDrawer();
 }
 
 /// Полоска «Доступна новая версия» на главном экране.

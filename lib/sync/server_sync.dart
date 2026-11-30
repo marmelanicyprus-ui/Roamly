@@ -53,7 +53,30 @@ class ServerSync extends ChangeNotifier {
   void setForeground(bool fg) {
     _fg = fg;
     if (state == ServerState.online) _send({'k': 'state', 'fg': fg});
+    _sleepTimer?.cancel();
+    if (fg) {
+      if (_sleeping) {
+        _sleeping = false;
+        _connect();
+      }
+      return;
+    }
+    // Аккумулятор: свёрнутое приложение через 3 минуты отключается от сервера — дальше будит push.
+    // Не отключаемся, если в фоне идёт показ места (ему нужна связь).
+    _sleepTimer = Timer(const Duration(minutes: 3), () {
+      if (_fg || (keepInBackground?.call() ?? false) || !_enabled) return;
+      _sleeping = true;
+      _retry?.cancel();
+      _close();
+      _set(ServerState.offline);
+    });
   }
+
+  Timer? _sleepTimer;
+  bool _sleeping = false;
+
+  /// Держать связь и в фоне (например, идёт показ места) — задаёт AppState.
+  bool Function()? keepInBackground;
 
   /// Push-токен FCM этого телефона: сервер будит по нему, когда приложение закрыто.
   void setPushToken(String token) {
@@ -84,6 +107,7 @@ class ServerSync extends ChangeNotifier {
   /// Принудительно переподключиться (например, после появления сети или push).
   void poke() {
     if (!_enabled) return;
+    _sleeping = false;
     if (state == ServerState.online) {
       _subscribe();
       _scheduleFlush();
@@ -119,7 +143,7 @@ class ServerSync extends ChangeNotifier {
 
   void _onClosed() {
     _close();
-    if (!_enabled) return;
+    if (!_enabled || _sleeping) return;
     _set(ServerState.offline);
     final delays = [2, 5, 10, 30, 60];
     final d = blocked ? 300 : delays[min(_attempt, delays.length - 1)];

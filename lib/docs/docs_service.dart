@@ -19,6 +19,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../app_state.dart' show TrafficMeter;
+import '../bookings/recognize.dart';
+import 'doc_recognize.dart';
 import '../data.dart';
 import '../sync/direct.dart';
 import '../sync/nearby_sync.dart';
@@ -33,9 +35,11 @@ class MyDoc {
   int size;
   final int created;
   int expires; // мс, 0 — не указан
-  MyDoc({required this.id, required this.name, required this.path, this.mime, this.size = 0, required this.created, this.expires = 0});
+  Map<String, String> fields; // распознанные данные (doc_recognize.dart), можно поправить
+  MyDoc({required this.id, required this.name, required this.path, this.mime, this.size = 0, required this.created, this.expires = 0, Map<String, String>? fields})
+      : fields = fields ?? {};
 
-  Map<String, Object?> toJson() => {'id': id, 'name': name, 'path': path, 'mime': mime, 'size': size, 'created': created, 'expires': expires};
+  Map<String, Object?> toJson() => {'id': id, 'name': name, 'path': path, 'mime': mime, 'size': size, 'created': created, 'expires': expires, 'fields': fields};
   static MyDoc fromJson(Map j) => MyDoc(
         id: j['id'] as String,
         name: j['name'] as String? ?? 'Документ',
@@ -44,6 +48,7 @@ class MyDoc {
         size: (j['size'] as num?)?.toInt() ?? 0,
         created: (j['created'] as num?)?.toInt() ?? 0,
         expires: (j['expires'] as num?)?.toInt() ?? 0,
+        fields: {for (final e in ((j['fields'] as Map?) ?? const {}).entries) '${e.key}': '${e.value}'},
       );
   bool get isImage => (mime ?? '').startsWith('image/') || RegExp(r'\.(jpe?g|png|webp|heic)$', caseSensitive: false).hasMatch(path);
 }
@@ -148,6 +153,23 @@ class DocsService extends ChangeNotifier {
     }
     final d = MyDoc(id: id, name: 'Документ $n', path: dest, mime: mimeOf(srcPath), size: await File(dest).length(), created: DateTime.now().millisecondsSinceEpoch);
     await _save([...docs, d]);
+    return d;
+  }
+
+  /// Распознать документ на телефоне: тип, ФИО, номер, даты, срок действия (ТЗ 6.13).
+  /// Название «Документ N» заменяется на «Паспорт — Anna», срок действия подставляется сам.
+  Future<MyDoc> recognize(MyDoc d) async {
+    try {
+      final text = await recognizeText(d.path);
+      if (text.trim().isEmpty) return d;
+      final f = recognizeDoc(text);
+      d.fields = {...f, ...d.fields};
+      if (RegExp(r'^Документ \d+$').hasMatch(d.name)) d.name = docTitle(d.fields);
+      if (d.expires == 0) d.expires = dmyToMs(d.fields['expiry']);
+      await update(d);
+    } catch (e) {
+      debugPrint('docs: распознавание: $e');
+    }
     return d;
   }
 

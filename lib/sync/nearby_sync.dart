@@ -100,6 +100,11 @@ class NearbySync extends ChangeNotifier {
   Future<void> start() async {
     if (defaultTargetPlatform != TargetPlatform.android) return; // iPhone — позже
     if (state == SyncState.searching || state == SyncState.connected) return;
+    // не с кем обмениваться (нет бесед, где есть кто-то ещё) — Bluetooth и Wi‑Fi не трогаем (аккумулятор)
+    if (!await _worth()) {
+      _waitWorth();
+      return;
+    }
     if (!await _permissions()) {
       _set(SyncState.noPermission);
       return;
@@ -107,6 +112,7 @@ class NearbySync extends ChangeNotifier {
     try {
       await _nearby.stopAdvertising();
       await _nearby.stopDiscovery();
+      _discovering = false;
       final okA = await _nearby.startAdvertising(
         _me,
         Strategy.P2P_CLUSTER,
@@ -115,21 +121,15 @@ class NearbySync extends ChangeNotifier {
         onConnectionResult: _onResult,
         onDisconnected: _onDisconnected,
       );
-      final okD = await _nearby.startDiscovery(
-        _me,
-        Strategy.P2P_CLUSTER,
-        serviceId: _serviceId,
-        onEndpointFound: _onFound,
-        onEndpointLost: (id) {
-          if (id != null) _found.remove(id);
-        },
-      );
+      final okD = await _discover(true);
       if (!okA && !okD) throw 'Nearby не запустился';
       error = null;
       _set(_peers.isEmpty ? SyncState.searching : SyncState.connected);
       _tick?.cancel();
       // Раз в минуту — повторный обмен векторами: подхватит новые поездки и всё пропущенное.
       _tick = Timer.periodic(const Duration(minutes: 1), (_) => _helloAll());
+      _startedAt = DateTime.now();
+      _planDiscovery();
     } catch (e) {
       error = _human(e);
       _set(SyncState.error);
@@ -141,7 +141,102 @@ class NearbySync extends ChangeNotifier {
     await start();
   }
 
+  bool _waiting = false;
+  Future<bool> _worth() async {
+    for (final t in await repo.trips()) {
+      if (t.archived || t.isNotes) continue;
+      if ((await repo.bundle(t.id)).members.length > 1) return true;
+    }
+    return false;
+  }
+
+  void _waitWorth() {
+    if (_waiting) return;
+    _waiting = true;
+    late void Function() l;
+    l = () async {
+      if (!await _worth()) return;
+      repo.removeListener(l);
+      _waiting = false;
+      start();
+    };
+    repo.addListener(l);
+  }
+
+  // ---------------- аккумулятор: поиск соседей не всё время ----------------
+  // Объявлять себя (advertising) — дёшево, искать (discovery) — дорого. Поэтому:
+  //   на экране — ищем непрерывно первые 2 минуты, потом 30 с из каждых 2 минут (уже есть соседи — 20 с из 3 минут);
+  //   свёрнуто — 20 с из каждых 10 минут. Соседи, которые ищут сами, находят нас по объявлению в любой момент.
+  bool _fg = true;
+  bool _discovering = false;
+  DateTime _startedAt = DateTime(2000);
+  Timer? _cycle;
+
+  void setForeground(bool fg) {
+    if (_fg == fg) return;
+    _fg = fg;
+    if (state != SyncState.searching && state != SyncState.connected) return;
+    if (fg) _startedAt = DateTime.now();
+    _planDiscovery();
+  }
+
+  Future<bool> _discover(bool on) async {
+    if (on == _discovering) return true;
+    try {
+      if (on) {
+        final ok = await _nearby.startDiscovery(
+          _me,
+          Strategy.P2P_CLUSTER,
+          serviceId: _serviceId,
+          onEndpointFound: _onFound,
+          onEndpointLost: (id) {
+            if (id != null) _found.remove(id);
+          },
+        );
+        _discovering = ok;
+        return ok;
+      }
+      await _nearby.stopDiscovery();
+      _discovering = false;
+      return true;
+    } catch (_) {
+      _discovering = false;
+      return false;
+    }
+  }
+
+  void _planDiscovery() {
+    _cycle?.cancel();
+    final Duration on, off;
+    if (_fg && DateTime.now().difference(_startedAt) < const Duration(minutes: 2)) {
+      _discover(true);
+      _cycle = Timer(const Duration(minutes: 2) - DateTime.now().difference(_startedAt), _planDiscovery);
+      return;
+    }
+    if (_fg) {
+      (on, off) = _peers.isEmpty ? (const Duration(seconds: 30), const Duration(seconds: 90)) : (const Duration(seconds: 20), const Duration(minutes: 3));
+    } else {
+      (on, off) = (const Duration(seconds: 20), const Duration(minutes: 10));
+    }
+    if (_discovering) {
+      _cycle = Timer(on, () async {
+        await _discover(false);
+        _cycle = Timer(off, () async {
+          await _discover(true);
+          _planDiscovery();
+        });
+      });
+    } else {
+      _cycle = Timer(off, () async {
+        await _discover(true);
+        _planDiscovery();
+      });
+    }
+  }
+
   Future<void> stop() async {
+    _cycle?.cancel();
+    _discovering = false;
     _tick?.cancel();
     try {
       await _nearby.stopAdvertising();

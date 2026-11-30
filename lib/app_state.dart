@@ -99,6 +99,7 @@ class AppState extends ChangeNotifier {
     offlineMaps = OfflineMaps(canDownload: () => server.state == ServerState.online && traffic != TrafficMode.offline && !economyNow);
     location.sendNearby = sync.sendLoc;
     location.sendServer = server.sendLoc;
+    server.keepInBackground = () => location.backgroundActive;
     location.onMoved = (lat, lng) => offlineMaps.around(lat, lng);
     sync.onLoc = location.receive;
     server.onLoc = location.receive;
@@ -254,8 +255,15 @@ class AppState extends ChangeNotifier {
   }
 
   void _watchNet() {
-    _netTimer ??= Timer.periodic(const Duration(seconds: 20), (_) => refreshNet());
+    _netTimer ??= Timer.periodic(const Duration(seconds: 60), (_) => refreshNet());
     refreshNet();
+  }
+
+  /// Свёрнуто — сеть не опрашиваем (аккумулятор), вернулись — сразу проверить.
+  void setNetForeground(bool fg) {
+    _netTimer?.cancel();
+    _netTimer = null;
+    if (fg && myName.isNotEmpty) _watchNet();
   }
 
   Future<void> refreshNet() async {

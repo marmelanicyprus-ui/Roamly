@@ -54,7 +54,9 @@ String ageText(Duration d) {
 }
 
 class LocationService extends ChangeNotifier {
-  LocationService(this.repo, {required this.isRoaming, required this.isEconomy});
+  LocationService(this.repo, {required this.isRoaming, required this.isEconomy}) {
+    repo.addListener(() => _bundles = null);
+  }
   final bool Function() isEconomy;
 
   final Repo repo;
@@ -140,17 +142,22 @@ class LocationService extends ChangeNotifier {
     try {
       if (!await Geolocator.isLocationServiceEnabled()) return;
       var perm = await Geolocator.checkPermission();
-      if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
+      if (perm == LocationPermission.denied && _fg) perm = await Geolocator.requestPermission();
       permission = perm == LocationPermission.always || perm == LocationPermission.whileInUse;
       notifyListeners();
       if (!permission) return;
-      _background = await _needBackground();
+      final prof = await _profile();
+      _profileKey = prof?.$4 ?? '';
+      if (prof == null) return; // в фоне место никому не нужно — GPS не держим (аккумулятор)
+      _background = !_fg;
+      final (acc, dist, interval, _) = prof;
       _sub = Geolocator.getPositionStream(
-        // есть поездка, где место видно всегда, — продолжаем в фоне с постоянным уведомлением (ТЗ 6.9)
+        // в фоне — только если есть поездка, где место видно всегда, с постоянным уведомлением (ТЗ 6.9)
         locationSettings: _background
             ? AndroidSettings(
-                accuracy: LocationAccuracy.high,
-                distanceFilter: 15,
+                accuracy: acc,
+                distanceFilter: dist,
+                intervalDuration: interval,
                 foregroundNotificationConfig: const ForegroundNotificationConfig(
                   notificationTitle: 'Roamly делится местом',
                   notificationText: 'Его видят только участники поездки. Выключить — на карте поездки',
@@ -158,10 +165,10 @@ class LocationService extends ChangeNotifier {
                   setOngoing: true,
                 ),
               )
-            : const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 15),
+            : AndroidSettings(accuracy: acc, distanceFilter: dist, intervalDuration: interval),
       ).listen(_onPosition, onError: (e) => debugPrint('loc: $e'));
-      // раз в минуту — «я здесь», чтобы у остальных не устаревало время
-      _beat = Timer.periodic(const Duration(minutes: 1), (_) => _broadcast());
+      // «я здесь», чтобы у остальных не устаревало время: на экране — раз в минуту, в фоне — раз в 5 минут
+      _beat = Timer.periodic(Duration(minutes: _fg ? 1 : 5), (_) => _broadcast());
       _bat.batteryLevel.then((v) => _battery = v).catchError((_) => -1);
     } catch (e) {
       debugPrint('loc: старт: $e');
@@ -175,6 +182,28 @@ class LocationService extends ChangeNotifier {
   }
 
   bool _background = false;
+  bool _fg = true;
+
+  /// Место отслеживается в фоне (нужна связь с сервером).
+  bool get backgroundActive => _background && _sub != null;
+  String _profileKey = '';
+
+  /// Приложение на экране или свёрнуто — меняется частота и точность GPS.
+  Future<void> setForeground(bool fg) async {
+    if (_fg == fg) return;
+    _fg = fg;
+    await _restartIfNeeded();
+  }
+
+  /// Как следить за местом (аккумулятор): на экране — точно и часто; в фоне — только если место
+  /// видно всегда, и точно — лишь пока ждём у точки сбора «я на месте»; иначе реже и экономнее.
+  /// null — не следить.
+  Future<(LocationAccuracy, int, Duration, String)?> _profile() async {
+    if (_fg) return (LocationAccuracy.high, 15, const Duration(seconds: 10), 'fg');
+    if (!await _needBackground()) return null;
+    if (await _meetingPending()) return (LocationAccuracy.high, 15, const Duration(seconds: 20), 'bg-meet');
+    return (LocationAccuracy.medium, 50, const Duration(minutes: 1), 'bg');
+  }
 
   /// Нужна ли работа в фоне: идёт поездка (не завершена) и место в ней видно всегда.
   Future<bool> _needBackground() async {
@@ -185,10 +214,22 @@ class LocationService extends ChangeNotifier {
     return false;
   }
 
-  /// Режим поменялся — при необходимости перезапустить слежение (включить или выключить фон).
+  /// Есть точка сбора, у которой я ещё не отметился.
+  Future<bool> _meetingPending() async {
+    for (final t in await repo.trips()) {
+      if (!t.isTrip || t.meetingLat == null || await repo.isFinished(t.id)) continue;
+      final b = await repo.bundle(t.id);
+      if (b.me == null) continue;
+      final here = await repo.arrivals(t.id, meetingKey(t));
+      if (!here.contains(b.me!.id)) return true;
+    }
+    return false;
+  }
+
+  /// Режим или состояние поменялись — при необходимости перезапустить слежение с другими настройками.
   Future<void> _restartIfNeeded() async {
-    if (_sub == null) return;
-    if (await _needBackground() == _background) return;
+    final key = (await _profile())?.$4 ?? '';
+    if (key == _profileKey && (_sub != null || key.isEmpty)) return;
     stop();
     await start();
   }
@@ -222,6 +263,21 @@ class LocationService extends ChangeNotifier {
 
   // ---------------- рассылка ----------------
 
+  // Беседы — не читать базу на каждое новое место (аккумулятор): кеш на 30 с.
+  List<TripBundle>? _bundles;
+  DateTime _bundlesAt = DateTime(2000);
+  Future<List<TripBundle>> _activeBundles() async {
+    if (_bundles != null && DateTime.now().difference(_bundlesAt) < const Duration(seconds: 30)) return _bundles!;
+    final out = <TripBundle>[];
+    for (final t in await repo.trips()) {
+      if (t.archived || (!t.isTrip && t.kind != 2 && !t.isDirect)) continue;
+      out.add(await repo.bundle(t.id));
+    }
+    _bundles = out;
+    _bundlesAt = DateTime.now();
+    return out;
+  }
+
   Future<void> _broadcast({bool force = false}) async {
     final p = me;
     if (p == null) return;
@@ -237,8 +293,8 @@ class LocationService extends ChangeNotifier {
     try {
       _battery = await _bat.batteryLevel;
     } catch (_) {}
-    for (final id in await repo.tripIds()) {
-      final b = await repo.bundle(id);
+    for (final b in await _activeBundles()) {
+      final id = b.trip.id;
       final mine = b.me;
       if (mine == null || b.trip.phase == 'archive' || b.trip.phase == 'past') continue;
       if (!await sharing(id)) continue;
@@ -279,8 +335,7 @@ class LocationService extends ChangeNotifier {
   static String meetingKey(Trip t) => '${t.meetingLat},${t.meetingLng},${t.meetingTime}';
 
   Future<void> _checkArrival(Position p) async {
-    for (final id in await repo.tripIds()) {
-      final b = await repo.bundle(id);
+    for (final b in await _activeBundles()) {
       final t = b.trip;
       final mine = b.me;
       if (mine == null || t.meetingLat == null || t.meetingLng == null) continue;

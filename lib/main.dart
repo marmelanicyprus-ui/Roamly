@@ -105,10 +105,16 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       s0.setForeground(false);
       s0.server.setForeground(false);
+      s0.location.setForeground(false);
+      s0.sync.setForeground(false);
+      s0.setNetForeground(false);
     }
     if (state == AppLifecycleState.resumed) {
       s0.setForeground(true);
       s0.server.setForeground(true);
+      s0.location.setForeground(true);
+      s0.sync.setForeground(true);
+      s0.setNetForeground(true);
       s0.features.refresh();
       s0.location.recheck();
       final s = App.read(context);
