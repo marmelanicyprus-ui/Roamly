@@ -26,7 +26,6 @@ jobs:
           X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1); echo "$X"; sudo xcode-select -s "$X"; xcodebuild -version
       - name: Generate iOS project
         run: |
-          flutter config --no-enable-swift-package-manager
           flutter create --org com.roamlyoffline --project-name roamly --platforms=ios .
           rm -f test/widget_test.dart
           P=ios/Runner/Info.plist
