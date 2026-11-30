@@ -216,6 +216,8 @@ export function setupAdmin({ db, DATA, online, kick, health }) {
       me: { premium: Boolean(me?.premium), blocked: Boolean(me?.blocked) },
       minBuild: Number(cfg('min_build', '0')) || 0,
       notice: cfg('notice', ''),
+      // тарифы (ТЗ 7): сколько телефонов в поездке
+      limits: { freePhones: Number(cfg('free_phones', '4')) || 4, premiumPhones: Number(cfg('premium_phones', '10')) || 10 },
     };
   }
   function addReport(b) {
@@ -378,6 +380,10 @@ ${r.author_dev ? '<button name="a" value="block" class="bad">Заблокиро�
 <input type="number" name="min_build" value="${esc(cfg('min_build', '0'))}" min="0"></label></p>
 <p><label>Сколько дней сервер хранит записи (0 — всегда). Старше — удаляются; у телефонов всё остаётся, а новички получат историю от телефонов рядом:<br>
 <input type="number" name="events_days" value="${esc(cfg('events_days', '0'))}" min="0"></label></p>
+<p><label>Тариф Free — телефонов в поездке (у организатора без Premium):<br>
+<input type="number" name="free_phones" value="${esc(cfg('free_phones', '4'))}" min="2" max="500"></label></p>
+<p><label>Тариф Premium — телефонов в поездке:<br>
+<input type="number" name="premium_phones" value="${esc(cfg('premium_phones', '10'))}" min="2" max="500"></label></p>
 <p><label>Объявление для всех (полоска на главном экране, пусто — нет):<br><input type="text" name="notice" value="${esc(cfg('notice', ''))}" size="60" maxlength="200"></label></p>
 <button>Сохранить</button></div></form>`;
   }
@@ -543,7 +549,9 @@ ${err ? `<p class="err">${esc(err)}</p>` : ''}<p><input type="text" name="login"
           setCfg('min_build', Math.max(0, Number(b.min_build) || 0));
           setCfg('notice', String(b.notice || '').slice(0, 200));
           setCfg('events_days', Math.max(0, Number(b.events_days) || 0));
-          log(s.login, 'система', `мин. сборка ${b.min_build}; объявление «${b.notice || ''}»`);
+          setCfg('free_phones', Math.min(500, Math.max(2, Number(b.free_phones) || 4)));
+          setCfg('premium_phones', Math.min(500, Math.max(2, Number(b.premium_phones) || 10)));
+          log(s.login, 'система', `мин. сборка ${b.min_build}; телефонов Free ${b.free_phones}, Premium ${b.premium_phones}; объявление «${b.notice || ''}»`);
           return redirect(res, '/admin/system'), true;
         }
         page(res, 'Система', s, systemPage());

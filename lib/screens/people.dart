@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import 'invite.dart' show phoneLimitBlock;
 import '../data.dart';
 import '../theme.dart';
 
@@ -152,6 +153,11 @@ Future<void> addPeopleTo(BuildContext context, TripBundle b) async {
   final have = {for (final m in b.members) m.device ?? 'name:${m.name.toLowerCase()}'};
   final people = await pickPeople(context, exclude: have, title: 'Добавить в «${b.trip.name}»');
   if (people == null || people.isEmpty) return;
+  final block = await phoneLimitBlock(s, b, adding: people.length);
+  if (block != null) {
+    messenger.showSnackBar(SnackBar(content: Text(block)));
+    return;
+  }
   final members = <Member>[], wallets = <Wallet>[];
   final added = <String, Person>{};
   for (final p in people) {

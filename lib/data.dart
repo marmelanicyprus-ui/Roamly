@@ -2443,6 +2443,15 @@ class Repo extends ChangeNotifier {
 
   Future<void> deleteBooking(String tripId, String id) => _one(tripId, 'booking.del', {'id': id});
 
+  /// Перед копированием файла базы: всё из журнала WAL — в основной файл.
+  Future<void> checkpoint() async {
+    try {
+      await _db.rawQuery('PRAGMA wal_checkpoint(FULL)');
+    } catch (_) {}
+  }
+
+  Future<void> closeDb() => _db.close();
+
   /// Записи журнала одного типа (новые в конце) — для служебных журналов вроде «гид открыл документ».
   Future<List<SyncEvent>> eventsOfType(String tripId, String type) async {
     final r = await _db.query('events', where: 'trip_id = ? AND type = ?', whereArgs: [tripId, type], orderBy: 'ts ASC');

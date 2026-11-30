@@ -66,7 +66,11 @@ class Features extends ChangeNotifier {
   bool blocked = false;
   int minBuild = 0;
   String notice = '';
+  int freePhones = 4, premiumPhones = 10;
   Timer? _timer;
+
+  /// Сколько телефонов можно в поездке организатора с этим тарифом (ТЗ 7).
+  int get phoneLimit => mePremium ? premiumPhones : freePhones;
 
   /// Доступна ли функция этому телефону.
   bool isOn(String key) => !off.contains(key) && (!premium.contains(key) || mePremium);
@@ -105,6 +109,9 @@ class Features extends ChangeNotifier {
     blocked = me['blocked'] == true;
     minBuild = (j['minBuild'] as num?)?.toInt() ?? 0;
     notice = j['notice'] as String? ?? '';
+    final lim = j['limits'] as Map? ?? const {};
+    freePhones = (lim['freePhones'] as num?)?.toInt() ?? 4;
+    premiumPhones = (lim['premiumPhones'] as num?)?.toInt() ?? 10;
     notifyListeners();
   }
 

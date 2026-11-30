@@ -6,6 +6,20 @@ import '../data.dart';
 import '../invite_code.dart';
 
 /// QR приглашения: ссылка roamly://join с данными поездки.
+/// Лимит телефонов в поездке (ТЗ 7): проверяет телефон организатора по своему тарифу.
+/// null — можно приглашать; иначе — текст, почему нельзя. [adding] — сколько людей добавляем.
+Future<String?> phoneLimitBlock(AppState s, TripBundle b, {int adding = 1}) async {
+  if (!b.trip.isTrip && b.trip.kind != 2) return null;
+  if (!await s.repo.isOrganizer(b.trip.id)) return null;
+  final phones = b.members.where((m) => !m.isChild || m.device != null).length;
+  final limit = s.features.phoneLimit;
+  if (phones + adding <= limit) return null;
+  return s.features.mePremium
+      ? 'В Premium — до $limit телефонов в поездке. Уже $phones.'
+      : 'В бесплатном тарифе — до $limit телефонов в поездке (уже $phones). '
+          'С Premium — до ${s.features.premiumPhones}. Premium выдаётся в поддержке (меню → «Мой ID»).';
+}
+
 class InviteScreen extends StatefulWidget {
   const InviteScreen({super.key, required this.tripId});
   final String tripId;
@@ -16,13 +30,21 @@ class InviteScreen extends StatefulWidget {
 class _InviteScreenState extends State<InviteScreen> {
   TripBundle? _b;
   bool _child = false;
+  String? _block;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_b != null) return;
-    App.read(context).repo.bundle(widget.tripId).then((b) {
-      if (mounted) setState(() => _b = b);
+    final s = App.read(context);
+    s.repo.bundle(widget.tripId).then((b) async {
+      final block = await phoneLimitBlock(s, b);
+      if (mounted) {
+        setState(() {
+          _b = b;
+          _block = block;
+        });
+      }
     });
   }
 
@@ -34,6 +56,8 @@ class _InviteScreenState extends State<InviteScreen> {
       appBar: AppBar(title: const Text('Пригласить в поездку')),
       body: b == null
           ? const Center(child: CircularProgressIndicator())
+          : _block != null
+          ? Center(child: Padding(padding: const EdgeInsets.all(32), child: Text(_block!, textAlign: TextAlign.center)))
           : ListView(
               padding: const EdgeInsets.all(24),
               children: [

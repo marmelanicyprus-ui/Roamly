@@ -82,7 +82,7 @@ jobs:
           [ -f $G ] && sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/' $G
           [ -f android/app/build.gradle ] && sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/' android/app/build.gradle
           # Правила R8 для WebRTC (иначе звонки падают в release-сборке)
-          printf '%s\n' '-keep class org.webrtc.** { *; }' '-keep class com.cloudwebrtc.webrtc.** { *; }' '-keep class io.livekit.** { *; }' '-dontwarn org.webrtc.**' > android/app/proguard-rules.pro
+          printf '%s\n' '-keep class org.webrtc.** { *; }' '-keep class com.cloudwebrtc.webrtc.** { *; }' '-keep class io.livekit.** { *; }' '-dontwarn org.webrtc.**' '-dontwarn com.google.mlkit.vision.text.chinese.**' '-dontwarn com.google.mlkit.vision.text.devanagari.**' '-dontwarn com.google.mlkit.vision.text.japanese.**' '-dontwarn com.google.mlkit.vision.text.korean.**' > android/app/proguard-rules.pro
 
       # Скачанные библиотеки Gradle — между сборками (меньше запросов к Maven Central, он отвечает 429)
       - uses: actions/cache@v4

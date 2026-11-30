@@ -543,7 +543,8 @@ async function maybeDropBlob(trip, name) {
   if (!owner) return; // не знаем, кто загрузил (до 0.15) — удалится по сроку
   const members = qb.members.get(trip).n;
   // документ для гида (ТЗ 6.13) — получатель один: удаляем, как только он скачал
-  const need = name.startsWith('doc-') ? 1 : members - 1;
+  // перенос на новый телефон (xfer-) — тоже один получатель
+  const need = name.startsWith('doc-') || name.startsWith('xfer-') ? 1 : members - 1;
   if (need < 1) return;
   if (qb.haveCount.get(trip, name, owner).n >= need) {
     await unlink(`${BLOB_DIR}/${trip}/${name}`).catch(() => {});
@@ -623,14 +624,16 @@ async function cleanBlobs() {
       let left = 0;
       for (const f of await readdir(dir)) {
         const st = await stat(`${dir}/${f}`);
-        if (Date.now() - st.mtimeMs > BLOB_TTL) await unlink(`${dir}/${f}`).catch(() => {});
+        // перенос и документы гида, которые не забрали за сутки / 10 дней, — удалить
+        const ttl = f.startsWith('xfer-') ? 864e5 : f.startsWith('doc-') ? 10 * 864e5 : BLOB_TTL;
+        if (Date.now() - st.mtimeMs > ttl) await unlink(`${dir}/${f}`).catch(() => {});
         else left++;
       }
       if (left === 0) await rm(dir, { recursive: true, force: true });
     }
   } catch {}
 }
-setInterval(cleanBlobs, 6 * 3600 * 1000);
+setInterval(cleanBlobs, 3600 * 1000);
 setInterval(() => {
   for (const [t, m] of lastLoc) {
     for (const [d, l] of m) if (Date.now() - l.ts > LOC_TTL) m.delete(d);
