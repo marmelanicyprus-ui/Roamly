@@ -13,7 +13,7 @@
 - **LiveKit Cloud:** проект Roamly, регион EU (Frankfurt), `wss://roamly-4v5w8ej5.livekit.cloud`. API Key/Secret — только в `/opt/roamly/server/.env` на сервере.
 - **Загрузка кода в GitHub:** обычный `git push` в `main` (GitHub подключён к Claude 26.11.2026). Токены в чате не использовать.
 - **Список замечаний:** `docs/fixes-0.9.md` — всё сделано в 0.11.0.
-- **Админка:** `https://88-218-76-167.sslip.io/admin` (после обновления сервера через `install.sh`).
+- **Админка:** `https://88-218-76-167.sslip.io/admin` (после обновления сервера через `install.sh`). Приложение-админка для телефона: `admin_app/` (WebView на эту страницу, своя сборка `.github/workflows/admin.yml` при изменениях в `admin_app/`) → https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-admin.apk
 
 ## Стек и сборка
 

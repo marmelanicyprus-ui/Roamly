@@ -1,0 +1,53 @@
+name: Admin APK
+
+# Отдельное приложение «Roamly Админка» (admin_app/): веб-админка сервера в WebView.
+on:
+  push:
+    branches: [main]
+    paths: ['admin_app/**', '.github/workflows/admin.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: admin_app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Android project
+        run: |
+          flutter create --org com.roamlyoffline --project-name roamly_admin --platforms=android .
+          rm -rf test
+          M=android/app/src/main/AndroidManifest.xml
+          sed -i 's/android:label="[^"]*"/android:label="Roamly Админка"/' $M
+          grep -q 'android.permission.INTERNET' $M || sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' $M
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - name: Signing key (тот же тестовый ключ)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ~/.android ci
+          gh release download signing-key -p debug.keystore -D ci
+          cp ci/debug.keystore ~/.android/debug.keystore
+      - name: Build APK
+        run: flutter build apk --release || (sleep 60 && flutter build apk --release)
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk roamly-admin.apk
+          gh release upload android roamly-admin.apk --clobber
