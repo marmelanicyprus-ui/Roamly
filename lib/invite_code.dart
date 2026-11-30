@@ -2,6 +2,9 @@
 // Так присоединиться можно без интернета — достаточно отсканировать QR.
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
 import 'data.dart';
 
 const inviteScheme = 'roamly';
@@ -30,12 +33,34 @@ String buildInviteLink(TripBundle b, {bool asChild = false}) {
   return '$inviteScheme://join?d=$d';
 }
 
+/// Адрес страницы-приглашения: её можно отправить в любом мессенджере (roamly:// там не нажимается).
+/// Код — после «#», на сервер он не уходит.
+const inviteWebBase = 'https://88-218-76-167.sslip.io/j#';
+
+/// Ссылка-приглашение для отправки в мессенджере/SMS.
+String buildInviteWebLink(TripBundle b, {bool asChild = false}) => webLinkFor(buildInviteLink(b, asChild: asChild));
+
+String webLinkFor(String roamlyLink) {
+  final d = Uri.parse(roamlyLink).queryParameters['d'] ?? '';
+  return '$inviteWebBase$d';
+}
+
 /// Принимает ссылку roamly://join?d=... (или просто строку из QR). null — не наш код.
 InvitePayload? parseInvite(String raw) {
   try {
-    final uri = Uri.tryParse(raw.trim());
-    if (uri == null || uri.scheme != inviteScheme || uri.host != 'join') return null;
-    var d = uri.queryParameters['d'];
+    // ссылка может прийти внутри текста приглашения — берём саму ссылку
+    final m = RegExp(r'(roamly://join\?d=[A-Za-z0-9_\-]+|https?://\S+/j#[A-Za-z0-9_\-]+)').firstMatch(raw);
+    final link = m?.group(0) ?? raw.trim();
+    final uri = Uri.tryParse(link);
+    if (uri == null) return null;
+    String? d;
+    if (uri.scheme == inviteScheme && uri.host == 'join') {
+      d = uri.queryParameters['d'];
+    } else if ((uri.scheme == 'https' || uri.scheme == 'http') && uri.path == '/j') {
+      d = uri.fragment;
+    } else {
+      return null;
+    }
     if (d == null || d.isEmpty) return null;
     while (d!.length % 4 != 0) {
       d += '=';
@@ -80,3 +105,20 @@ InvitePayload? parseInvite(String raw) {
     return null;
   }
 }
+
+
+/// Приглашение, найденное до ввода имени (вставили на первом экране) — main.dart откроет его после онбординга.
+final pendingInvite = ValueNotifier<InvitePayload?>(null);
+
+/// Приглашение из буфера обмена (скопировали ссылку из мессенджера). null — нет.
+Future<InvitePayload?> inviteFromClipboard() async {
+  try {
+    final t = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    return t == null ? null : parseInvite(t);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Что за приглашение — для подписи.
+String inviteKindRu(InvitePayload p) => p.trip.kind == 2 ? 'группу' : (p.trip.kind == 1 ? 'чат' : 'поездку');

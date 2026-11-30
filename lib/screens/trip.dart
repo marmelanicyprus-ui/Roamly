@@ -217,7 +217,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
                     itemBuilder: (_) => [
                       ..._chatMenuItems(),
                       PopupMenuItem(value: 'members', child: Text(tr('Участники · написать лично'))),
-                      PopupMenuItem(value: 'invite', child: Text(tr('Пригласить по QR'))),
+                      PopupMenuItem(value: 'invite', child: Text(tr('Пригласить: QR или ссылка'))),
                       PopupMenuItem(value: 'archive', child: Text(b.trip.archived ? tr('Вернуть из архива') : tr('В архив'))),
                       PopupMenuItem(value: 'delete', child: Text(tr('Удалить группу с этого телефона'))),
                     ],
@@ -387,7 +387,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
               itemBuilder: (_) => [
                 ..._chatMenuItems(),
                 PopupMenuItem(value: 'members', child: Text(tr('Участники · написать лично'))),
-                PopupMenuItem(value: 'invite', child: Text(tr('Пригласить по QR'))),
+                PopupMenuItem(value: 'invite', child: Text(tr('Пригласить: QR или ссылка'))),
                 PopupMenuItem(value: 'docs', child: Text(tr('Документы для гида'))),
                 PopupMenuItem(value: 'pack', child: Text(tr('Список вещей'))),
                 PopupMenuItem(value: 'bookings', child: Text(tr('Брони и билеты'))),

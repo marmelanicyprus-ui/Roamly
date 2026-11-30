@@ -71,6 +71,13 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
       Push.onTokenRefresh(s.server.setPushToken);
     });
     // Ссылка roamly://join?... из камеры телефона или мессенджера открывает экран присоединения.
+    pendingInvite.addListener(() {
+      final p = pendingInvite.value;
+      if (p == null) return;
+      pendingInvite.value = null;
+      _pending = p;
+      _openPending();
+    });
     _links = AppLinks().uriLinkStream.listen((uri) {
       final p = parseInvite(uri.toString());
       if (p == null) return;

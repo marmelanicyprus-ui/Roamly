@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:roamly/i18n.dart';
 import '../app_state.dart';
+import '../invite_code.dart';
 import '../backup/backup_screen.dart' show TransferInScreen;
 
 /// Первый запуск: имя. Вход через Google, Apple ID, Яндекс ID — в следующих сборках.
@@ -13,6 +14,16 @@ class OnboardingScreen extends StatefulWidget {
 
 class _OnboardingScreenState extends State<OnboardingScreen> {
   final _name = TextEditingController();
+  InvitePayload? _invite; // нашли приглашение в буфере обмена — откроется после ввода имени
+
+  @override
+  void initState() {
+    super.initState();
+    // Пришли по ссылке-приглашению и сначала установили приложение: ссылка часто ещё в буфере обмена
+    inviteFromClipboard().then((p) {
+      if (p != null && mounted) setState(() => _invite = p);
+    });
+  }
 
   @override
   void dispose() {
@@ -22,6 +33,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   void _go() {
     if (_name.text.trim().isEmpty) return;
+    if (_invite != null) pendingInvite.value = _invite;
     App.read(context).setName(_name.text);
   }
 
@@ -45,6 +57,15 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               Text(tr('Поездки, общие расходы и связь с группой — даже без интернета.'),
                   textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
               const SizedBox(height: 32),
+              if (_invite != null)
+                Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.mail_outline),
+                    title: Text(trf('Приглашение в {0} «{1}»', [tr(inviteKindRu(_invite!)), _invite!.trip.name])),
+                    subtitle: Text(tr('Введите имя — и сразу вступите')),
+                    trailing: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _invite = null)),
+                  ),
+                ),
               TextField(
                 controller: _name,
                 autofocus: true,

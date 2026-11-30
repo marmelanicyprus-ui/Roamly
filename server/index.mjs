@@ -444,6 +444,10 @@ const http = createServer(async (req, res) => {
     res.writeHead(code, { 'content-type': 'application/json' });
     res.end(JSON.stringify(obj));
   };
+  if (req.method === 'GET' && (req.url === '/j' || req.url.startsWith('/j?'))) {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+    return res.end(INVITE_PAGE);
+  }
   if (req.method === 'GET' && req.url === '/health') return json(200, healthInfo());
   if (req.url.startsWith('/admin')) {
     try {
@@ -511,6 +515,35 @@ const http = createServer(async (req, res) => {
   if (tm) return tile(res, Number(tm[1]), Number(tm[2]), Number(tm[3]));
   json(404, { error: 'not found' });
 });
+
+// ---------- страница-приглашение ----------
+// https://<сервер>/j#<код> — ссылка, которую можно отправить в любом мессенджере (roamly:// там не нажимается).
+// Код поездки — после «#»: браузер не отправляет его на сервер, сервер приглашение не видит.
+const INVITE_PAGE = `<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Приглашение в Roamly offline</title>
+<meta property="og:title" content="Приглашение в Roamly offline"><meta property="og:description" content="Поездка, группа или чат — работает даже без интернета">
+<style>body{font-family:system-ui,-apple-system,Roboto,sans-serif;margin:0;background:#f4f7f6;color:#10201e}
+.c{max-width:440px;margin:0 auto;padding:28px 20px}h1{font-size:22px;margin:8px 0}p{color:#4a5a58;line-height:1.45}
+a.b{display:block;text-align:center;padding:15px;border-radius:14px;margin:12px 0;text-decoration:none;font-weight:600;font-size:17px}
+.p{background:#0F766E;color:#fff}.s{background:#fff;color:#0F766E;border:2px solid #0F766E}.n{font-size:13px;color:#6b7a78}
+.step{font-weight:600;margin-top:22px}@media(prefers-color-scheme:dark){body{background:#0e1514;color:#e6efed}p{color:#a9b8b5}.s{background:#0e1514;color:#2BB3A3;border-color:#2BB3A3}.p{background:#2BB3A3;color:#06201c}}</style></head>
+<body><div class="c"><div style="font-size:44px">⛵</div><h1 id="t">Вас приглашают в Roamly offline</h1>
+<p id="d">Поездки, группы и чаты — сообщения, звонки, траты и карта. Рядом работает даже без интернета.</p>
+<div class="step">Уже есть Roamly?</div><a class="b p" id="open" href="#">Открыть приглашение</a>
+<div class="step">Ещё нет приложения?</div>
+<a class="b s" id="and" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk">Скачать для Android</a>
+<a class="b s" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-ios-unsigned.ipa">iPhone (тестовая версия)</a>
+<p class="n">После установки вернитесь на эту страницу и нажмите «Открыть приглашение». Или откройте Roamly → «Есть приглашение» — ссылка вставится сама, если вы её скопировали.</p>
+<p class="n" id="bad" style="display:none;color:#b42318">В ссылке нет кода приглашения — попросите прислать её ещё раз.</p></div>
+<script>
+var d=location.hash.slice(1);var app='roamly://join?d='+d;
+if(!d){document.getElementById('bad').style.display='block';document.getElementById('open').style.display='none'}
+try{var j=JSON.parse(decodeURIComponent(escape(atob(d.replace(/-/g,'+').replace(/_/g,'/')))));var n=j.t[1],k=j.k||0;
+document.getElementById('t').textContent=(k==2?'Приглашение в группу «':k==1?'Приглашение в чат «':'Приглашение в поездку «')+n+'»';
+document.title=document.getElementById('t').textContent}catch(e){}
+var ua=navigator.userAgent;var o=document.getElementById('open');
+if(/Android/i.test(ua)){o.href='intent://join?d='+d+'#Intent;scheme=roamly;package=com.roamlyoffline.roamly;S.browser_fallback_url='+encodeURIComponent(document.getElementById('and').href)+';end'}else{o.href=app}
+</script></body></html>`;
 
 // ---------- вложения ----------
 const BLOB_DIR = `${DATA}/blobs`;

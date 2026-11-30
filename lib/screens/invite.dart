@@ -1,12 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:roamly/i18n.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../app_state.dart';
 import '../data.dart';
 import '../invite_code.dart';
 
 /// QR приглашения: ссылка roamly://join с данными поездки.
+/// Отправить приглашение: системное «Поделиться» (WhatsApp, Telegram, SMS, почта — что есть на телефоне).
+Future<void> shareInvite(BuildContext context, String text, {String? hint}) async {
+  if (hint != null) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(hint), duration: const Duration(seconds: 3)));
+  }
+  await SharePlus.instance.share(ShareParams(text: text));
+}
+
 /// Лимит телефонов в поездке (ТЗ 7): проверяет телефон организатора по своему тарифу.
 /// null — можно приглашать; иначе — текст, почему нельзя. [adding] — сколько людей добавляем.
 Future<String?> phoneLimitBlock(AppState s, TripBundle b, {int adding = 1}) async {
@@ -53,7 +62,7 @@ class _InviteScreenState extends State<InviteScreen> {
     final b = _b;
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: Text(tr('Пригласить в поездку'))),
+      appBar: AppBar(title: Text(b == null ? tr('Пригласить') : (b.trip.kind == 2 ? tr('Пригласить в группу') : tr('Пригласить в поездку')))),
       body: b == null
           ? const Center(child: CircularProgressIndicator())
           : _block != null
@@ -92,9 +101,23 @@ class _InviteScreenState extends State<InviteScreen> {
                 const SizedBox(height: 20),
                 Text(tr('Новый участник открывает Roamly → «Присоединиться» и сканирует этот код. Интернет не нужен: поездка копируется прямо из кода.'),
                     textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant, height: 1.4)),
-                const SizedBox(height: 24),
-                FilledButton(
+                const SizedBox(height: 20),
+                FilledButton.icon(
                   style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+                  icon: const Icon(Icons.share),
+                  label: Text(tr('Отправить ссылку')),
+                  onPressed: () {
+                    final kind = b.trip.kind == 2 ? tr('группу') : (b.trip.isDirect ? tr('чат') : tr('поездку'));
+                    shareInvite(context, trf('Приглашаю в {0} «{1}» в Roamly offline. Открой ссылку — там и приложение, и приглашение: {2}',
+                        [kind, b.trip.name, buildInviteWebLink(b, asChild: _child)]));
+                  },
+                ),
+                const SizedBox(height: 6),
+                Text(tr('Ссылку можно отправить заранее, до поездки, — по ней вступят в любой момент. Не выкладывайте её в открытый доступ.'),
+                    textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                const SizedBox(height: 16),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(46)),
                   onPressed: () => Navigator.pop(context),
                   child: Text(tr('Готово')),
                 ),

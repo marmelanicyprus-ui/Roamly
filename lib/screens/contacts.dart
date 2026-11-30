@@ -2,15 +2,15 @@
 import 'package:roamly/i18n.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
+import 'invite.dart' show shareInvite;
+import '../invite_code.dart';
 import '../calls/call_screen.dart';
 import '../data.dart';
 import '../theme.dart';
 import 'trip.dart';
 
-const _apkLink = 'https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk';
 
 class ContactsScreen extends StatefulWidget {
   const ContactsScreen({super.key});
@@ -87,10 +87,10 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
   /// Имя придёт само, когда человек откроет ссылку.
   Future<void> _invite() async {
     final s = App.read(context);
-    final link = await s.direct.inviteLink(tr('Новый контакт'), 'EUR');
-    final text = trf('Привет! Давай общаться в Roamly offline — сообщения и звонки, рядом работает даже без интернета.\n1) Установи приложение: {0}\n2) Открой эту ссылку (или отсканируй в приложении): {1}', [_apkLink, link]);
+    final link = webLinkFor(await s.direct.inviteLink(tr('Новый контакт'), 'EUR'));
+    final text = trf('Привет! Давай общаться в Roamly offline — сообщения и звонки, рядом работает даже без интернета. Открой ссылку — там и приложение, и наш чат: {0}', [link]);
     if (!mounted) return;
-    _share(text, link);
+    await shareInvite(context, text, hint: tr('Ссылка личная: кто её откроет, попадёт в личный чат с вами. Отправьте её одному человеку.'));
   }
 
   Future<void> _refresh() async {
@@ -106,51 +106,6 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
     reload();
   }
 
-  void _share(String text, String link) {
-    Future<void> go(Uri u) async {
-      if (!await launchUrl(u, mode: LaunchMode.externalApplication) && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Не удалось открыть приложение'))));
-      }
-    }
-
-    showModalBottomSheet(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(
-            title: Text(tr('Пригласить в Roamly'), style: TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: Text(tr('Ссылка личная: кто её откроет, попадёт в личный чат с вами. Отправьте её одному человеку.')),
-          ),
-          ListTile(
-            leading: const Icon(Icons.sms_outlined),
-            title: const Text('SMS'),
-            onTap: () => go(Uri(scheme: 'sms', queryParameters: {'body': text})),
-          ),
-          ListTile(
-            leading: const Icon(Icons.chat_outlined),
-            title: const Text('WhatsApp'),
-            onTap: () => go(Uri.https('wa.me', '/', {'text': text})),
-          ),
-          ListTile(
-            leading: const Icon(Icons.send_outlined),
-            title: const Text('Telegram'),
-            onTap: () => go(Uri.https('t.me', '/share/url', {'url': _apkLink, 'text': text})),
-          ),
-          ListTile(
-            leading: const Icon(Icons.copy),
-            title: Text(tr('Скопировать текст')),
-            onTap: () async {
-              await Clipboard.setData(ClipboardData(text: text));
-              if (ctx.mounted) Navigator.pop(ctx);
-              if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Скопировано'))));
-            },
-          ),
-          const SizedBox(height: 8),
-        ]),
-      ),
-    );
-  }
 
   Widget _diag(ColorScheme cs) {
     final err = App.read(context).direct.lastError;

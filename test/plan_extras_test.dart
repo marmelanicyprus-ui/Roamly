@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:roamly/bookings/parse_booking.dart';
 import 'package:roamly/data.dart';
+import 'package:roamly/invite_code.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 late Directory tmp;
@@ -96,5 +97,20 @@ Check-out 07.06.2027 until 11:00
     expect(g.place, contains('Larnaca'));
     expect(g.start, DateTime(2027, 6, 3, 15, 0));
     expect(g.end, DateTime(2027, 6, 7, 11, 0));
+  });
+
+  test('ссылка-приглашение: roamly:// и страница https, в том числе внутри текста', () {
+    final id = newId();
+    final w = Wallet(id: newId(), tripId: id, name: 'w');
+    final d = DateTime.now();
+    final t = Trip(id: id, name: 'Тест', type: TripType.hike, start: d, end: d.add(const Duration(days: 3)), created: d, kind: 2);
+    final b = TripBundle(t, [w], [Member(id: newId(), tripId: id, name: 'Аня', isChild: false, walletId: w.id)]);
+    final app = buildInviteLink(b);
+    final web = buildInviteWebLink(b);
+    expect(web, startsWith('https://'));
+    expect(parseInvite(app)!.trip.id, id);
+    expect(parseInvite(web)!.trip.kind, 2);
+    expect(parseInvite('Приглашаю в группу «Тест»: $web — жду!')!.members.first.name, 'Аня');
+    expect(parseInvite('просто текст'), isNull);
   });
 }

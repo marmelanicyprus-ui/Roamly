@@ -77,11 +77,29 @@ class _ScanScreenState extends State<ScanScreen> {
           child: Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(12)),
-            child: Text(
-              _hint ?? tr('Наведите камеру на QR-код в телефоне организатора'),
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white, fontSize: 15),
-            ),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text(
+                _hint ?? tr('Наведите камеру на QR-код в телефоне организатора'),
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white, fontSize: 15),
+              ),
+              const SizedBox(height: 8),
+              TextButton.icon(
+                style: TextButton.styleFrom(foregroundColor: Colors.white),
+                icon: const Icon(Icons.content_paste),
+                label: Text(tr('Вставить ссылку-приглашение')),
+                onPressed: () async {
+                  final p = await inviteFromClipboard();
+                  if (!mounted) return;
+                  if (p == null) {
+                    setState(() => _hint = tr('Скопируйте ссылку-приглашение из сообщения и нажмите ещё раз'));
+                    return;
+                  }
+                  _handled = true;
+                  Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => JoinScreen(payload: p)));
+                },
+              ),
+            ]),
           ),
         ),
       ]),
