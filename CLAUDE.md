@@ -23,6 +23,7 @@
 - Подпись: тестовый ключ хранится ассетом в служебном релизе `signing-key`, чтобы новые версии ставились поверх старых. Не удалять этот релиз.
 - Известная особенность: `GITHUB_TOKEN` в Actions не может создавать теги/релизы (ошибка `commit_refs_rules` / HTTP 500), поэтому CI только загружает файлы в уже существующие релизы `android` и `signing-key`.
 - Версию поднимать в `pubspec.yaml` (`version: X.Y.Z+N`) и в `appVersion` (`lib/screens/settings.dart`).
+- iPhone: `.github/workflows/ios.yml` (macOS, `flutter create --platforms=ios`, Info.plist через PlistBuddy, Podfile с iOS 16.0 и макросами permission_handler) → IPA без подписи `roamly-ios-unsigned.ipa` в релизе `android`. Ставится через Sideloadly/AltStore (свой Apple ID, 7 дней); для TestFlight нужен аккаунт Apple Developer. На iOS нет: синхронизации рядом (Nearby — только Android), push (нужны APNs и GoogleService-Info.plist), звонка поверх блокировки (CallKit), обновлений из приложения.
 - Репозиторий публичный (для простого скачивания APK).
 
 ## Устройство кода (`lib/`)
