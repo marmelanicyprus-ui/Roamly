@@ -26,6 +26,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../data.dart';
+import 'package:roamly_net/multipeer.dart';
 
 enum SyncState { off, noPermission, error, searching, connected }
 
@@ -98,11 +99,17 @@ class NearbySync extends ChangeNotifier {
   // ---------------- запуск ----------------
 
   Future<void> start() async {
-    if (defaultTargetPlatform != TargetPlatform.android) return; // iPhone — позже
+    final ios = defaultTargetPlatform == TargetPlatform.iOS;
+    if (!ios && defaultTargetPlatform != TargetPlatform.android) return;
     if (state == SyncState.searching || state == SyncState.connected) return;
     // не с кем обмениваться (нет бесед, где есть кто-то ещё) — Bluetooth и Wi‑Fi не трогаем (аккумулятор)
     if (!await _worth()) {
       _waitWorth();
+      return;
+    }
+    // iPhone ↔ iPhone — Multipeer Connectivity (Android ↔ iPhone — через сервер)
+    if (ios) {
+      await _startIos();
       return;
     }
     if (!await _permissions()) {
@@ -175,6 +182,11 @@ class NearbySync extends ChangeNotifier {
   void setForeground(bool fg) {
     if (_fg == fg) return;
     _fg = fg;
+    if (_ios) {
+      // iPhone в фоне всё равно усыпляет приложение — поиск выключаем, соединения живут сколько дадут
+      Multipeer.browse(fg).catchError((_) {});
+      return;
+    }
     if (state != SyncState.searching && state != SyncState.connected) return;
     if (fg) _startedAt = DateTime.now();
     _planDiscovery();
@@ -234,7 +246,45 @@ class NearbySync extends ChangeNotifier {
     }
   }
 
+  // ---------------- iPhone: Multipeer Connectivity ----------------
+  StreamSubscription<MultipeerEvent>? _mpSub;
+  bool get _ios => defaultTargetPlatform == TargetPlatform.iOS;
+
+  Future<void> _startIos() async {
+    try {
+      _mpSub ??= Multipeer.events.listen((e) {
+        switch (e.type) {
+          case 'connected':
+            _peers[e.peer] = Peer(e.peer)..device = e.peer;
+            _set(SyncState.connected);
+            _hello(e.peer);
+          case 'lost':
+            _onDisconnected(e.peer);
+          case 'data':
+            if (e.data != null) _onBytes(e.peer, e.data!);
+        }
+      });
+      await Multipeer.start(_me);
+      error = null;
+      _set(_peers.isEmpty ? SyncState.searching : SyncState.connected);
+      _tick?.cancel();
+      _tick = Timer.periodic(const Duration(minutes: 1), (_) => _helloAll());
+    } catch (e) {
+      error = 'Ошибка связи рядом: $e';
+      _set(SyncState.error);
+    }
+  }
+
   Future<void> stop() async {
+    if (_ios) {
+      _tick?.cancel();
+      try {
+        await Multipeer.stop();
+      } catch (_) {}
+      _peers.clear();
+      _set(SyncState.off);
+      return;
+    }
     _cycle?.cancel();
     _discovering = false;
     _tick?.cancel();
@@ -358,9 +408,13 @@ class NearbySync extends ChangeNotifier {
       return;
     }
     if (payload.type != PayloadType.BYTES || payload.bytes == null) return;
+    await _onBytes(endpointId, payload.bytes!);
+  }
+
+  Future<void> _onBytes(String endpointId, Uint8List bytes) async {
     Map<String, dynamic> msg;
     try {
-      msg = (jsonDecode(utf8.decode(payload.bytes!)) as Map).cast<String, dynamic>();
+      msg = (jsonDecode(utf8.decode(bytes)) as Map).cast<String, dynamic>();
     } catch (_) {
       return;
     }
@@ -424,6 +478,7 @@ class NearbySync extends ChangeNotifier {
   }
 
   Future<void> _sendFile(String endpointId, String mediaId, String part) async {
+    if (_ios) return; // файлы между iPhone рядом — позже; пока через сервер
     final key = '$endpointId|$mediaId:$part';
     if (_sending.contains(key)) return;
     final path = await localFile?.call(mediaId, part);
@@ -509,6 +564,10 @@ class NearbySync extends ChangeNotifier {
 
   Future<void> _send(String endpointId, Map<String, Object?> msg) async {
     try {
+      if (_ios) {
+        await Multipeer.send(endpointId, Uint8List.fromList(utf8.encode(jsonEncode(msg))));
+        return;
+      }
       await _nearby.sendBytesPayload(endpointId, Uint8List.fromList(utf8.encode(jsonEncode(msg))));
     } catch (e) {
       debugPrint('sync: send to $endpointId: $e');

@@ -1,5 +1,5 @@
 name: roamly_net
-description: "Roamly offline: платная ли сеть, роуминг, раздача с телефона (Android)."
+description: "Roamly offline: состояние сети (Android) и обмен рядом iPhone ↔ iPhone (Multipeer Connectivity)."
 version: 0.1.0
 publish_to: none
 
@@ -16,4 +16,6 @@ flutter:
     platforms:
       android:
         package: com.roamlyoffline.roamly_net
+        pluginClass: RoamlyNetPlugin
+      ios:
         pluginClass: RoamlyNetPlugin

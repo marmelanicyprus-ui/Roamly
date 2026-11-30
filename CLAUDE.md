@@ -23,7 +23,7 @@
 - Подпись: тестовый ключ хранится ассетом в служебном релизе `signing-key`, чтобы новые версии ставились поверх старых. Не удалять этот релиз.
 - Известная особенность: `GITHUB_TOKEN` в Actions не может создавать теги/релизы (ошибка `commit_refs_rules` / HTTP 500), поэтому CI только загружает файлы в уже существующие релизы `android` и `signing-key`.
 - Версию поднимать в `pubspec.yaml` (`version: X.Y.Z+N`) и в `appVersion` (`lib/screens/settings.dart`).
-- iPhone: `.github/workflows/ios.yml` (macOS, `flutter create --platforms=ios`, Info.plist через PlistBuddy, Podfile с iOS 16.0 и макросами permission_handler) → IPA без подписи `roamly-ios-unsigned.ipa` в релизе `android`. Ставится через Sideloadly/AltStore (свой Apple ID, 7 дней); для TestFlight нужен аккаунт Apple Developer. На iOS нет: синхронизации рядом (Nearby — только Android), push (нужны APNs и GoogleService-Info.plist), звонка поверх блокировки (CallKit), обновлений из приложения.
+- iPhone: `.github/workflows/ios.yml` (macOS, `flutter create --platforms=ios`, Info.plist через PlistBuddy, Podfile с iOS 16.0 и макросами permission_handler) → IPA без подписи `roamly-ios-unsigned.ipa` в релизе `android`. Ставится через Sideloadly/AltStore (свой Apple ID, 7 дней); для TestFlight нужен аккаунт Apple Developer. Синхронизация рядом [Решено 30.11.2026]: Android ↔ Android — Nearby Connections, iPhone ↔ iPhone — Multipeer Connectivity (`packages/roamly_net/ios`, каналы `roamly_mp` и `roamly_mp/events`, `lib/multipeer.dart`; служба `_roamly-sync._tcp/_udp` в NSBonjourServices; те же сообщения hello/ev/loc, файлы между iPhone пока только через сервер), Android ↔ iPhone — через сервер. На iOS нет: push (нужны APNs и GoogleService-Info.plist), звонка поверх блокировки (CallKit), обновлений из приложения.
 - Репозиторий публичный (для простого скачивания APK).
 
 ## Устройство кода (`lib/`)
@@ -91,7 +91,7 @@
 
 ## Ограничения сейчас
 
-Push без текста сообщения (сервер его не знает): «Новое в поездке». Оплаты (RevenueCat) нет — Premium выдаётся вручную в админке. «Мои заметки» — на каждом телефоне свои (связки устройств нет). Синхронизация рядом — только Android ↔ Android. iPhone не поддержан. Ключ поездки выводится из id поездки (кто видел QR — тот знает ключ). Входа через аккаунты нет (только имя).
+Push без текста сообщения (сервер его не знает): «Новое в поездке». Оплаты (RevenueCat) нет — Premium выдаётся вручную в админке. «Мои заметки» — на каждом телефоне свои (связки устройств нет). Синхронизация рядом — Android ↔ Android и iPhone ↔ iPhone; Android ↔ iPhone — только через сервер. Ключ поездки выводится из id поездки (кто видел QR — тот знает ключ). Входа через аккаунты нет (только имя).
 
 ## Архитектура (решено 2026-11-25, ТЗ разделы 1, 2А, 5)
 
