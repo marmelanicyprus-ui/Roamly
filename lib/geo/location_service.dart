@@ -153,7 +153,16 @@ class LocationService extends ChangeNotifier {
       final (acc, dist, interval, _) = prof;
       _sub = Geolocator.getPositionStream(
         // в фоне — только если есть поездка, где место видно всегда, с постоянным уведомлением (ТЗ 6.9)
-        locationSettings: _background
+        locationSettings: defaultTargetPlatform == TargetPlatform.iOS
+            ? AppleSettings(
+                accuracy: acc,
+                distanceFilter: dist,
+                activityType: ActivityType.otherNavigation,
+                pauseLocationUpdatesAutomatically: true,
+                allowBackgroundLocationUpdates: _background,
+                showBackgroundLocationIndicator: _background,
+              )
+            : _background
             ? AndroidSettings(
                 accuracy: acc,
                 distanceFilter: dist,

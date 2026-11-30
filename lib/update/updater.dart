@@ -36,6 +36,8 @@ class Updater extends ChangeNotifier {
 
   /// Проверить, есть ли новая версия. [force] — вручную из меню (и в роуминге тоже).
   Future<bool> check({bool force = false}) async {
+    // на iPhone обновления — через App Store / TestFlight, APK не нужен
+    if (defaultTargetPlatform != TargetPlatform.android) return false;
     if (!force) {
       if (isRoaming()) return false;
       if (_lastCheck != null && DateTime.now().difference(_lastCheck!) < const Duration(hours: 6)) return available != null;

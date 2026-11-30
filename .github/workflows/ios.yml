@@ -1,0 +1,84 @@
+name: iOS (без подписи)
+
+# Сборка для iPhone на macOS. Без аккаунта Apple Developer — IPA без подписи:
+# ставится через Sideloadly / AltStore своим Apple ID (на 7 дней) или подписывается позже для TestFlight.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['server/**', '*.md', 'admin_app/**', '.github/workflows/admin.yml', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate iOS project
+        run: |
+          flutter create --org com.roamlyoffline --project-name roamly --platforms=ios .
+          rm -f test/widget_test.dart
+          P=ios/Runner/Info.plist
+          pb() { /usr/libexec/PlistBuddy -c "$1" $P 2>/dev/null || true; }
+          pb "Set :CFBundleDisplayName Roamly offline"
+          pb "Add :CFBundleDisplayName string Roamly offline"
+          pb "Add :ITSAppUsesNonExemptEncryption bool false"
+          pb "Add :NSCameraUsageDescription string Камера — для QR-приглашений, фото и видеозвонков"
+          pb "Add :NSMicrophoneUsageDescription string Микрофон — для звонков и голосовых сообщений"
+          pb "Add :NSLocationWhenInUseUsageDescription string Место видят только участники поездки: карта, точка сбора, SOS"
+          pb "Add :NSLocationAlwaysAndWhenInUseUsageDescription string Место в фоне — только пока идёт поездка и вы разрешили показывать его всегда"
+          pb "Add :NSPhotoLibraryUsageDescription string Фото для чата, альбома поездки и документов"
+          pb "Add :NSPhotoLibraryAddUsageDescription string Сохранить фото поездки в галерею"
+          pb "Add :NSBluetoothAlwaysUsageDescription string Обмен с телефонами группы рядом без интернета"
+          pb "Add :NSLocalNetworkUsageDescription string Обмен с телефонами группы в одной сети Wi‑Fi"
+          pb "Add :NSMotionUsageDescription string Компас для «Найти своего»"
+          pb "Add :UIBackgroundModes array"
+          pb "Add :UIBackgroundModes:0 string location"
+          pb "Add :UIBackgroundModes:1 string audio"
+          pb "Add :UIBackgroundModes:2 string remote-notification"
+          pb "Add :CFBundleURLTypes array"
+          pb "Add :CFBundleURLTypes:0 dict"
+          pb "Add :CFBundleURLTypes:0:CFBundleURLSchemes array"
+          pb "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string roamly"
+          pb "Add :LSApplicationQueriesSchemes array"
+          i=0; for sc in tel sms comgooglemaps waze yandexnavi maps https; do pb "Add :LSApplicationQueriesSchemes:$i string $sc"; i=$((i+1)); done
+          # ML Kit требует iOS 15.5; permission_handler — включить нужные разрешения
+          sed -i '' "s/^# platform :ios.*/platform :ios, '15.5'/" ios/Podfile
+          grep -q "^platform :ios" ios/Podfile || sed -i '' "1s/^/platform :ios, '15.5'\n/" ios/Podfile
+          cat >> ios/Podfile <<'POD'
+
+          post_install do |installer|
+            installer.pods_project.targets.each do |target|
+              flutter_additional_ios_build_settings(target)
+              target.build_configurations.each do |config|
+                config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.5'
+                config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] ||= ['$(inherited)',
+                  'PERMISSION_CAMERA=1', 'PERMISSION_MICROPHONE=1', 'PERMISSION_LOCATION=1', 'PERMISSION_LOCATION_WHENINUSE=1',
+                  'PERMISSION_PHOTOS=1', 'PERMISSION_BLUETOOTH=1', 'PERMISSION_NOTIFICATIONS=1', 'PERMISSION_SENSORS=1']
+              end
+            end
+          end
+          POD
+          # у flutter create уже есть свой post_install — оставляем последний (наш)
+          ruby -e 's=File.read("ios/Podfile"); parts=s.split(/^post_install do \|installer\|/); if parts.size>2 then first=parts[0]; last=parts[-1]; mid=parts[1].sub(/\A.*?^end\n/m,""); File.write("ios/Podfile", first+mid+"post_install do |installer|"+last) end'
+          sed -i '' "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 15.5;/g" ios/Runner.xcodeproj/project.pbxproj
+          cat ios/Podfile
+      - run: flutter pub get
+      - name: Build (без подписи)
+        run: flutter build ios --release --no-codesign
+      - name: IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//')
+          mkdir -p Payload && cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qr roamly-ios-unsigned.ipa Payload
+          cp roamly-ios-unsigned.ipa "roamly-ios-$VERSION-unsigned.ipa"
+          gh release upload android roamly-ios-unsigned.ipa "roamly-ios-$VERSION-unsigned.ipa" --clobber
