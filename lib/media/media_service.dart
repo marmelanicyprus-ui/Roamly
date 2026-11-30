@@ -23,6 +23,7 @@ import '../app_state.dart' show TrafficMeter;
 import '../data.dart';
 import '../sync/nearby_sync.dart';
 import '../sync/server_sync.dart' show serverHost;
+import 'photo_geo.dart';
 
 /// Что можно качать само, без кнопки.
 enum Via { nearby, server, roaming }
@@ -114,11 +115,13 @@ class MediaService extends ChangeNotifier {
   }
 
   /// Фото из галереи или с камеры: миниатюра → журнал, просмотр 1600 px, оригинал остаётся у нас.
-  Future<void> addPhoto(TripBundle b, String srcPath, {int channel = 0, String? caption}) async {
+  /// [geo] — место съёмки, если известно (из галереи); иначе читаем из EXIF.
+  Future<void> addPhoto(TripBundle b, String srcPath, {int channel = 0, String? caption, (double, double)? geo}) async {
     final id = newId();
     final t = b.trip.id;
     final orig = await _pathFor(t, id, 'o', _ext(srcPath, '.jpg'));
     await File(srcPath).copy(orig);
+    geo ??= await exifLatLng(orig);
     final prevPath = await _pathFor(t, id, 'p', '.jpg');
     final prev = await FlutterImageCompress.compressWithFile(orig, minWidth: 1600, minHeight: 1600, quality: 80);
     if (prev == null) throw 'Не удалось обработать фото';
@@ -135,6 +138,8 @@ class MediaService extends ChangeNotifier {
       parts: {'p': await _part(prevPath), 'o': await _part(orig)},
       channel: channel,
       caption: caption,
+      lat: geo?.$1,
+      lng: geo?.$2,
     );
     await repo.addMedia(m, {'p': prevPath, 'o': orig});
   }
@@ -178,7 +183,7 @@ class MediaService extends ChangeNotifier {
     await repo.addMedia(m, {'a': path});
   }
 
-  Future<void> addFile(TripBundle b, String srcPath, String name, {String? mime, int channel = 0}) async {
+  Future<String> addFile(TripBundle b, String srcPath, String name, {String? mime, int channel = 0}) async {
     final id = newId();
     final path = await _pathFor(b.trip.id, id, 'f', _ext(name, ''));
     await File(srcPath).copy(path);
@@ -197,6 +202,7 @@ class MediaService extends ChangeNotifier {
       channel: channel,
     );
     await repo.addMedia(m, {'f': path});
+    return id;
   }
 
   // ---------------- что качать само ----------------

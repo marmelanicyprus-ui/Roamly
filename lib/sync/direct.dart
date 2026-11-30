@@ -245,6 +245,21 @@ class DirectService {
     return SecretKey(hash.sha256.convert([...bytes, ...utf8.encode('roamly-dm')]).bytes);
   }
 
+  /// Зашифровать для одного телефона (его открытым ключом): {eph, box}. Читает только он.
+  Future<Map<String, String>> sealFor(String pubB64, List<int> plain) async {
+    final eph = await _x.newKeyPair();
+    final key = await _boxKey(eph, SimplePublicKey(base64Decode(pubB64), type: KeyPairType.x25519));
+    final box = await _aes.encrypt(plain, secretKey: key);
+    return {'eph': base64Encode((await eph.extractPublicKey()).bytes), 'box': base64Encode(box.concatenation())};
+  }
+
+  /// Открыть то, что зашифровали для этого телефона ([sealFor]).
+  Future<List<int>> openSealed(String ephB64, String boxB64) async {
+    await _ensureKeys();
+    final key = await _boxKey(_kp!, SimplePublicKey(base64Decode(ephB64), type: KeyPairType.x25519));
+    return _aes.decrypt(SecretBox.fromConcatenation(base64Decode(boxB64), nonceLength: 12, macLength: 16), secretKey: key);
+  }
+
   // ---------------- создание личного чата ----------------
 
   /// Личный чат с участником общей беседы. Возвращает id беседы.

@@ -542,8 +542,10 @@ async function maybeDropBlob(trip, name) {
   const owner = qb.ownerOf.get(trip, name)?.dev;
   if (!owner) return; // не знаем, кто загрузил (до 0.15) — удалится по сроку
   const members = qb.members.get(trip).n;
-  if (members < 2) return;
-  if (qb.haveCount.get(trip, name, owner).n >= members - 1) {
+  // документ для гида (ТЗ 6.13) — получатель один: удаляем, как только он скачал
+  const need = name.startsWith('doc-') ? 1 : members - 1;
+  if (need < 1) return;
+  if (qb.haveCount.get(trip, name, owner).n >= need) {
     await unlink(`${BLOB_DIR}/${trip}/${name}`).catch(() => {});
     qb.forget.run(trip, name);
     qb.forgetOwner.run(trip, name);

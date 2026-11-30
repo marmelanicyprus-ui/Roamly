@@ -28,4 +28,11 @@ class RoamlyNet {
       return NetState.unknown;
     }
   }
+
+  /// Запретить скриншоты экрана (FLAG_SECURE), пока открыт документ.
+  static Future<void> secure(bool on) async {
+    try {
+      await _ch.invokeMethod('secure', {'on': on});
+    } catch (_) {}
+  }
 }

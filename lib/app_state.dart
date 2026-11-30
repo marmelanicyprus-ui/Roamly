@@ -10,6 +10,8 @@ import 'package:roamly_net/roamly_net.dart';
 import 'trip_end/trip_end.dart' show tripEndAutopilot;
 import 'geo/location_service.dart';
 import 'geo/offline_maps.dart';
+import 'docs/docs_service.dart';
+import 'media/auto_photos.dart';
 import 'media/media_service.dart';
 import 'update/updater.dart';
 import 'sync/nearby_sync.dart';
@@ -68,6 +70,8 @@ class AppState extends ChangeNotifier {
     media = MediaService(repo,
         isRoaming: () => traffic == TrafficMode.offline, isEconomy: () => economyNow, serverOn: () => server.state == ServerState.online);
     media.nearby = sync;
+    docs = DocsService(repo, direct, serverOn: () => server.state == ServerState.online);
+    autoPhotos = AutoPhotos(repo, media);
     sync.onFile = media.accept;
     sync.localFile = repo.mediaPath;
     sync.onPeer = media.schedule;
@@ -103,6 +107,12 @@ class AppState extends ChangeNotifier {
 
   /// Вложения: фото, видео, кружки, голосовые, файлы.
   late final MediaService media;
+
+  /// Документы: свои (только на телефоне) и присланные гиду.
+  late final DocsService docs;
+
+  /// Фото за даты поездки — сами в общий альбом (по галочке).
+  late final AutoPhotos autoPhotos;
 
   /// Где сейчас участники, «я на месте».
   late final LocationService location;
@@ -142,6 +152,7 @@ class AppState extends ChangeNotifier {
     if (traffic != TrafficMode.offline) rates.refresh();
     location.start();
     features.start(online: () => traffic != TrafficMode.offline);
+    if (_tripEnd == null) autoPhotos.start();
     _tripEnd ??= Timer.periodic(const Duration(minutes: 30), (_) => tripEndAutopilot(this).catchError((_) {}));
     Future.delayed(const Duration(seconds: 20), () => tripEndAutopilot(this).catchError((_) {}));
   }

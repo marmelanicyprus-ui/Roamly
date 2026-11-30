@@ -193,6 +193,117 @@ class Member {
 }
 
 /// Завершена ли поездка и сроки (ТЗ 6.12): день на фото → фотокнига → 7 дней → вложения удаляются с сервера.
+/// Канал вложений «только альбом» (автодобавление фото): строки в чате нет.
+const mediaAlbumOnly = 2;
+
+/// Вещь в списке поездки (ТЗ 6.6).
+class PackItem {
+  final String id, tripId, text;
+  final bool each; // каждому своё (у всех своя галочка) или одна на группу (кто-то берёт)
+  final String? authorId;
+  final Map<String, bool> checks; // участник → взял / положил
+  PackItem(this.id, this.tripId, this.text, this.each, this.authorId, this.checks);
+  bool doneBy(String? member) => member != null && checks[member] == true;
+  List<String> get takers => [for (final e in checks.entries) if (e.value) e.key];
+}
+
+enum BookingKind { flight, train, bus, ferry, hotel, car, event, other }
+
+const bookingKindNames = {
+  BookingKind.flight: 'Самолёт',
+  BookingKind.train: 'Поезд',
+  BookingKind.bus: 'Автобус',
+  BookingKind.ferry: 'Паром',
+  BookingKind.hotel: 'Жильё',
+  BookingKind.car: 'Машина',
+  BookingKind.event: 'Билет / экскурсия',
+  BookingKind.other: 'Другое',
+};
+
+/// Бронь или билет: данные (распознаются на телефоне) и файл-вложение в «Важном».
+class Booking {
+  final String id;
+  final String tripId;
+  final BookingKind kind;
+  final String title;
+  final DateTime? start, end;
+  final String place, code, note;
+  final String? mediaId, authorId;
+  Booking({
+    required this.id,
+    this.tripId = '',
+    required this.kind,
+    required this.title,
+    this.start,
+    this.end,
+    this.place = '',
+    this.code = '',
+    this.note = '',
+    this.mediaId,
+    this.authorId,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'kind': kind.index,
+        'title': title,
+        if (start != null) 'start': start!.millisecondsSinceEpoch,
+        if (end != null) 'end': end!.millisecondsSinceEpoch,
+        'place': place,
+        'code': code,
+        'note': note,
+        'media': mediaId,
+        'author': authorId,
+      };
+
+  static Booking fromJson(Map d) {
+    final k = (d['kind'] as num?)?.toInt() ?? BookingKind.other.index;
+    DateTime? t(Object? v) => v is num && v > 0 ? DateTime.fromMillisecondsSinceEpoch(v.toInt()) : null;
+    return Booking(
+      id: d['id'] as String,
+      kind: k < BookingKind.values.length ? BookingKind.values[k] : BookingKind.other,
+      title: '${d['title'] ?? ''}',
+      start: t(d['start']),
+      end: t(d['end']),
+      place: '${d['place'] ?? ''}',
+      code: '${d['code'] ?? ''}',
+      note: '${d['note'] ?? ''}',
+      mediaId: d['media'] as String?,
+      authorId: d['author'] as String?,
+    );
+  }
+
+  Map<String, Object?> toRow() => {
+        'id': id,
+        'kind': kind.index,
+        'title': title,
+        'start_ms': start?.millisecondsSinceEpoch ?? 0,
+        'end_ms': end?.millisecondsSinceEpoch ?? 0,
+        'place': place,
+        'code': code,
+        'note': note,
+        'media_id': mediaId,
+        'author_id': authorId,
+      };
+
+  static Booking fromRow(Map<String, Object?> r) => fromJson({
+        'id': r['id'],
+        'kind': r['kind'],
+        'title': r['title'],
+        'start': r['start_ms'],
+        'end': r['end_ms'],
+        'place': r['place'],
+        'code': r['code'],
+        'note': r['note'],
+        'media': r['media_id'],
+        'author': r['author_id'],
+      }).withTrip(r['trip_id'] as String? ?? '');
+
+  Booking withTrip(String t) => Booking(
+      id: id, tripId: t, kind: kind, title: title, start: start, end: end, place: place, code: code, note: note, mediaId: mediaId, authorId: authorId);
+}
+
+
 class FinishState {
   final int at; // мс; 0 — не завершена
   final bool forAll; // у всех (организатор или само), а не только у меня
@@ -524,6 +635,7 @@ class Media {
   final Map<String, MediaPart> parts;
   final int channel;
   final String? caption;
+  final double? lat, lng; // где снято фото (EXIF)
 
   Media({
     required this.id,
@@ -540,6 +652,8 @@ class Media {
     required this.parts,
     this.channel = 0,
     this.caption,
+    this.lat,
+    this.lng,
   });
 
   /// Главная часть — то, что показываем/играем.
@@ -575,6 +689,8 @@ class Media {
         'parts': jsonEncode({for (final e in parts.entries) e.key: e.value.toJson()}),
         'channel': channel,
         'caption': caption,
+        if (lat != null) 'lat': lat,
+        if (lng != null) 'lng': lng,
       };
 
   static Media fromMap(Map<String, Object?> m) {
@@ -596,6 +712,8 @@ class Media {
       parts: {for (final e in pm.entries) e.key as String: MediaPart.fromJson(e.value as Map)},
       channel: (m['channel'] as num?)?.toInt() ?? 0,
       caption: m['caption'] as String?,
+      lat: (m['lat'] as num?)?.toDouble(),
+      lng: (m['lng'] as num?)?.toDouble(),
     );
   }
 }
@@ -666,7 +784,7 @@ class Repo extends ChangeNotifier {
     final dir = path == null ? await getDatabasesPath() : '';
     final db = await openDatabase(
       path ?? p.join(dir, 'roamly.db'),
-      version: 13,
+      version: 14,
       onUpgrade: (db, from, to) async {
         if (from < 2) {
           await db.execute('ALTER TABLE trips ADD COLUMN meeting_lat REAL');
@@ -716,6 +834,7 @@ class Repo extends ChangeNotifier {
           await db.execute('ALTER TABLE trips ADD COLUMN avatar_ts INTEGER DEFAULT 0');
           await _createV12Tables(db);
         }
+        if (from < 14) await _createV14Tables(db);
       },
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)');
@@ -745,6 +864,7 @@ class Repo extends ChangeNotifier {
         await _createV8Tables(db);
         await _createV9Tables(db);
         await _createV12Tables(db);
+        await _createV14Tables(db);
       },
     );
     var dev = (await db.query('kv', where: 'k = ?', whereArgs: ['device_id'])).firstOrNull?['v'] as String?;
@@ -760,6 +880,20 @@ class Repo extends ChangeNotifier {
       Avatars.put(a['device'] as String, a['img'] as String?);
     }
     return Repo._(db, dev, (r.first['m'] as int?) ?? 0);
+  }
+
+  static Future<void> _createV14Tables(Database db) async {
+    // место съёмки фото (EXIF) — точки на карте (ТЗ 6.4)
+    await db.execute('ALTER TABLE media ADD COLUMN lat REAL');
+    await db.execute('ALTER TABLE media ADD COLUMN lng REAL');
+    // список вещей (ТЗ 6.6): each = 1 — «каждому своё», 0 — одна вещь на группу (кто-то берёт)
+    await db.execute('''CREATE TABLE pack_items (id TEXT PRIMARY KEY, trip_id TEXT, text TEXT, each INTEGER DEFAULT 1,
+      author_id TEXT, created INTEGER)''');
+    await db.execute('''CREATE TABLE pack_checks (item_id TEXT, member_id TEXT, trip_id TEXT, done INTEGER, ts INTEGER,
+      PRIMARY KEY (item_id, member_id))''');
+    // брони и билеты: правка — та же запись с новым ts (последняя побеждает)
+    await db.execute('''CREATE TABLE bookings (id TEXT PRIMARY KEY, trip_id TEXT, kind INTEGER, title TEXT, start_ms INTEGER,
+      end_ms INTEGER, place TEXT, code TEXT, note TEXT, media_id TEXT, author_id TEXT, ts INTEGER)''');
   }
 
   static Future<void> _createV12Tables(Database db) async {
@@ -1322,6 +1456,30 @@ class Repo extends ChangeNotifier {
                   : '📞 ${video ? 'Видеозвонок' : 'Звонок'} завершён';
           await tx.update('messages', {'ref_id': 'callx:$room:${video ? 1 : 0}', 'text': text}, where: 'id = ?', whereArgs: [r['id']]);
         }
+      case 'pack.add':
+        if (await _isDeleted(tx, d['id'] as String)) return;
+        await tx.insert('pack_items', {'id': d['id'], 'trip_id': e.tripId, 'text': d['text'], 'each': d['each'] == false ? 0 : 1,
+          'author_id': d['author'], 'created': e.ts}, conflictAlgorithm: ignore);
+      case 'pack.del':
+        await tx.insert('deleted', {'id': d['id'], 'trip_id': e.tripId}, conflictAlgorithm: ignore);
+        await tx.delete('pack_items', where: 'id = ?', whereArgs: [d['id']]);
+        await tx.delete('pack_checks', where: 'item_id = ?', whereArgs: [d['id']]);
+      case 'pack.check':
+        // галочка участника: последняя по времени побеждает; может прийти раньше самой вещи
+        final old = await tx.query('pack_checks', where: 'item_id = ? AND member_id = ?', whereArgs: [d['item'], d['member']]);
+        if (old.isNotEmpty && (old.first['ts'] as int) > e.ts) return;
+        await tx.insert('pack_checks', {'item_id': d['item'], 'member_id': d['member'], 'trip_id': e.tripId, 'done': d['done'] == true ? 1 : 0, 'ts': e.ts},
+            conflictAlgorithm: ConflictAlgorithm.replace);
+      case 'booking':
+        if (await _isDeleted(tx, d['id'] as String)) return;
+        final old = await tx.query('bookings', columns: ['ts'], where: 'id = ?', whereArgs: [d['id']]);
+        if (old.isNotEmpty && (old.first['ts'] as int) > e.ts) return;
+        await tx.insert('bookings', {...Booking.fromJson(d).toRow(), 'trip_id': e.tripId, 'ts': e.ts}, conflictAlgorithm: ConflictAlgorithm.replace);
+      case 'booking.del':
+        await tx.insert('deleted', {'id': d['id'], 'trip_id': e.tripId}, conflictAlgorithm: ignore);
+        await tx.delete('bookings', where: 'id = ?', whereArgs: [d['id']]);
+      case 'doc.share' || 'doc.unshare' || 'doc.seen':
+        break; // документы для гида: обрабатывает docs/docs_service.dart
       case 'plan.del':
         await tx.insert('deleted', {'id': d['id'], 'trip_id': e.tripId}, conflictAlgorithm: ignore);
         await tx.delete('plan_items', where: 'id = ?', whereArgs: [d['id']]);
@@ -1330,6 +1488,7 @@ class Repo extends ChangeNotifier {
         if (await _isDeleted(tx, m.id)) return;
         final n = await tx.insert('media', m.toMap(), conflictAlgorithm: ignore);
         if (n == 0) return;
+        if (m.channel == mediaAlbumOnly) return; // фото, добавленное само из галереи, — только в альбом, без строки в чате
         await tx.insert(
           'messages',
           Message(
@@ -2241,6 +2400,60 @@ class Repo extends ChangeNotifier {
   Future<void> askWhere(String tripId, String toMemberId, String fromName) => _one(tripId, 'loc.ask', {'to': toMemberId, 'name': fromName});
 
   Future<void> removeMember(String tripId, String memberId, String text) => _one(tripId, 'member.del', {'member': memberId, 'text': text});
+
+  // ---------- список вещей и брони (ТЗ 6.6) ----------
+
+  Future<List<PackItem>> packItems(String tripId) async {
+    final items = await _db.query('pack_items', where: 'trip_id = ?', whereArgs: [tripId], orderBy: 'created ASC');
+    final checks = await _db.query('pack_checks', where: 'trip_id = ?', whereArgs: [tripId]);
+    final by = <String, Map<String, bool>>{};
+    for (final c in checks) {
+      (by[c['item_id'] as String] ??= {})[c['member_id'] as String] = c['done'] == 1;
+    }
+    return [
+      for (final r in items)
+        PackItem(r['id'] as String, tripId, r['text'] as String? ?? '', r['each'] != 0, r['author_id'] as String?, by[r['id']] ?? {}),
+    ];
+  }
+
+  Future<void> addPackItems(String tripId, List<String> texts, {required bool each, String? authorId}) async {
+    final evs = <SyncEvent>[];
+    await _db.transaction((tx) async {
+      for (final t in texts) {
+        if (t.trim().isEmpty) continue;
+        evs.add(await _emit(tx, tripId, 'pack.add', {'id': newId(), 'text': t.trim(), 'each': each, 'author': authorId}));
+      }
+    });
+    _published(evs);
+  }
+
+  Future<void> checkPack(String tripId, String itemId, String memberId, bool done) =>
+      _one(tripId, 'pack.check', {'item': itemId, 'member': memberId, 'done': done});
+
+  Future<void> deletePack(String tripId, String itemId) => _one(tripId, 'pack.del', {'id': itemId});
+
+  Future<List<Booking>> bookings(String tripId) async {
+    final r = await _db.query('bookings', where: 'trip_id = ?', whereArgs: [tripId]);
+    final list = r.map(Booking.fromRow).toList()
+      ..sort((a, b) => (a.start ?? DateTime(9999)).compareTo(b.start ?? DateTime(9999)));
+    return list;
+  }
+
+  Future<void> saveBooking(String tripId, Booking b) => _one(tripId, 'booking', b.toJson());
+
+  Future<void> deleteBooking(String tripId, String id) => _one(tripId, 'booking.del', {'id': id});
+
+  /// Записи журнала одного типа (новые в конце) — для служебных журналов вроде «гид открыл документ».
+  Future<List<SyncEvent>> eventsOfType(String tripId, String type) async {
+    final r = await _db.query('events', where: 'trip_id = ? AND type = ?', whereArgs: [tripId, type], orderBy: 'ts ASC');
+    return r.map(SyncEvent.fromRow).toList();
+  }
+
+  /// Фото с местом съёмки — точки на карте.
+  Future<List<Media>> geoPhotos(String tripId) async {
+    final r = await _db.query('media', where: 'trip_id = ? AND lat IS NOT NULL AND kind = ?', whereArgs: [tripId, MediaKind.photo.index]);
+    return r.map(Media.fromMap).toList();
+  }
 
   // ---------- завершение поездки и фотокнига (ТЗ 6.12) ----------
 

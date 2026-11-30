@@ -14,6 +14,7 @@ import '../geo/location_service.dart';
 import '../geo/offline_maps.dart';
 import '../geo/open_in.dart';
 import '../geo/find_screen.dart';
+import '../media/media_widgets.dart' show PhotoViewer;
 import '../theme.dart';
 import 'trip.dart' show openDirect;
 import 'meeting.dart' show editMeeting;
@@ -36,6 +37,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
   Set<String> _arrived = {};
   List<MapPin> _pins = [];
   List<PlanItem> _planPts = []; // пункты плана с местом
+  List<Media> _photos = []; // фото с местом съёмки
   final Set<String> _images = {}; // аватарки, уже добавленные в стиль карты
   LocationService? _loc;
   Repo? _repo;
@@ -74,6 +76,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     final arrived = t.meetingLat == null ? <String>{} : await s.repo.arrivals(t.id, LocationService.meetingKey(t));
     final pins = await s.repo.pins(t.id);
     final planPts = (await s.repo.plan(t.id)).where((p) => p.lat != null && p.lng != null).toList();
+    final photos = s.features.isOn('map.photos') ? await s.repo.geoPhotos(t.id) : <Media>[];
     if (t.meetingLat != null) s.offlineMaps.around(t.meetingLat!, t.meetingLng!, kind: 'meeting');
     if (!mounted) return;
     setState(() {
@@ -83,6 +86,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
       _arrived = arrived;
       _pins = pins;
       _planPts = planPts;
+      _photos = photos;
     });
     _scheduleDraw();
   }
@@ -114,7 +118,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     final t = widget.b.trip;
     final pos = _loc!.positions(t.id);
     try {
-      final key = '${t.meetingLat},${t.meetingLng},${t.meetingTime}|${_pins.map((p) => '${p.id}:${p.text}').join(',')}|${_planPts.map((p) => p.id).join(',')}';
+      final key = '${t.meetingLat},${t.meetingLng},${t.meetingTime}|${_pins.map((p) => '${p.id}:${p.text}').join(',')}|${_planPts.map((p) => p.id).join(',')}|${_photos.length}';
       if (key != _staticKey) {
         _staticKey = key;
         if (_staticCircles.isNotEmpty) await c.removeCircles(List.of(_staticCircles));
@@ -140,6 +144,17 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             textHaloWidth: 1.5,
             fontNames: const ['Noto Sans Bold'],
           ), {'meet': 1}));
+        }
+        // фото с местом съёмки — фиолетовые (ТЗ 6.4)
+        for (final m in _photos) {
+          _staticCircles.add(await c.addCircle(ml.CircleOptions(
+            geometry: ml.LatLng(m.lat!, m.lng!),
+            circleRadius: 6,
+            circleColor: '#9333EA',
+            circleOpacity: 0.85,
+            circleStrokeColor: '#FFFFFF',
+            circleStrokeWidth: 1.5,
+          ), {'photo': m.id}));
         }
         // точки плана — синие
         for (final it in _planPts) {
@@ -277,6 +292,10 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     if (d['m'] is String) _memberSheet(d['m'] as String);
     if (d['meet'] != null) _meetingSheet();
     if (d['pin'] is String) _pinSheet(d['pin'] as String);
+    if (d['photo'] is String) {
+      final m = _photos.where((p) => p.id == d['photo']).firstOrNull;
+      if (m != null) Navigator.push(context, MaterialPageRoute(builder: (_) => PhotoViewer(media: m, b: widget.b)));
+    }
     if (d['plan'] is String) {
       final it = _planPts.where((p) => p.id == d['plan']).firstOrNull;
       if (it != null) showOpenIn(context, it.lat!, it.lng!, it.title);

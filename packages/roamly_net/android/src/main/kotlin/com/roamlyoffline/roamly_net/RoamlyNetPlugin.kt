@@ -1,10 +1,14 @@
 package com.roamlyoffline.roamly_net
 
+import android.app.Activity
 import android.content.Context
+import android.view.WindowManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.embedding.engine.plugins.activity.ActivityAware
+import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
@@ -12,9 +16,15 @@ import io.flutter.plugin.common.MethodChannel
  * Какая сейчас сеть: платная ли (раздача с телефона, мобильная), роуминг, раздаю ли я сам.
  * Нужна, чтобы Roamly экономил трафик на раздаче с телефона, а не только в мобильной сети.
  */
-class RoamlyNetPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
+class RoamlyNetPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware {
     private lateinit var channel: MethodChannel
     private lateinit var context: Context
+    private var activity: Activity? = null
+
+    override fun onAttachedToActivity(binding: ActivityPluginBinding) { activity = binding.activity }
+    override fun onDetachedFromActivityForConfigChanges() { activity = null }
+    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) { activity = binding.activity }
+    override fun onDetachedFromActivity() { activity = null }
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
@@ -27,6 +37,16 @@ class RoamlyNetPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (call.method == "secure") {
+            // Документы у гида (ТЗ 6.13): запрет скриншотов и записи экрана, пока открыт просмотр
+            val on = call.argument<Boolean>("on") == true
+            val w = activity?.window
+            if (w != null) {
+                if (on) w.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else w.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+            result.success(w != null)
+            return
+        }
         if (call.method != "state") {
             result.notImplemented()
             return

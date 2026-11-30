@@ -20,6 +20,9 @@ import '../trip_end/trip_end.dart';
 import 'pick_chat.dart' show chatIcon;
 import 'people.dart' show addPeopleTo;
 import 'avatar_edit.dart' show editTripAvatar;
+import '../docs/docs_screens.dart' show GuideDocsScreen, ShareDocsScreen;
+import 'bookings.dart' show BookingsScreen, bookingIcon, bookingWhen;
+import 'pack_list.dart' show PackListScreen;
 
 /// Подписка экрана на изменения хранилища.
 mixin RepoListener<T extends StatefulWidget> on State<T> {
@@ -248,6 +251,14 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
       showMembers(context, b);
     } else if (v == 'avatar') {
       editTripAvatar(context, b.trip, b.me?.name ?? App.read(context).myName);
+    } else if (v == 'docs') {
+      final guide = await repo.isOrganizer(b.trip.id);
+      if (!mounted) return;
+      Navigator.push(context, MaterialPageRoute(builder: (_) => guide ? GuideDocsScreen(b: b) : ShareDocsScreen(b: b)));
+    } else if (v == 'pack') {
+      Navigator.push(context, MaterialPageRoute(builder: (_) => PackListScreen(b: b)));
+    } else if (v == 'bookings') {
+      Navigator.push(context, MaterialPageRoute(builder: (_) => BookingsScreen(b: b)));
     } else if (v == 'finish') {
       if (await repo.isFinished(b.trip.id)) {
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Поездка уже завершена')));
@@ -378,6 +389,9 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
                 const PopupMenuItem(value: 'members', child: Text('Участники · написать лично')),
                 const PopupMenuItem(value: 'invite', child: Text('Пригласить по QR')),
                       const PopupMenuItem(value: 'avatar', child: Text('Фото чата')),
+                const PopupMenuItem(value: 'docs', child: Text('Документы для гида')),
+                const PopupMenuItem(value: 'pack', child: Text('Список вещей')),
+                const PopupMenuItem(value: 'bookings', child: Text('Брони и билеты')),
                 const PopupMenuItem(value: 'finish', child: Text('Завершить поездку')),
                 PopupMenuItem(value: 'archive', child: Text(b.trip.archived ? 'Вернуть из архива' : 'В архив')),
                 const PopupMenuItem(value: 'delete', child: Text('Удалить поездку')),
@@ -674,6 +688,8 @@ class PlanTab extends StatefulWidget {
 
 class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
   List<PlanItem> _items = [];
+  List<Booking> _bookings = [];
+  List<PackItem> _pack = [];
   bool _done = false; // поездка завершена — только чтение
   late DateTime _day;
   bool _dayInit = false;
@@ -682,8 +698,12 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
   Future<void> reload() async {
     final items = await repo.plan(widget.b.trip.id);
     final done = await repo.isFinished(widget.b.trip.id);
+    final bookings = await repo.bookings(widget.b.trip.id);
+    final pack = await repo.packItems(widget.b.trip.id);
     if (mounted) setState(() {
       _items = items;
+      _bookings = bookings;
+      _pack = pack;
       _done = done;
     });
   }
@@ -761,9 +781,36 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
     }
     if (days.isEmpty) return const SizedBox.shrink();
     final dayItems = _items.where((i) => DateUtils.isSameDay(i.day, _day)).toList();
+    final dayBookings = _bookings.where((x) => (x.start != null && DateUtils.isSameDay(x.start, _day)) || (x.end != null && DateUtils.isSameDay(x.end, _day))).toList();
+    final mine = _pack.where((i) => i.each).toList();
+    final packed = mine.where((i) => i.doneBy(widget.b.me?.id)).length;
+    final groupLeft = _pack.where((i) => !i.each && i.takers.isEmpty).length;
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+          child: Row(children: [
+            Expanded(
+              child: ActionChip(
+                avatar: const Icon(Icons.confirmation_number_outlined, size: 18),
+                label: Text('Брони${_bookings.isEmpty ? '' : ' · ${_bookings.length}'}', overflow: TextOverflow.ellipsis),
+                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => BookingsScreen(b: widget.b))),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ActionChip(
+                avatar: const Icon(Icons.luggage_outlined, size: 18),
+                label: Text(
+                  _pack.isEmpty ? 'Вещи' : 'Вещи · $packed/${mine.length}${groupLeft > 0 ? ' · $groupLeft без хозяина' : ''}',
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PackListScreen(b: widget.b))),
+              ),
+            ),
+          ]),
+        ),
         SizedBox(
           height: 74,
           child: ListView(
@@ -795,11 +842,21 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
           ),
         ),
         Expanded(
-          child: dayItems.isEmpty
+          child: dayItems.isEmpty && dayBookings.isEmpty
               ? Center(child: Text('На этот день планов нет', style: TextStyle(color: cs.onSurfaceVariant)))
               : ListView(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
                   children: [
+                    for (final x in dayBookings)
+                      Card(
+                        child: ListTile(
+                          leading: Icon(bookingIcon(x.kind), color: cs.primary),
+                          title: Text(x.title),
+                          subtitle: Text([bookingWhen(x), if (x.code.isNotEmpty) 'код ${x.code}'].where((t) => t.isNotEmpty).join(' · ')),
+                          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => BookingsScreen(b: widget.b))),
+                        ),
+                      ),
+                    if (dayItems.isNotEmpty)
                     Card(
                       child: Column(children: [
                         for (final i in dayItems)

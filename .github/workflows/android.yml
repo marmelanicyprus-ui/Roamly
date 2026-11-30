@@ -58,6 +58,8 @@ jobs:
           # Входящий звонок как в телефоне: экран поверх блокировки (full-screen intent), кнопки «Ответить / Отклонить»
           # Место в фоне с постоянным уведомлением (ТЗ 6.9): foreground service типа location
           grep -q 'FOREGROUND_SERVICE_LOCATION' $M || sed -i 's#<application#<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>\n    <application#' $M
+          # 0.18: фото за даты поездки из галереи (с местом съёмки)
+          grep -q 'READ_MEDIA_IMAGES' $M || sed -i 's#<application#<uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>\n    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>\n    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION"/>\n    <application#' $M
           grep -q 'USE_FULL_SCREEN_INTENT' $M || sed -i 's#<application#<uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>\n    <uses-permission android:name="android.permission.VIBRATE"/>\n    <application#' $M
           grep -q 'ActionBroadcastReceiver' $M || sed -i 's#</application>#    <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver"/>\n    </application>#' $M
           grep -q 'showWhenLocked' $M || sed -i 's#android:name=".MainActivity"#android:name=".MainActivity"\n            android:showWhenLocked="true"\n            android:turnScreenOn="true"#' $M

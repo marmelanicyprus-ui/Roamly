@@ -48,6 +48,12 @@ const featureKeys = {
   'map.plan_points': 'Точки плана на карте',
   'map.corridor': 'Карта вдоль маршрута без интернета',
   'map.find': '«Найти своего» — стрелка-компас',
+  'docs': 'Мои документы',
+  'docs.guide': 'Документы для гида',
+  'pack.list': 'Список вещей',
+  'bookings': 'Брони и билеты с распознаванием',
+  'photos.auto': 'Фото за даты поездки — сами в альбом',
+  'map.photos': 'Фото на карте',
 };
 
 class Features extends ChangeNotifier {

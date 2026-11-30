@@ -54,6 +54,7 @@ class _PhotosTabState extends State<PhotosTab> with RepoListener<PhotosTab> {
             item(Icons.photo_camera_outlined, 'Снять фото', Attach.camera),
             item(Icons.video_library_outlined, 'Видео из галереи', Attach.videoGallery),
             item(Icons.videocam_outlined, 'Снять видео', Attach.videoCamera),
+            if (widget.b.trip.isTrip) _AutoSwitch(b: widget.b),
           ]),
         );
       },
@@ -177,6 +178,49 @@ class _PhotosTabState extends State<PhotosTab> with RepoListener<PhotosTab> {
                 : const Icon(Icons.cloud_download_outlined, color: Colors.white, size: 18),
           ),
       ]),
+    );
+  }
+}
+
+/// Галочка «Фото за даты поездки — сами в альбом» (ТЗ 6.4).
+class _AutoSwitch extends StatefulWidget {
+  const _AutoSwitch({required this.b});
+  final TripBundle b;
+  @override
+  State<_AutoSwitch> createState() => _AutoSwitchState();
+}
+
+class _AutoSwitchState extends State<_AutoSwitch> {
+  bool? _on;
+
+  @override
+  void initState() {
+    super.initState();
+    App.read(context).autoPhotos.isOn(widget.b.trip.id).then((v) {
+      if (mounted) setState(() => _on = v);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SwitchListTile(
+      secondary: const Icon(Icons.auto_awesome_outlined),
+      title: const Text('Добавлять мои фото за дни поездки сами'),
+      subtitle: const Text('Из галереи, без строк в чате; где снято — точкой на карте'),
+      value: _on ?? false,
+      onChanged: _on == null
+          ? null
+          : (v) async {
+              final s = App.read(context);
+              if (v && !s.features.check(context, 'photos.auto')) return;
+              final messenger = ScaffoldMessenger.of(context);
+              final ok = await s.autoPhotos.enable(widget.b.trip.id, v);
+              if (!ok) {
+                messenger.showSnackBar(const SnackBar(content: Text('Нужен доступ к фото в настройках телефона')));
+                return;
+              }
+              if (mounted) setState(() => _on = v);
+            },
     );
   }
 }

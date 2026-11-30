@@ -14,6 +14,7 @@ import 'create_trip.dart';
 import 'join.dart';
 import 'people.dart' show CreateGroupScreen;
 import 'pick_chat.dart' show chatIcon;
+import '../docs/docs_screens.dart' show MyDocsScreen;
 import 'avatar_edit.dart';
 import 'roaming_prep.dart';
 import 'trip.dart';
@@ -1038,7 +1039,7 @@ class _Menu extends StatelessWidget {
                 subtitle: Text(u.error ??
                     (u.available != null
                         ? 'Есть версия ${u.available!.version}'
-                        : (u.current.isEmpty ? 'Установлена 0.17.0' : 'Установлена ${u.current} — последняя'))),
+                        : (u.current.isEmpty ? 'Установлена 0.18.0' : 'Установлена ${u.current} — последняя'))),
                 onTap: () async {
                   final has = await u.check(force: true);
                   if (has) {
@@ -1088,6 +1089,15 @@ class _Menu extends StatelessWidget {
             onTap: () => editAvatar(context),
           ),
           ListTile(
+            leading: const Icon(Icons.folder_shared_outlined),
+            title: const Text('Мои документы'),
+            subtitle: const Text('Только на этом телефоне'),
+            onTap: () {
+              Navigator.pop(context);
+              Navigator.push(context, MaterialPageRoute(builder: (_) => const MyDocsScreen()));
+            },
+          ),
+          ListTile(
             leading: const Icon(Icons.badge_outlined),
             title: const Text('Мой ID'),
             subtitle: Text(s.repo.deviceId, style: const TextStyle(fontSize: 12)),
@@ -1100,7 +1110,7 @@ class _Menu extends StatelessWidget {
           const Divider(height: 24),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-            child: Text('Roamly offline 0.17.0 · данные на телефонах, сервер только передаёт',
+            child: Text('Roamly offline 0.18.0 · данные на телефонах, сервер только передаёт',
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           ),
         ],
