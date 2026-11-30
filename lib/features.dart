@@ -54,6 +54,7 @@ const featureKeys = {
   'bookings': 'Брони и билеты с распознаванием',
   'photos.auto': 'Фото за даты поездки — сами в альбом',
   'map.photos': 'Фото на карте',
+  'backup': 'Резервная копия в файл',
 };
 
 class Features extends ChangeNotifier {

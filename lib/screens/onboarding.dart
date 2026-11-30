@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import '../backup/backup_screen.dart' show TransferInScreen;
 
 /// Первый запуск: имя. Вход через Google, Apple ID, Яндекс ID — в следующих сборках.
 class OnboardingScreen extends StatefulWidget {
@@ -52,6 +53,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               ),
               const SizedBox(height: 16),
               FilledButton(onPressed: _go, child: const Text('Начать')),
+              const SizedBox(height: 8),
+              TextButton.icon(
+                icon: const Icon(Icons.phonelink_setup),
+                label: const Text('Перенести с другого телефона'),
+                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const TransferInScreen())),
+              ),
               const Spacer(),
               Text('Тестовая сборка · данные хранятся только на этом телефоне',
                   textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),

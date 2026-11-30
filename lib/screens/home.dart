@@ -15,6 +15,7 @@ import 'join.dart';
 import 'people.dart' show CreateGroupScreen;
 import 'pick_chat.dart' show chatIcon;
 import '../docs/docs_screens.dart' show MyDocsScreen;
+import '../backup/backup_screen.dart' show BackupScreen;
 import 'avatar_edit.dart';
 import 'roaming_prep.dart';
 import 'trip.dart';
@@ -1087,6 +1088,15 @@ class _Menu extends StatelessWidget {
             leading: const Icon(Icons.account_circle_outlined),
             title: const Text('Аватарка'),
             onTap: () => editAvatar(context),
+          ),
+          ListTile(
+            leading: const Icon(Icons.backup_outlined),
+            title: const Text('Копия и перенос'),
+            subtitle: const Text('Резервная копия, новый телефон'),
+            onTap: () {
+              Navigator.pop(context);
+              Navigator.push(context, MaterialPageRoute(builder: (_) => const BackupScreen()));
+            },
           ),
           ListTile(
             leading: const Icon(Icons.folder_shared_outlined),
