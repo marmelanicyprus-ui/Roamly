@@ -11,7 +11,8 @@ import 'package:record/record.dart';
 
 import '../app_state.dart';
 import '../share/maps_link.dart';
-import '../share/share_in.dart' show addPlaceToTrip;
+import '../share/share_in.dart' show addPlaceToTrip, addTextToTrip;
+import 'pack_list.dart' show parsePackLines, pastePackList;
 import '../calls/call_screen.dart';
 import '../data.dart';
 import '../features.dart';
@@ -483,6 +484,34 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
                     created: DateTime.now(),
                     channel: 1,
                   ));
+                },
+              ),
+            if (_isPlainText(m) && widget.b.trip.isTrip && parsePackLines(m.text).length >= 2)
+              ListTile(
+                leading: const Icon(Icons.luggage_outlined),
+                title: Text(tr('В список вещей')),
+                subtitle: Text(trf('Вещей в сообщении: {0} — каждый отметит, что взял', [parsePackLines(m.text).length])),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final messenger = ScaffoldMessenger.of(context);
+                  final n = await pastePackList(context, widget.b, m.text);
+                  if (n > 0) messenger.showSnackBar(SnackBar(content: Text(trf('Добавлено вещей: {0}', [n]))));
+                },
+              ),
+            if (_isPlainText(m) && widget.b.trip.isTrip)
+              ListTile(
+                leading: const Icon(Icons.event_note),
+                title: Text(tr('В план поездки')),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final link = findMapsLink(m.text);
+                  final place = link == null ? null : await resolveMapsLink(link);
+                  if (!mounted) return;
+                  if (place != null) {
+                    await addPlaceToTrip(context, widget.b, place, note: m.text);
+                  } else {
+                    await addTextToTrip(context, widget.b, m.text, planOnly: true);
+                  }
                 },
               ),
             if (_isPlainText(m) || media != null)

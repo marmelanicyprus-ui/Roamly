@@ -2,10 +2,59 @@
 // «Каждому» — у каждого своя галочка «положил»; «На группу» — одна вещь, кто-то её берёт («Я возьму»).
 import 'package:roamly/i18n.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app_state.dart';
 import '../data.dart';
 import 'trip.dart' show RepoListener;
+
+/// Список вещей из текста (организатор прислал в чат): строка — вещь; маркеры «-», «•», «1.», «☐» убираются.
+List<String> parsePackLines(String text) {
+  final out = <String>[];
+  for (var l in text.split(RegExp(r'[\n;]'))) {
+    l = l.trim().replaceFirst(RegExp(r'^([-–—•*·▪✓✔☐☑✅⬜🔲]|\d{1,3}[.)])\s*'), '').trim();
+    if (l.length < 2 || l.length > 80 || l.endsWith(':')) continue; // заголовки вида «Одежда:» пропускаем
+    if (!out.any((x) => x.toLowerCase() == l.toLowerCase())) out.add(l);
+  }
+  return out;
+}
+
+/// Вставить список вещей текстом (из сообщения организатора) — с выбором «каждому / на группу».
+Future<int> pastePackList(BuildContext context, TripBundle b, [String? initial]) async {
+  final s = App.read(context);
+  final c = TextEditingController(text: initial ?? (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '');
+  if (!context.mounted) return 0;
+  var each = true;
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, set) => AlertDialog(
+        title: Text(tr('Список вещей текстом')),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(controller: c, maxLines: 10, minLines: 4, decoration: InputDecoration(hintText: tr('Каждая вещь — с новой строки'))),
+            const SizedBox(height: 12),
+            SegmentedButton<bool>(
+              segments: [ButtonSegment(value: true, label: Text(tr('Каждому'))), ButtonSegment(value: false, label: Text(tr('На группу')))],
+              selected: {each},
+              onSelectionChanged: (v) => set(() => each = v.first),
+            ),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Добавить'))),
+        ],
+      ),
+    ),
+  );
+  if (ok != true) return 0;
+  final items = parsePackLines(c.text);
+  final have = {for (final i in await s.repo.packItems(b.trip.id)) i.text.toLowerCase()};
+  final fresh = [for (final i in items) if (!have.contains(i.toLowerCase())) i];
+  await s.repo.addPackItems(b.trip.id, fresh, each: each, authorId: b.me?.id);
+  return fresh.length;
+}
 
 /// Готовые наборы — добавить одним нажатием.
 final packTemplates = {
@@ -134,7 +183,10 @@ class _PackListScreenState extends State<PackListScreen> with RepoListener<PackL
           onChanged: me == null ? null : (v) => repo.checkPack(widget.b.trip.id, i.id, me, v == true),
           controlAffinity: ListTileControlAffinity.leading,
           title: Text(i.text, style: TextStyle(decoration: i.doneBy(me) ? TextDecoration.lineThrough : null)),
-          subtitle: n == 0 ? null : Text(trf('положили: {0} из {1}', [n, people]), style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12)),
+          subtitle: GestureDetector(
+            onTap: () => _who(i),
+            child: Text(trf('положили: {0} из {1}', [n, people]), style: TextStyle(color: cs.primary, fontSize: 12)),
+          ),
           secondary: _del(i),
         );
       }
@@ -156,6 +208,15 @@ class _PackListScreenState extends State<PackListScreen> with RepoListener<PackL
 
     return Scaffold(
       appBar: AppBar(title: Text(tr('Список вещей')), actions: [
+        IconButton(
+          icon: const Icon(Icons.content_paste),
+          tooltip: tr('Вставить списком'),
+          onPressed: () async {
+            final messenger = ScaffoldMessenger.of(context);
+            final n = await pastePackList(context, widget.b);
+            if (n > 0) messenger.showSnackBar(SnackBar(content: Text(trf('Добавлено вещей: {0}', [n]))));
+          },
+        ),
         IconButton(icon: const Icon(Icons.playlist_add), tooltip: tr('Готовые наборы'), onPressed: _templates),
       ]),
       floatingActionButton: FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.add), label: Text(tr('Вещь'))),
@@ -164,6 +225,8 @@ class _PackListScreenState extends State<PackListScreen> with RepoListener<PackL
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Padding(padding: EdgeInsets.all(24), child: Text(tr('Общий список: что взять каждому и что одно на группу'), textAlign: TextAlign.center)),
                 OutlinedButton.icon(onPressed: _templates, icon: const Icon(Icons.playlist_add), label: Text(tr('Готовые наборы'))),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(onPressed: () => pastePackList(context, widget.b), icon: const Icon(Icons.content_paste), label: Text(tr('Вставить списком'))),
               ]),
             )
           : ListView(padding: const EdgeInsets.only(bottom: 90), children: [
@@ -172,6 +235,26 @@ class _PackListScreenState extends State<PackListScreen> with RepoListener<PackL
               if (group.isNotEmpty) ListTile(dense: true, title: Text(tr('На группу'), style: TextStyle(fontWeight: FontWeight.w600))),
               for (final i in group) item(i),
             ]),
+    );
+  }
+
+  /// Кто положил, кто ещё нет — организатору видно, кому напомнить.
+  void _who(PackItem i) {
+    final people = widget.b.members.where((m) => !m.isChild || m.device != null).toList();
+    final yes = people.where((m) => i.doneBy(m.id)).toList();
+    final no = people.where((m) => !i.doneBy(m.id)).toList();
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(shrinkWrap: true, children: [
+          ListTile(title: Text(i.text, style: const TextStyle(fontWeight: FontWeight.w600))),
+          if (no.isNotEmpty) ListTile(dense: true, title: Text(trf('Ещё не положили: {0}', [no.length]))),
+          for (final m in no) ListTile(leading: const Icon(Icons.radio_button_unchecked), title: Text(m.name)),
+          if (yes.isNotEmpty) ListTile(dense: true, title: Text(trf('Положили: {0}', [yes.length]))),
+          for (final m in yes) ListTile(leading: const Icon(Icons.check_circle, color: Colors.green), title: Text(m.name)),
+        ]),
+      ),
     );
   }
 

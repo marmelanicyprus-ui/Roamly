@@ -1,0 +1,246 @@
+// Пункт плана (наш календарь поездки): время по часам телефона, место на карте, описание,
+// ссылка, вложения (описание похода, билеты), маршрут, «сделать точкой сбора».
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
+import 'package:latlong2/latlong.dart' show LatLng;
+import 'package:open_filex/open_filex.dart';
+import 'package:path/path.dart' as p;
+import 'package:roamly/i18n.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../app_state.dart';
+import '../data.dart';
+import '../docs/docs_screens.dart' show pickDocFile;
+import '../geo/open_in.dart';
+import '../share/maps_link.dart';
+import 'meeting.dart' show MapPickerScreen;
+import 'trip.dart' show RepoListener;
+
+class PlanItemScreen extends StatefulWidget {
+  const PlanItemScreen({super.key, required this.b, required this.itemId, this.readOnly = false});
+  final TripBundle b;
+  final String itemId;
+  final bool readOnly;
+  @override
+  State<PlanItemScreen> createState() => _PlanItemScreenState();
+}
+
+class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanItemScreen> {
+  PlanItem? _i;
+  Map<String, Media> _media = {};
+  Map<String, Map<String, String>> _local = {};
+
+  @override
+  Future<void> reload() async {
+    final all = await repo.plan(widget.b.trip.id);
+    final i = all.where((x) => x.id == widget.itemId).firstOrNull;
+    final media = <String, Media>{};
+    for (final id in i?.files ?? const <String>[]) {
+      final m = await repo.media(id);
+      if (m != null) media[id] = m;
+    }
+    final local = await repo.localMediaFiles();
+    if (mounted) {
+      setState(() {
+        _i = i;
+        _media = media;
+        _local = local;
+      });
+    }
+  }
+
+  Future<void> _save(PlanItem i) async {
+    setState(() => _i = i);
+    await repo.editPlanItem(i);
+  }
+
+  Future<String?> _ask(String title, String initial, {int lines = 1, String? hint}) {
+    final c = TextEditingController(text: initial);
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(controller: c, autofocus: true, maxLines: lines, minLines: 1, decoration: InputDecoration(hintText: hint)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: Text(tr('Сохранить'))),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _editWhen(PlanItem i) async {
+    final t = widget.b.trip;
+    DateTime d0(DateTime d) => DateTime(d.year, d.month, d.day);
+    var init = i.localDay;
+    if (init.isBefore(d0(t.start))) init = d0(t.start);
+    if (init.isAfter(d0(t.end))) init = d0(t.end);
+    final d = await showDatePicker(context: context, firstDate: d0(t.start), lastDate: d0(t.end), initialDate: init);
+    if (d == null || !mounted) return;
+    final tm = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(i.when));
+    if (tm == null) return;
+    final hm = '${tm.hour.toString().padLeft(2, '0')}:${tm.minute.toString().padLeft(2, '0')}';
+    await _save(i.copyWith(day: d, time: hm, at: planAt(d, hm)));
+  }
+
+  Future<void> _editPlace(PlanItem i) async {
+    final v = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(leading: const Icon(Icons.map_outlined), title: Text(tr('Отметить на карте')), onTap: () => Navigator.pop(ctx, 'map')),
+          ListTile(leading: const Icon(Icons.content_paste), title: Text(tr('Вставить ссылку на место')), subtitle: Text(tr('Google Maps, Apple Maps, OpenStreetMap')), onTap: () => Navigator.pop(ctx, 'paste')),
+          if (i.lat != null) ListTile(leading: const Icon(Icons.location_off_outlined), title: Text(tr('Убрать место')), onTap: () => Navigator.pop(ctx, 'clear')),
+        ]),
+      ),
+    );
+    if (!mounted || v == null) return;
+    if (v == 'map') {
+      final pnt = await Navigator.push<LatLng>(context, MaterialPageRoute(builder: (_) => MapPickerScreen(initial: i.lat == null ? null : LatLng(i.lat!, i.lng!))));
+      if (pnt != null) await _save(i.copyWith(lat: pnt.latitude, lng: pnt.longitude));
+    } else if (v == 'paste') {
+      final messenger = ScaffoldMessenger.of(context);
+      final t = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+      final link = findMapsLink(t);
+      final place = link == null ? null : await resolveMapsLink(link);
+      if (place == null) {
+        messenger.showSnackBar(SnackBar(content: Text(tr('Скопируйте ссылку на место и нажмите ещё раз (короткой ссылке нужен интернет)'))));
+        return;
+      }
+      await _save(i.copyWith(lat: place.lat, lng: place.lng, link: i.link.isEmpty ? link : null));
+    } else {
+      await _save(i.copyWith(clearPlace: true));
+    }
+  }
+
+  Future<void> _addFile(PlanItem i) async {
+    final s = App.read(context);
+    final path = await pickDocFile(context);
+    if (path == null || !mounted) return;
+    final ext = p.extension(path).toLowerCase();
+    // файл получат все участники (рядом — по Wi‑Fi, иначе через сервер), строки в чате нет
+    final id = await s.media.addFile(widget.b, path, '${i.title}$ext', mime: ext == '.pdf' ? 'application/pdf' : 'image/jpeg', channel: mediaAlbumOnly);
+    await _save(i.copyWith(files: [...i.files, id]));
+  }
+
+  Future<void> _openFile(Media m) async {
+    final path = _local[m.id]?['f'];
+    if (path != null && File(path).existsSync()) {
+      await OpenFilex.open(path);
+      return;
+    }
+    await App.read(context).media.request(m, 'f');
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Файл ещё не скачан — загружаю'))));
+  }
+
+  Future<void> _makeMeeting(PlanItem i) async {
+    final s = App.read(context);
+    await s.repo.setMeeting(widget.b.trip, i.title, i.hm, widget.b.me?.id, lat: i.lat, lng: i.lng, until: i.when.add(const Duration(hours: 1)).millisecondsSinceEpoch);
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Точка сбора поставлена — у всех на карте'))));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final i = _i;
+    final cs = Theme.of(context).colorScheme;
+    if (i == null) return Scaffold(appBar: AppBar(), body: const Center(child: CircularProgressIndicator()));
+    final ro = widget.readOnly;
+    final tz = DateTime.now().timeZoneName;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(tr('Пункт плана')),
+        actions: [
+          if (!ro)
+            IconButton(
+              tooltip: tr('Удалить'),
+              icon: const Icon(Icons.delete_outline),
+              onPressed: () async {
+                final nav = Navigator.of(context);
+                await repo.deletePlanItem(i.id);
+                nav.pop();
+              },
+            ),
+        ],
+      ),
+      body: ListView(children: [
+        ListTile(
+          title: Text(i.title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+          trailing: ro ? null : const Icon(Icons.edit_outlined, size: 20),
+          onTap: ro
+              ? null
+              : () async {
+                  final v = await _ask(tr('Что'), i.title);
+                  if (v != null && v.isNotEmpty) await _save(i.copyWith(title: v));
+                },
+        ),
+        ListTile(
+          leading: const Icon(Icons.schedule),
+          title: Text('${DateFormat('EEEE, d MMMM', lang).format(i.when)} · ${i.hm}'),
+          subtitle: Text(trf('По времени телефона ({0})', [tz])),
+          onTap: ro ? null : () => _editWhen(i),
+        ),
+        ListTile(
+          leading: Icon(Icons.place_outlined, color: i.lat == null ? null : cs.primary),
+          title: Text(i.lat == null ? tr('Место — не указано') : '${i.lat!.toStringAsFixed(5)}, ${i.lng!.toStringAsFixed(5)}'),
+          subtitle: i.lat == null ? Text(tr('Точка появится на карте поездки')) : null,
+          onTap: ro ? null : () => _editPlace(i),
+          trailing: i.lat == null
+              ? null
+              : IconButton(icon: const Icon(Icons.directions), tooltip: tr('Маршрут'), onPressed: () => showOpenIn(context, i.lat!, i.lng!, i.title)),
+        ),
+        ListTile(
+          leading: const Icon(Icons.notes),
+          title: Text(i.note.isEmpty ? tr('Описание — что взять, где встречаемся, сколько стоит') : i.note),
+          onTap: ro
+              ? null
+              : () async {
+                  final v = await _ask(tr('Описание'), i.note, lines: 6);
+                  if (v != null) await _save(i.copyWith(note: v));
+                },
+        ),
+        ListTile(
+          leading: const Icon(Icons.link),
+          title: Text(i.link.isEmpty ? tr('Ссылка — сайт экскурсии, бронь') : i.link, maxLines: 2, overflow: TextOverflow.ellipsis),
+          onTap: i.link.isNotEmpty
+              ? () => launchUrl(Uri.parse(i.link), mode: LaunchMode.externalApplication)
+              : (ro
+                  ? null
+                  : () async {
+                      final v = await _ask(tr('Ссылка'), '', hint: 'https://');
+                      if (v != null && v.isNotEmpty) await _save(i.copyWith(link: v.startsWith('http') ? v : 'https://$v'));
+                    }),
+          trailing: i.link.isEmpty || ro
+              ? null
+              : IconButton(icon: const Icon(Icons.close), onPressed: () => _save(i.copyWith(link: ''))),
+        ),
+        const Divider(),
+        ListTile(dense: true, title: Text(tr('Вложения'), style: const TextStyle(fontWeight: FontWeight.w600))),
+        for (final id in i.files)
+          if (_media[id] case final m?)
+            ListTile(
+              leading: Icon((m.name ?? '').toLowerCase().endsWith('.pdf') ? Icons.picture_as_pdf_outlined : Icons.image_outlined),
+              title: Text(m.name ?? tr('Файл')),
+              subtitle: _local[id]?['f'] == null ? Text(tr('Загружается…')) : null,
+              onTap: () => _openFile(m),
+              trailing: ro ? null : IconButton(icon: const Icon(Icons.close), onPressed: () => _save(i.copyWith(files: [for (final x in i.files) if (x != id) x]))),
+            ),
+        if (!ro)
+          ListTile(
+            leading: const Icon(Icons.attach_file),
+            title: Text(tr('Прикрепить документ')),
+            subtitle: Text(tr('PDF или фото — получат все участники')),
+            onTap: () => _addFile(i),
+          ),
+        if (!ro && i.lat != null) ...[
+          const Divider(),
+          ListTile(leading: const Icon(Icons.flag_outlined), title: Text(tr('Сделать точкой сбора')), subtitle: Text(tr('Место и время — у всех на карте')), onTap: () => _makeMeeting(i)),
+        ],
+        const SizedBox(height: 40),
+      ]),
+    );
+  }
+}

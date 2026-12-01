@@ -169,7 +169,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
           ), {'plan': it.id}));
           _staticSymbols.add(await c.addSymbol(ml.SymbolOptions(
             geometry: g,
-            textField: '${it.time} ${it.title}',
+            textField: '${it.hm} ${it.title}',
             textSize: 11,
             textOffset: const Offset(0, 1.4),
             textColor: '#1E3A8A',

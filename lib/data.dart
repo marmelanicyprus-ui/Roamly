@@ -558,6 +558,11 @@ class PlanItem {
   bool done;
   final double? lat; // место на карте (точка плана; по ним — коридор офлайн-карты)
   final double? lng;
+  /// Точное время (мс от эпохи) — показывается в часовом поясе телефона, где бы он ни был. 0 — старый пункт.
+  final int at;
+  final String note; // описание, памятка
+  final String link; // ссылка (сайт экскурсии, бронь, карта)
+  final List<String> files; // вложения (id в media): описание похода, билеты
   PlanItem({
     required this.id,
     required this.tripId,
@@ -567,7 +572,22 @@ class PlanItem {
     this.done = false,
     this.lat,
     this.lng,
+    this.at = 0,
+    this.note = '',
+    this.link = '',
+    this.files = const [],
   });
+
+  /// Когда — по часам этого телефона (часовой пояс там, где вы сейчас).
+  DateTime get when {
+    if (at > 0) return DateTime.fromMillisecondsSinceEpoch(at);
+    final p = time.split(':');
+    return DateTime(day.year, day.month, day.day, int.tryParse(p.first) ?? 0, p.length > 1 ? int.tryParse(p[1]) ?? 0 : 0);
+  }
+
+  DateTime get localDay => DateTime(when.year, when.month, when.day);
+  String get hm => '${when.hour.toString().padLeft(2, '0')}:${when.minute.toString().padLeft(2, '0')}';
+
   Map<String, Object?> toMap() => {
         'id': id,
         'trip_id': tripId,
@@ -577,17 +597,50 @@ class PlanItem {
         'done': done ? 1 : 0,
         if (lat != null) 'lat': lat,
         if (lng != null) 'lng': lng,
+        if (at > 0) 'at': at,
+        if (note.isNotEmpty) 'note': note,
+        if (link.isNotEmpty) 'link': link,
+        if (files.isNotEmpty) 'files': jsonEncode(files),
       };
-  static PlanItem fromMap(Map<String, Object?> m) => PlanItem(
-        id: m['id'] as String,
-        tripId: m['trip_id'] as String,
-        day: DateTime.fromMillisecondsSinceEpoch(m['day'] as int),
-        time: m['time'] as String,
-        title: m['title'] as String,
-        done: (m['done'] as int) == 1,
-        lat: (m['lat'] as num?)?.toDouble(),
-        lng: (m['lng'] as num?)?.toDouble(),
+  static PlanItem fromMap(Map<String, Object?> m) {
+    final f = m['files'];
+    final files = f is String && f.isNotEmpty ? [for (final x in jsonDecode(f) as List) '$x'] : (f is List ? [for (final x in f) '$x'] : <String>[]);
+    return PlanItem(
+      id: m['id'] as String,
+      tripId: m['trip_id'] as String,
+      day: DateTime.fromMillisecondsSinceEpoch(m['day'] as int),
+      time: m['time'] as String,
+      title: m['title'] as String,
+      done: (m['done'] as int? ?? 0) == 1,
+      lat: (m['lat'] as num?)?.toDouble(),
+      lng: (m['lng'] as num?)?.toDouble(),
+      at: (m['at'] as num?)?.toInt() ?? 0,
+      note: m['note'] as String? ?? '',
+      link: m['link'] as String? ?? '',
+      files: files,
+    );
+  }
+
+  PlanItem copyWith({DateTime? day, String? time, String? title, double? lat, double? lng, bool clearPlace = false, int? at, String? note, String? link, List<String>? files}) => PlanItem(
+        id: id,
+        tripId: tripId,
+        day: day ?? this.day,
+        time: time ?? this.time,
+        title: title ?? this.title,
+        done: done,
+        lat: clearPlace ? null : (lat ?? this.lat),
+        lng: clearPlace ? null : (lng ?? this.lng),
+        at: at ?? this.at,
+        note: note ?? this.note,
+        link: link ?? this.link,
+        files: files ?? this.files,
       );
+}
+
+/// Точное время пункта плана из дня и «ЧЧ:ММ» по часам этого телефона.
+int planAt(DateTime day, String hm) {
+  final p = hm.split(':');
+  return DateTime(day.year, day.month, day.day, int.tryParse(p.first) ?? 0, p.length > 1 ? int.tryParse(p[1]) ?? 0 : 0).millisecondsSinceEpoch;
 }
 
 /// Всё о поездке разом — удобно для экранов.
@@ -784,7 +837,7 @@ class Repo extends ChangeNotifier {
     final dir = path == null ? await getDatabasesPath() : '';
     final db = await openDatabase(
       path ?? p.join(dir, 'roamly.db'),
-      version: 14,
+      version: 15,
       onUpgrade: (db, from, to) async {
         if (from < 2) {
           await db.execute('ALTER TABLE trips ADD COLUMN meeting_lat REAL');
@@ -835,6 +888,7 @@ class Repo extends ChangeNotifier {
           await _createV12Tables(db);
         }
         if (from < 14) await _createV14Tables(db);
+        if (from < 15) await _createV15Columns(db);
       },
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)');
@@ -865,6 +919,7 @@ class Repo extends ChangeNotifier {
         await _createV9Tables(db);
         await _createV12Tables(db);
         await _createV14Tables(db);
+        await _createV15Columns(db);
       },
     );
     var dev = (await db.query('kv', where: 'k = ?', whereArgs: ['device_id'])).firstOrNull?['v'] as String?;
@@ -880,6 +935,15 @@ class Repo extends ChangeNotifier {
       Avatars.put(a['device'] as String, a['img'] as String?);
     }
     return Repo._(db, dev, (r.first['m'] as int?) ?? 0);
+  }
+
+  static Future<void> _createV15Columns(Database db) async {
+    // план: точное время (часовой пояс телефона), описание, ссылка, вложения, время последней правки
+    await db.execute('ALTER TABLE plan_items ADD COLUMN at INTEGER DEFAULT 0');
+    await db.execute('ALTER TABLE plan_items ADD COLUMN note TEXT');
+    await db.execute('ALTER TABLE plan_items ADD COLUMN link TEXT');
+    await db.execute('ALTER TABLE plan_items ADD COLUMN files TEXT');
+    await db.execute('ALTER TABLE plan_items ADD COLUMN edit_ts INTEGER DEFAULT 0');
   }
 
   static Future<void> _createV14Tables(Database db) async {
@@ -1322,10 +1386,19 @@ class Repo extends ChangeNotifier {
           );
         }
       case 'plan':
-        final i = _cols((d['i'] as Map).cast<String, dynamic>(), ['id', 'trip_id', 'day', 'time', 'title', 'done', 'lat', 'lng']);
+        final i = _cols((d['i'] as Map).cast<String, dynamic>(), ['id', 'trip_id', 'day', 'time', 'title', 'done', 'lat', 'lng', 'at', 'note', 'link', 'files']);
         if (!await _isDeleted(tx, i['id'] as String) && await tx.insert('plan_items', {...i, 'done_ts': 0}, conflictAlgorithm: ignore) > 0) {
           await _replay(tx, e.tripId, 'plan.done', (x) => x['id'] == i['id']); // галочка могла прийти раньше пункта
+          await _replay(tx, e.tripId, 'plan.edit', (x) => x['id'] == i['id']); // и правка тоже
         }
+      case 'plan.edit':
+        // правит любой участник; побеждает последняя правка
+        final upd = <String, Object?>{'edit_ts': e.ts};
+        for (final k in ['day', 'time', 'title', 'lat', 'lng', 'at', 'note', 'link']) {
+          if (d.containsKey(k)) upd[k] = d[k];
+        }
+        if (d.containsKey('files')) upd['files'] = jsonEncode(d['files']);
+        await tx.update('plan_items', upd, where: 'id = ? AND (edit_ts IS NULL OR edit_ts < ?)', whereArgs: [d['id'], e.ts]);
       case 'plan.done':
         // побеждает последняя отметка
         await tx.update('plan_items', {'done': d['done'] == true ? 1 : 0, 'done_ts': e.ts},
@@ -1983,11 +2056,25 @@ class Repo extends ChangeNotifier {
 
   // ---------- план ----------
   Future<List<PlanItem>> plan(String tripId) async {
-    final r = await _db.query('plan_items', where: 'trip_id = ?', whereArgs: [tripId], orderBy: 'day ASC, time ASC');
-    return r.map(PlanItem.fromMap).toList();
+    final r = await _db.query('plan_items', where: 'trip_id = ?', whereArgs: [tripId]);
+    return r.map(PlanItem.fromMap).toList()..sort((a, b) => a.when.compareTo(b.when));
   }
 
   Future<void> addPlanItem(PlanItem i) => _one(i.tripId, 'plan', {'i': i.toMap()});
+
+  /// Изменить пункт плана (время, место, описание, ссылку, вложения) — у всех.
+  Future<void> editPlanItem(PlanItem i) => _one(i.tripId, 'plan.edit', {
+        'id': i.id,
+        'day': i.day.millisecondsSinceEpoch,
+        'time': i.time,
+        'title': i.title,
+        'lat': i.lat,
+        'lng': i.lng,
+        'at': i.at,
+        'note': i.note,
+        'link': i.link,
+        'files': i.files,
+      });
 
   Future<void> togglePlanItem(PlanItem i) async {
     i.done = !i.done;

@@ -128,7 +128,7 @@ Future<PhotobookResult> buildPhotobook(Repo repo, TripBundle b) async {
     final d = days[i];
     final dayPhotos = photosOf(d);
     final notes = [
-      for (final it in plan.where((x) => sameDay(x.day, d))) '${it.time} ${_clean(it.title)}',
+      for (final it in plan.where((x) => sameDay(x.localDay, d))) '${it.hm} ${_clean(it.title)}',
       for (final m in msgs.where((x) => sameDay(x.created, d))) _clean(m.text),
     ].where((x) => x.isNotEmpty).toList();
     if (dayPhotos.isEmpty && notes.isEmpty) continue;

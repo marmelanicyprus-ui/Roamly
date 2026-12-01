@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:roamly/bookings/parse_booking.dart';
 import 'package:roamly/data.dart';
 import 'package:roamly/invite_code.dart';
+import 'package:roamly/screens/pack_list.dart' show parsePackLines;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 late Directory tmp;
@@ -112,5 +113,31 @@ Check-out 07.06.2027 until 11:00
     expect(parseInvite(web)!.trip.kind, 2);
     expect(parseInvite('Приглашаю в группу «Тест»: $web — жду!')!.members.first.name, 'Аня');
     expect(parseInvite('просто текст'), isNull);
+  });
+
+  test('список вещей из сообщения организатора', () {
+    final l = parsePackLines('Что взять:\n- Куртка\n• Треккинговые ботинки\n1) Фонарик\n☐ Паспорт\nкуртка\n\nОдежда:\nТермобельё');
+    expect(l, ['Куртка', 'Треккинговые ботинки', 'Фонарик', 'Паспорт', 'Термобельё']);
+  });
+
+  test('пункт плана: точное время и правка, пришедшая раньше пункта', () async {
+    final a = await phone();
+    final id = newId();
+    final w = Wallet(id: newId(), tripId: id, name: 'w');
+    final me = Member(id: newId(), tripId: id, name: 'Аня', isChild: false, walletId: w.id, isMe: true, device: a.deviceId);
+    await a.createTrip(trip(id), [w], [me]);
+    final day = DateTime.now();
+    final it = PlanItem(id: newId(), tripId: id, day: day, time: '09:30', title: 'Вулкан', at: planAt(day, '09:30'));
+    await a.addPlanItem(it);
+    await a.editPlanItem(it.copyWith(note: 'Взять воду', link: 'https://example.com', files: ['m1'], lat: -42.8, lng: -72.6));
+    final events = await a.missingFor(id, {});
+    final b = await phone();
+    await b.joinTrip(trip(id), [w], [Member(id: me.id, tripId: id, name: 'Аня', isChild: false, walletId: w.id)], 'Боб', announce: false);
+    await b.ingest(events.reversed.toList());
+    final got = (await b.plan(id)).single;
+    expect(got.note, 'Взять воду');
+    expect(got.files, ['m1']);
+    expect(got.lat, -42.8);
+    expect(got.hm, '09:30');
   });
 }

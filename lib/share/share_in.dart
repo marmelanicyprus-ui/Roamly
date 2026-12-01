@@ -180,7 +180,7 @@ Future<void> addPlaceToTrip(BuildContext context, TripBundle b, MapPlace place, 
   if (where == 'plan') {
     final dt = await _pickDayTime(context, b.trip);
     if (dt == null) return;
-    await s.repo.addPlanItem(PlanItem(id: newId(), tripId: b.trip.id, day: dt.$1, time: _hm(dt.$2), title: name, lat: place.lat, lng: place.lng));
+    await s.repo.addPlanItem(PlanItem(id: newId(), tripId: b.trip.id, day: dt.$1, time: _hm(dt.$2), title: name, lat: place.lat, lng: place.lng, at: planAt(dt.$1, _hm(dt.$2))));
     messenger.showSnackBar(SnackBar(content: Text(trf('«{0}» в плане на {1}', [name, DateFormat('d MMM', lang).format(dt.$1)]))));
   } else {
     final end = DateTime(b.trip.end.year, b.trip.end.month, b.trip.end.day, 23, 59);
@@ -190,9 +190,9 @@ Future<void> addPlaceToTrip(BuildContext context, TripBundle b, MapPlace place, 
 }
 
 /// Текст → пункт плана или сообщение в чат.
-Future<void> addTextToTrip(BuildContext context, TripBundle b, String text) async {
+Future<void> addTextToTrip(BuildContext context, TripBundle b, String text, {bool planOnly = false}) async {
   final s = App.read(context);
-  final where = await showModalBottomSheet<String>(
+  final where = planOnly ? 'plan' : await showModalBottomSheet<String>(
     context: context,
     showDragHandle: true,
     builder: (ctx) => SafeArea(
@@ -207,7 +207,7 @@ Future<void> addTextToTrip(BuildContext context, TripBundle b, String text) asyn
     final dt = await _pickDayTime(context, b.trip);
     if (dt == null) return;
     final first = text.trim().split('\n').first;
-    await s.repo.addPlanItem(PlanItem(id: newId(), tripId: b.trip.id, day: dt.$1, time: _hm(dt.$2), title: first.length > 120 ? '${first.substring(0, 120)}…' : first));
+    await s.repo.addPlanItem(PlanItem(id: newId(), tripId: b.trip.id, day: dt.$1, time: _hm(dt.$2), title: first.length > 120 ? '${first.substring(0, 120)}…' : first, at: planAt(dt.$1, _hm(dt.$2))));
   } else {
     await s.repo.sendText(Message(id: newId(), tripId: b.trip.id, authorId: b.me?.id, kind: MsgKind.text, text: text.trim(), created: DateTime.now()));
   }

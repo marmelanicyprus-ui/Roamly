@@ -24,6 +24,7 @@ import 'avatar_edit.dart' show editTripAvatar;
 import '../docs/docs_screens.dart' show GuideDocsScreen, ShareDocsScreen;
 import 'bookings.dart' show BookingsScreen, bookingIcon, bookingWhen;
 import 'pack_list.dart' show PackListScreen;
+import 'plan_item.dart' show PlanItemScreen;
 
 /// Подписка экрана на изменения хранилища.
 mixin RepoListener<T extends StatefulWidget> on State<T> {
@@ -765,6 +766,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
       title: title.text.trim(),
       lat: place?.latitude,
       lng: place?.longitude,
+      at: planAt(_day, '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}'),
     ));
   }
 
@@ -779,7 +781,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
       _dayInit = true;
     }
     if (days.isEmpty) return const SizedBox.shrink();
-    final dayItems = _items.where((i) => DateUtils.isSameDay(i.day, _day)).toList();
+    final dayItems = _items.where((i) => DateUtils.isSameDay(i.localDay, _day)).toList();
     final dayBookings = _bookings.where((x) => (x.start != null && DateUtils.isSameDay(x.start, _day)) || (x.end != null && DateUtils.isSameDay(x.end, _day))).toList();
     final mine = _pack.where((i) => i.each).toList();
     final packed = mine.where((i) => i.doneBy(widget.b.me?.id)).length;
@@ -859,16 +861,22 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
                     Card(
                       child: Column(children: [
                         for (final i in dayItems)
-                          CheckboxListTile(
-                            value: i.done,
-                            onChanged: _done ? null : (_) => repo.togglePlanItem(i),
-                            controlAffinity: ListTileControlAffinity.leading,
+                          ListTile(
+                            leading: Checkbox(value: i.done, onChanged: _done ? null : (_) => repo.togglePlanItem(i)),
                             title: Text(i.title, style: TextStyle(decoration: i.done ? TextDecoration.lineThrough : null)),
-                            secondary: Row(mainAxisSize: MainAxisSize.min, children: [
-                              Text(i.time, style: TextStyle(color: cs.onSurfaceVariant, fontWeight: FontWeight.w600)),
-                              if (!_done)
-                                IconButton(icon: const Icon(Icons.delete_outline), tooltip: tr('Удалить'), onPressed: () => repo.deletePlanItem(i.id)),
-                            ]),
+                            subtitle: (i.lat != null || i.note.isNotEmpty || i.link.isNotEmpty || i.files.isNotEmpty)
+                                ? Row(children: [
+                                    if (i.lat != null) Icon(Icons.place_outlined, size: 16, color: cs.primary),
+                                    if (i.files.isNotEmpty) ...[const SizedBox(width: 6), Icon(Icons.attach_file, size: 16, color: cs.onSurfaceVariant), Text('${i.files.length}', style: const TextStyle(fontSize: 12))],
+                                    if (i.link.isNotEmpty) ...[const SizedBox(width: 6), Icon(Icons.link, size: 16, color: cs.onSurfaceVariant)],
+                                    if (i.note.isNotEmpty) ...[
+                                      const SizedBox(width: 6),
+                                      Expanded(child: Text(i.note.replaceAll('\n', ' '), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
+                                    ],
+                                  ])
+                                : null,
+                            trailing: Text(i.hm, style: TextStyle(color: cs.onSurfaceVariant, fontWeight: FontWeight.w600)),
+                            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PlanItemScreen(b: widget.b, itemId: i.id, readOnly: _done))),
                           ),
                       ]),
                     ),
