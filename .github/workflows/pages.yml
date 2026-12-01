@@ -1,10 +1,12 @@
 name: Site (GitHub Pages)
 
-# Сайт roamly.rest: главная, страница-приглашение /j#…, assetlinks.json (ссылки открывают приложение на Android).
+# Сайт roamly.rest: главная, страница-приглашение /j#…, assetlinks.json (ссылки открывают приложение на Android),
+# статьи из site/content/<язык>/<slug>.md (scripts/build_content.py: HTML, sitemap.xml, раздел в llms.txt),
+# после публикации — пинг IndexNow (Bing, Яндекс и др.).
 on:
   push:
     branches: [main]
-    paths: ['site/**', '.github/workflows/pages.yml']
+    paths: ['site/**', 'scripts/build_content.py', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -25,9 +27,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Статьи, sitemap.xml, llms.txt
+        run: |
+          pip install pyyaml markdown
+          python scripts/build_content.py
+          rm -rf site/content  # исходники статей на сайт не выкладываем (дубли страниц)
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
           include-hidden-files: true
       - id: d
         uses: actions/deploy-pages@v4
+      - name: Пинг IndexNow
+        continue-on-error: true
+        run: |
+          sleep 20
+          python3 - <<'PY'
+          import json, urllib.request, xml.etree.ElementTree as ET
+          ns = '{http://www.sitemaps.org/schemas/sitemap/0.9}'
+          urls = [e.text for e in ET.parse('site/sitemap.xml').iter(ns + 'loc')]
+          key = 'b4dcd1bebda2654f6fdaf6f981f9888b'
+          body = {'host': 'roamly.rest', 'key': key, 'keyLocation': f'https://roamly.rest/{key}.txt', 'urlList': urls}
+          req = urllib.request.Request('https://api.indexnow.org/indexnow', data=json.dumps(body).encode(),
+                                       headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
+          with urllib.request.urlopen(req, timeout=30) as r:
+              print('IndexNow:', r.status, len(urls), 'адресов')
+          PY
