@@ -1,0 +1,17 @@
+# Roamly Rest — сайт открыт для поисковиков и ИИ-ассистентов
+User-agent: *
+Allow: /
+Disallow: /j
+
+User-agent: GPTBot
+User-agent: OAI-SearchBot
+User-agent: ChatGPT-User
+User-agent: Google-Extended
+User-agent: ClaudeBot
+User-agent: Claude-User
+User-agent: PerplexityBot
+User-agent: Applebot-Extended
+Allow: /
+Disallow: /j
+
+Sitemap: https://roamly.rest/sitemap.xml
