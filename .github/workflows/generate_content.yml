@@ -1,0 +1,56 @@
+name: Черновики статей (PR)
+
+# Вторник и пятница 09:00 UTC или вручную (Actions → «Черновики статей» → Run workflow).
+# Генерирует статью на 5 языках (scripts/generate_articles.py) и открывает Pull Request на ветке content/<slug>.
+# Публикуется только после проверки человеком: Merge → сайт собирается сам (pages.yml) и пингует IndexNow.
+# Нужны секреты: LLM_API_KEY, LLM_BASE_URL, LLM_MODEL; и в Settings → Actions → General:
+# «Read and write permissions» + «Allow GitHub Actions to create and approve pull requests».
+on:
+  schedule:
+    - cron: '0 9 * * 2,5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: content-drafts
+  cancel-in-progress: false
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Статья на 5 языках
+        id: gen
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: |
+          pip install pyyaml markdown
+          python scripts/generate_articles.py
+      - name: Pull Request на проверку
+        if: steps.gen.outputs.slug != ''
+        uses: peter-evans/create-pull-request@v6
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: ${{ steps.gen.outputs.branch }}
+          add-paths: site/content/**
+          commit-message: "Статья (черновик): ${{ steps.gen.outputs.slug }}"
+          title: "Статья на 5 языках: ${{ steps.gen.outputs.slug }}"
+          body: |
+            Черновик статьи `${{ steps.gen.outputs.slug }}` на 5 языках (ru, en, de, es, pt), сгенерирован автоматически.
+
+            Перед публикацией проверьте:
+            - нет выдуманных функций, цифр, отзывов;
+            - про iPhone — «в разработке», не «в App Store»;
+            - звонки — только с интернетом.
+
+            Поправить можно прямо здесь (Files changed → «…» → Edit file). Публикация — кнопка **Merge pull request**.
+            Не подходит — **Close pull request** и удалите ветку: тема вернётся в очередь.
