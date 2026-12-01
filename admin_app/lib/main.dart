@@ -4,8 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
-const adminUrl = 'https://88-218-76-167.sslip.io/admin';
-const _host = '88-218-76-167.sslip.io';
+const adminUrl = 'https://api.roamly.rest/admin';
+const _host = 'api.roamly.rest';
 
 void main() => runApp(const AdminApp());
 

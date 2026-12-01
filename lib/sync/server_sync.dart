@@ -16,8 +16,8 @@ import '../app_state.dart' show TrafficMeter;
 import '../data.dart';
 import 'nearby_sync.dart' show NearbySync;
 
-/// Адрес сервера. Пока без своего домена — бесплатный адрес sslip.io по IP сервера.
-const serverHost = '88-218-76-167.sslip.io';
+/// Адрес сервера: свой домен (старый адрес 88-218-76-167.sslip.io тоже работает — для старых версий).
+const serverHost = 'api.roamly.rest';
 
 enum ServerState { off, connecting, online, offline }
 

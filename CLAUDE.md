@@ -9,11 +9,11 @@
   Метки в ТЗ: **[Решено]** — решение Александра, **[Предложение]** — ждёт подтверждения.
 - **Макеты экранов (светлая и тёмная тема, 15 экранов):** https://claude.ai/artifact/DoQpY6ZataGsLm9QGzGcx1
 - **APK для теста (всегда последняя сборка):** https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk
-- **Сервер-«почта»:** RackNerd VPS (2 vCPU, 2.5 ГБ, Страсбург, 33,97 $/год), IP 88.218.76.167, адрес `https://88-218-76-167.sslip.io` (домен roamly.rest куплен 01.12.2026: сайт и приглашения — roamly.rest (GitHub Pages), сервер также на api.roamly.rest). Код — `server/` (Node 22, ws, node:sqlite, Caddy в Docker). Установка/обновление на сервере: `bash <(curl -fsSL https://raw.githubusercontent.com/marmelanicyprus-ui/Roamly/main/server/install.sh)`; ключи LiveKit вводит Александр в консоли, в чат не передаются. Проверка: `/health`.
+- **Сервер-«почта»:** RackNerd VPS (2 vCPU, 2.5 ГБ, Страсбург, 33,97 $/год), IP 88.218.76.167, адрес `https://88-218-76-167.sslip.io` (домен roamly.rest куплен 01.12.2026: сайт и приглашения — roamly.rest (GitHub Pages), сервер также на api.roamly.rest). Код — `server/` (Node 22, ws, node:sqlite, Caddy в Docker). Установка/обновление на сервере: `bash <(curl -fsSL https://raw.githubusercontent.com/marmelanicyprus-ui/Roamly/main/server/install.sh)`; ключи LiveKit вводит Александр в консоли, в чат не передаются. Проверка: `/health`. Приложение (с 1.0.4) — `https://api.roamly.rest`.
 - **LiveKit Cloud:** проект Roamly, регион EU (Frankfurt), `wss://roamly-4v5w8ej5.livekit.cloud`. API Key/Secret — только в `/opt/roamly/server/.env` на сервере.
 - **Загрузка кода в GitHub:** обычный `git push` в `main` (GitHub подключён к Claude 26.11.2026). Токены в чате не использовать.
 - **Список замечаний:** `docs/fixes-0.9.md` — всё сделано в 0.11.0.
-- **Админка:** `https://88-218-76-167.sslip.io/admin` (после обновления сервера через `install.sh`). Приложение-админка для телефона: `admin_app/` (WebView на эту страницу, своя сборка `.github/workflows/admin.yml` при изменениях в `admin_app/`) → https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-admin.apk
+- **Админка:** `https://api.roamly.rest/admin` (и старый `https://88-218-76-167.sslip.io/admin`) (после обновления сервера через `install.sh`). Приложение-админка для телефона: `admin_app/` (WebView на эту страницу, своя сборка `.github/workflows/admin.yml` при изменениях в `admin_app/`) → https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-admin.apk
 
 ## Стек и сборка
 
@@ -44,6 +44,8 @@
 - `test/` — автотесты (`flutter test`), запускаются в CI перед сборкой.
 
 ## Сделано
+
+- 1.0.4 — приложение и админка ходят на `api.roamly.rest` (`serverHost`); sslip-адрес оставлен для старых версий. Сайт roamly.rest работает (проверено 01.12.2026).
 
 - 1.0.3 — свой домен roamly.rest: сайт на GitHub Pages из папки `site/` (`.github/workflows/pages.yml`: главная `index.html`, страница-приглашение `j.html` — копия страницы сервера, `.well-known/assetlinks.json` с отпечатком тестового ключа подписи, `CNAME`); ссылки-приглашения теперь `https://roamly.rest/j#…` (`inviteWebBase`), на Android открывают приложение сразу (intent-filter autoVerify `https://roamly.rest/j` в CI); сервер отвечает и на `api.roamly.rest` (install.sh: `DOMAIN=<sslip>, api.roamly.rest`), приложение пока ходит на sslip-адрес. DNS у регистратора: A @ → 185.199.108–111.153 (GitHub Pages), A api → 88.218.76.167. Pages включается в настройках репозитория (Source: GitHub Actions, Custom domain roamly.rest).
 
@@ -121,4 +123,4 @@ Push без текста сообщения (сервер его не знает
 - После изменений: push в `main`, дождаться зелёной сборки, дать ссылку на APK и коротко сказать, что изменилось.
 - Команды для сервера давать одной строкой, сразу с подключением, чтобы Александр вставлял их в терминал своего компьютера как есть, например:
   `ssh -t root@88.218.76.167 'bash <(curl -fsSL https://raw.githubusercontent.com/marmelanicyprus-ui/Roamly/main/server/install.sh)'`
-  (`-t` — чтобы работали вопросы и ввод ключей; проверка: `curl -s https://88-218-76-167.sslip.io/health`).
+  (`-t` — чтобы работали вопросы и ввод ключей; проверка: `curl -s https://api.roamly.rest/health`).
