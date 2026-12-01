@@ -126,7 +126,7 @@ class _SosScreenState extends State<SosScreen> {
     final s = App.read(context);
     final pos = s.location.positions(widget.tripId);
     final buf = StringBuffer()
-      ..writeln('SOS · Roamly offline')
+      ..writeln('SOS · Roamly Rest')
       ..writeln(trf('Время: {0}', [DateFormat('d MMMM y, HH:mm', lang).format(DateTime.now())]))
       ..writeln(_pos == null
           ? tr('Координаты: неизвестны (нет GPS)')

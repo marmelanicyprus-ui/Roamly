@@ -1,5 +1,5 @@
 name: roamly_admin
-description: Админка Roamly offline — приложение для телефона (обёртка над веб-админкой сервера).
+description: Админка Roamly Rest — приложение для телефона (обёртка над веб-админкой сервера).
 publish_to: 'none'
 version: 1.0.1+2
 

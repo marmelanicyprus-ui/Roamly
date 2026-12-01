@@ -1,4 +1,4 @@
-# Roamly offline — контекст для Claude
+# Roamly Rest — контекст для Claude
 
 Мобильное приложение для поездок компаний, семей и гидов, которое **работает без интернета**.
 Владелец проекта — Александр (пишет по-русски; отвечать по-русски, коротко, без лишних деталей).
@@ -18,7 +18,7 @@
 ## Стек и сборка
 
 - Flutter (Android сейчас, iPhone позже). Папки `android/` в репозитории **нет**: её генерирует CI (`flutter create`) и патчит `AndroidManifest.xml` через `sed` — см. `.github/workflows/android.yml`:
-  название «Roamly offline», deep link `roamly://join`, разрешения INTERNET и геопозиции, intent для звонилки (SOS 112).
+  название «Roamly Rest», deep link `roamly://join`, разрешения INTERNET и геопозиции, intent для звонилки (SOS 112).
 - Каждый push в `main` → GitHub Actions: `flutter analyze` → `flutter test` → `flutter build apk --release` → APK загружается в релиз `android` (`roamly.apk` и `roamly-<версия>.apk`).
 - Подпись: тестовый ключ хранится ассетом в служебном релизе `signing-key`, чтобы новые версии ставились поверх старых. Не удалять этот релиз.
 - Известная особенность: `GITHUB_TOKEN` в Actions не может создавать теги/релизы (ошибка `commit_refs_rules` / HTTP 500), поэтому CI только загружает файлы в уже существующие релизы `android` и `signing-key`.
@@ -44,6 +44,8 @@
 - `test/` — автотесты (`flutter test`), запускаются в CI перед сборкой.
 
 ## Сделано
+
+- 1.0.5 — новое название **Roamly Rest** [Решено 01.12.2026] (было «Roamly offline»): на телефоне, в iPhone, в текстах, на сайте и сервере; id пакета `com.roamlyoffline.roamly` не меняется (иначе не обновится поверх).
 
 - 1.0.4 — приложение и админка ходят на `api.roamly.rest` (`serverHost`); sslip-адрес оставлен для старых версий. Сайт roamly.rest работает (проверено 01.12.2026).
 

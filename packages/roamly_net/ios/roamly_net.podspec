@@ -1,7 +1,7 @@
 Pod::Spec.new do |s|
   s.name             = 'roamly_net'
   s.version          = '0.1.0'
-  s.summary          = 'Roamly offline: обмен рядом iPhone ↔ iPhone (Multipeer Connectivity).'
+  s.summary          = 'Roamly Rest: обмен рядом iPhone ↔ iPhone (Multipeer Connectivity).'
   s.homepage         = 'https://github.com/marmelanicyprus-ui/Roamly'
   s.license          = { :type => 'Proprietary' }
   s.author           = { 'Roamly' => 'dev@roamly.invalid' }

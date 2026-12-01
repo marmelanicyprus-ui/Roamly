@@ -33,7 +33,7 @@ jobs:
             rm -f test/widget_test.dart  # свои тесты в test/ оставляем
           fi
           # App name on the phone
-          sed -i 's/android:label="[^"]*"/android:label="Roamly offline"/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/android:label="[^"]*"/android:label="Roamly Rest"/' android/app/src/main/AndroidManifest.xml
           # Deep link roamly://join — opens the app from a QR scanned by the phone camera
           M=android/app/src/main/AndroidManifest.xml
           if ! grep -q 'android:scheme="roamly"' $M; then
@@ -110,7 +110,7 @@ jobs:
           # Тестовый ключ хранится в служебном релизе signing-key; создаётся один раз
           mkdir -p ~/.android ci
           if ! gh release download signing-key -p debug.keystore -D ci 2>/dev/null; then
-            keytool -genkeypair -keystore ci/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Roamly Test,O=Roamly offline,C=CY"
+            keytool -genkeypair -keystore ci/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Roamly Test,O=Roamly Rest,C=CY"
             gh release upload signing-key ci/debug.keystore --clobber
           fi
           cp ci/debug.keystore ~/.android/debug.keystore

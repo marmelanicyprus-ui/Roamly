@@ -97,7 +97,7 @@ Future<PhotobookResult> buildPhotobook(Repo repo, TripBundle b) async {
         return false;
       }).toList();
 
-  final doc = pw.Document(title: 'Фотокнига — ${_clean(t.name)}', author: 'Roamly offline', theme: theme);
+  final doc = pw.Document(title: 'Фотокнига — ${_clean(t.name)}', author: 'Roamly Rest', theme: theme);
   final dates = '${DateFormat('d MMMM', 'ru').format(t.start)} — ${DateFormat('d MMMM yyyy', 'ru').format(t.end)}';
   final best = [...photos]..sort((a, c) => (score[c.id] ?? 0).compareTo(score[a.id] ?? 0));
 
@@ -119,7 +119,7 @@ Future<PhotobookResult> buildPhotobook(Repo repo, TripBundle b) async {
       pw.SizedBox(height: 18),
       pw.Text(b.members.map((m) => _clean(m.name)).join(' · '), style: const pw.TextStyle(fontSize: 13)),
       pw.Spacer(),
-      pw.Text('Roamly offline', style: const pw.TextStyle(fontSize: 10, color: muted)),
+      pw.Text('Roamly Rest', style: const pw.TextStyle(fontSize: 10, color: muted)),
     ]),
   ));
 
@@ -201,7 +201,7 @@ Future<PhotobookResult> buildPhotobook(Repo repo, TripBundle b) async {
         ]),
       ],
       pw.Spacer(),
-      pw.Text('Собрано в Roamly offline · ${DateFormat('d MMMM yyyy', 'ru').format(DateTime.now())}',
+      pw.Text('Собрано в Roamly Rest · ${DateFormat('d MMMM yyyy', 'ru').format(DateTime.now())}',
           style: const pw.TextStyle(fontSize: 10, color: muted)),
     ]),
   ));

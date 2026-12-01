@@ -1,7 +1,7 @@
 name: roamly
-description: Roamly offline — приложение для поездок компаний и гидов, работает без интернета.
+description: Roamly Rest — приложение для поездок компаний и гидов, работает без интернета.
 publish_to: 'none'
-version: 1.0.4+27
+version: 1.0.5+28
 
 environment:
   sdk: '>=3.5.0 <4.0.0'

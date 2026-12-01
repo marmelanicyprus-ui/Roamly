@@ -1,4 +1,4 @@
-// Админка владельца Roamly offline (ТЗ, раздел 8.1 — минимальная админка этапа 1).
+// Админка владельца Roamly Rest (ТЗ, раздел 8.1 — минимальная админка этапа 1).
 //
 // Содержимого поездок здесь нет и быть не может: сервер видит только хеши поездок и шифр.
 // Разделы: дашборд, функции и тарифы (галка «Добавить в Premium», аварийное отключение),
@@ -143,7 +143,7 @@ export function setupAdmin({ db, DATA, online, kick, health }) {
     db.prepare('INSERT OR REPLACE INTO staff (login, pass, totp, rights, owner, created) VALUES (?, ?, ?, ?, 1, ?)').run(
       'owner', hashPass(pass), secret, JSON.stringify(Object.keys(RIGHTS)), Date.now());
     const text = [
-      'Админка Roamly offline: https://<адрес сервера>/admin',
+      'Админка Roamly Rest: https://<адрес сервера>/admin',
       'Логин: owner',
       `Пароль: ${pass}`,
       `Ключ для Google Authenticator / Яндекс Ключа (ввести вручную, тип «по времени»): ${secret}`,

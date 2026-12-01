@@ -1,4 +1,4 @@
-# Roamly offline — «почта» + Caddy (HTTPS-сертификат получает сам).
+# Roamly Rest — «почта» + Caddy (HTTPS-сертификат получает сам).
 services:
   post:
     build: .

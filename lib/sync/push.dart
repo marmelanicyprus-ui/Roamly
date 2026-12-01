@@ -17,7 +17,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
-/// Настройки проекта Firebase «Roamly offline» (не секрет: они есть в любом APK).
+/// Настройки проекта Firebase «Roamly offline» (старое название) (не секрет: они есть в любом APK).
 const firebaseOptions = FirebaseOptions(
   apiKey: 'AIzaSyCWkVcZ43CbgNozuW608Nb2kAa5nXPtehQ',
   appId: '1:66013988677:android:5f923bd27f375c9a2aa02c',
@@ -215,7 +215,7 @@ Future<void> showPushNotification(Map<String, dynamic> data) async {
   try {
     // какая это беседа: хеш считается из id
     String? tripId;
-    String tripName = 'Roamly offline';
+    String tripName = 'Roamly Rest';
     var kind = 0;
     for (final t in await db.query('trips', columns: ['id', 'name', 'kind'])) {
       if (_tripHash(t['id'] as String) == h) {

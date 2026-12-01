@@ -30,8 +30,8 @@ jobs:
           rm -f test/widget_test.dart
           P=ios/Runner/Info.plist
           pb() { /usr/libexec/PlistBuddy -c "$1" $P 2>/dev/null || true; }
-          pb "Set :CFBundleDisplayName Roamly offline"
-          pb "Add :CFBundleDisplayName string Roamly offline"
+          pb "Set :CFBundleDisplayName Roamly Rest"
+          pb "Add :CFBundleDisplayName string Roamly Rest"
           pb "Add :ITSAppUsesNonExemptEncryption bool false"
           pb "Add :NSCameraUsageDescription string Камера — для QR-приглашений, фото и видеозвонков"
           pb "Add :NSMicrophoneUsageDescription string Микрофон — для звонков и голосовых сообщений"

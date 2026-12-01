@@ -14,7 +14,7 @@ import 'contacts.dart';
 import 'roaming_prep.dart';
 import 'trip.dart';
 
-const appVersion = '1.0.4';
+const appVersion = '1.0.5';
 
 Future<void> editMyName(BuildContext context) async {
   final s = App.read(context);
@@ -268,7 +268,7 @@ class AboutScreen extends StatelessWidget {
             final u = s.updater;
             return ListTile(
               leading: const Icon(Icons.system_update_outlined),
-              title: Text(trf('Roamly offline {0}', [u.current.isEmpty ? appVersion : u.current])),
+              title: Text(trf('Roamly Rest {0}', [u.current.isEmpty ? appVersion : u.current])),
               subtitle: Text(u.error ?? (u.available != null ? trf('Есть версия {0}', [u.available!.version]) : tr('Проверить обновления'))),
               onTap: () async {
                 if (await u.check(force: true)) {
@@ -315,7 +315,7 @@ class AboutScreen extends StatelessWidget {
           dense: true,
           leading: const Icon(Icons.description_outlined, size: 20),
           title: Text(tr('Лицензии')),
-          onTap: () => showLicensePage(context: context, applicationName: 'Roamly offline', applicationVersion: appVersion),
+          onTap: () => showLicensePage(context: context, applicationName: 'Roamly Rest', applicationVersion: appVersion),
         ),
       ]),
     );

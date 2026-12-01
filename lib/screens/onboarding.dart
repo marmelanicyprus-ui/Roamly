@@ -50,7 +50,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               const Spacer(),
               Icon(Icons.sailing_outlined, size: 64, color: cs.primary),
               const SizedBox(height: 16),
-              Text('Roamly offline',
+              Text('Roamly Rest',
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w700)),
               const SizedBox(height: 8),

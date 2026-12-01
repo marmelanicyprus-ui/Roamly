@@ -88,7 +88,7 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
   Future<void> _invite() async {
     final s = App.read(context);
     final link = webLinkFor(await s.direct.inviteLink(tr('Новый контакт'), 'EUR'));
-    final text = trf('Привет! Давай общаться в Roamly offline — сообщения и звонки, рядом работает даже без интернета. Открой ссылку — там и приложение, и наш чат: {0}', [link]);
+    final text = trf('Привет! Давай общаться в Roamly Rest — сообщения и звонки, рядом работает даже без интернета. Открой ссылку — там и приложение, и наш чат: {0}', [link]);
     if (!mounted) return;
     await shareInvite(context, text, hint: tr('Ссылка личная: кто её откроет, попадёт в личный чат с вами. Отправьте её одному человеку.'));
   }

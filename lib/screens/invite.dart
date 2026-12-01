@@ -108,7 +108,7 @@ class _InviteScreenState extends State<InviteScreen> {
                   label: Text(tr('Отправить ссылку')),
                   onPressed: () {
                     final kind = b.trip.kind == 2 ? tr('группу') : (b.trip.isDirect ? tr('чат') : tr('поездку'));
-                    shareInvite(context, trf('Приглашаю в {0} «{1}» в Roamly offline. Открой ссылку — там и приложение, и приглашение: {2}',
+                    shareInvite(context, trf('Приглашаю в {0} «{1}» в Roamly Rest. Открой ссылку — там и приложение, и приглашение: {2}',
                         [kind, b.trip.name, buildInviteWebLink(b, asChild: _child)]));
                   },
                 ),

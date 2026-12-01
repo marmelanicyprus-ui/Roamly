@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Установка «почты» Roamly offline на чистый Ubuntu-сервер.
+# Установка «почты» Roamly Rest на чистый Ubuntu-сервер.
 # Запуск (на сервере, под root):  bash <(curl -fsSL https://raw.githubusercontent.com/marmelanicyprus-ui/Roamly/main/server/install.sh)
 # Повторный запуск обновляет сервер до последней версии из GitHub; ключи спрашиваются только один раз.
 set -euo pipefail

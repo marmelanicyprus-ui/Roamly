@@ -509,7 +509,7 @@ class _HomeScreenState extends State<HomeScreen> {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Roamly offline', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 20)),
+            const Text('Roamly Rest', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 20)),
             SyncBadge(suffix: ' · ${s.trafficLabel}'),
           ],
         ),

@@ -1,4 +1,4 @@
-// Roamly offline — «почта».
+// Roamly Rest — «почта».
 // Телефоны хранят данные сами; сервер только держит зашифрованные записи поездок,
 // пока получатель не в сети, и пересылает их. Прочитать записи сервер не может:
 // поездка известна ему только по хешу, содержимое зашифровано ключом поездки из QR.
@@ -302,8 +302,8 @@ async function notifyOffline(trip, fromDev, isCall = false, at = undefined, b = 
       : {
       token,
       notification: isCall
-        ? { title: 'Roamly offline: входящий звонок', body: 'Вам звонят из поездки — откройте приложение' }
-        : { title: 'Roamly offline', body: mention ? 'Вас упомянули' : 'Новое в поездке' },
+        ? { title: 'Roamly Rest: входящий звонок', body: 'Вам звонят из поездки — откройте приложение' }
+        : { title: 'Roamly Rest', body: mention ? 'Вас упомянули' : 'Новое в поездке' },
       data: { t: trip, call: isCall ? '1' : '0' },
       android: {
         priority: 'high',
@@ -520,14 +520,14 @@ const http = createServer(async (req, res) => {
 // https://<сервер>/j#<код> — ссылка, которую можно отправить в любом мессенджере (roamly:// там не нажимается).
 // Код поездки — после «#»: браузер не отправляет его на сервер, сервер приглашение не видит.
 const INVITE_PAGE = `<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Приглашение в Roamly offline</title>
-<meta property="og:title" content="Приглашение в Roamly offline"><meta property="og:description" content="Поездка, группа или чат — работает даже без интернета">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Приглашение в Roamly Rest</title>
+<meta property="og:title" content="Приглашение в Roamly Rest"><meta property="og:description" content="Поездка, группа или чат — работает даже без интернета">
 <style>body{font-family:system-ui,-apple-system,Roboto,sans-serif;margin:0;background:#f4f7f6;color:#10201e}
 .c{max-width:440px;margin:0 auto;padding:28px 20px}h1{font-size:22px;margin:8px 0}p{color:#4a5a58;line-height:1.45}
 a.b{display:block;text-align:center;padding:15px;border-radius:14px;margin:12px 0;text-decoration:none;font-weight:600;font-size:17px}
 .p{background:#0F766E;color:#fff}.s{background:#fff;color:#0F766E;border:2px solid #0F766E}.n{font-size:13px;color:#6b7a78}
 .step{font-weight:600;margin-top:22px}@media(prefers-color-scheme:dark){body{background:#0e1514;color:#e6efed}p{color:#a9b8b5}.s{background:#0e1514;color:#2BB3A3;border-color:#2BB3A3}.p{background:#2BB3A3;color:#06201c}}</style></head>
-<body><div class="c"><div style="font-size:44px">⛵</div><h1 id="t">Вас приглашают в Roamly offline</h1>
+<body><div class="c"><div style="font-size:44px">⛵</div><h1 id="t">Вас приглашают в Roamly Rest</h1>
 <p id="d">Поездки, группы и чаты — сообщения, звонки, траты и карта. Рядом работает даже без интернета.</p>
 <div class="step">Уже есть Roamly?</div><a class="b p" id="open" href="#">Открыть приглашение</a>
 <div class="step">Ещё нет приложения?</div>

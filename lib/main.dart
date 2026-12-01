@@ -233,7 +233,7 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
     if (s.myName.isNotEmpty && _pending != null) _openPending();
     return MaterialApp(
       navigatorKey: navigatorKey,
-      title: 'Roamly offline',
+      title: 'Roamly Rest',
       debugShowCheckedModeBanner: false,
       theme: buildTheme(Brightness.light),
       darkTheme: buildTheme(Brightness.dark),
