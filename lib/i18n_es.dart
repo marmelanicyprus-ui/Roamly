@@ -883,4 +883,8 @@ const i18nEs = <String, String>{
   'PDF или фото — получат все участники': 'PDF o foto: lo recibirán todos',
   'Сделать точкой сбора': 'Hacer punto de encuentro',
   'Место и время — у всех на карте': 'Lugar y hora: en el mapa de todos',
+  'Кружок записался не полностью': 'El videomensaje no se grabó entero',
+  'Записалось {0} из {1}. Так бывает на некоторых телефонах — попробуйте ещё раз.': 'Se grabó {0} de {1}. Pasa en algunos teléfonos: inténtalo de nuevo.',
+  'Отправить как есть': 'Enviar así',
+  'Записать заново': 'Grabar de nuevo',
 };

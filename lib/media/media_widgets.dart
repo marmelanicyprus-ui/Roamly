@@ -693,7 +693,8 @@ class _NoteRecorderScreenState extends State<NoteRecorderScreen> {
       final cams = await availableCameras();
       if (cams.isEmpty) throw tr('камеры нет');
       final front = cams.where((c) => c.lensDirection == CameraLensDirection.front).firstOrNull ?? cams.first;
-      final c = CameraController(front, ResolutionPreset.medium, enableAudio: true, videoBitrate: 500000, audioBitrate: 48000);
+      // без своих битрейтов: на части телефонов CameraX с ними обрывает запись (кружок 10 с выходил в полсекунды)
+      final c = CameraController(front, ResolutionPreset.medium, enableAudio: true);
       await c.initialize();
       if (!mounted) {
         await c.dispose();
@@ -734,13 +735,44 @@ class _NoteRecorderScreenState extends State<NoteRecorderScreen> {
     if (c == null || !_rec) return;
     _tick?.cancel();
     _rec = false;
-    final file = await c.stopVideoRecording();
-    final dur = DateTime.now().difference(_start!).inMilliseconds;
-    final dir = await getTemporaryDirectory();
-    final dest = p.join(dir.path, 'note_${DateTime.now().millisecondsSinceEpoch}.mp4');
-    await File(file.path).copy(dest);
-    if (mounted) Navigator.pop(context, (dest, dur));
+    final wall = DateTime.now().difference(_start!).inMilliseconds;
+    setState(() => _saving = true);
+    try {
+      final file = await c.stopVideoRecording();
+      final dir = await getTemporaryDirectory();
+      final dest = p.join(dir.path, 'note_${DateTime.now().millisecondsSinceEpoch}.mp4');
+      await File(file.path).copy(dest);
+      // проверяем, что записалось целиком: длина файла, а не время по часам
+      final real = await videoDuration(dest);
+      if (!mounted) return;
+      if (wall > 2000 && real > 0 && real < wall * 0.7) {
+        final send = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(tr('Кружок записался не полностью')),
+            content: Text(trf('Записалось {0} из {1}. Так бывает на некоторых телефонах — попробуйте ещё раз.', [formatDur(real), formatDur(wall)])),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Отправить как есть'))),
+              FilledButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Записать заново'))),
+            ],
+          ),
+        );
+        if (!mounted) return;
+        if (send != true) {
+          setState(() => _saving = false);
+          return;
+        }
+      }
+      Navigator.pop(context, (dest, real > 0 ? real : wall));
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(trf('Не получилось: {0}', [e]))));
+      }
+    }
   }
+
+  bool _saving = false;
 
   @override
   Widget build(BuildContext context) {
@@ -781,8 +813,9 @@ class _NoteRecorderScreenState extends State<NoteRecorderScreen> {
                 Text(_rec ? formatDur(elapsed.inMilliseconds) : tr('До 60 секунд'),
                     style: const TextStyle(color: Colors.white70, fontSize: 16)),
                 const SizedBox(height: 16),
+                if (_saving) const Padding(padding: EdgeInsets.only(bottom: 8), child: CircularProgressIndicator()),
                 GestureDetector(
-                  onTap: _toggle,
+                  onTap: _saving ? null : _toggle,
                   child: Container(
                     width: 76,
                     height: 76,
