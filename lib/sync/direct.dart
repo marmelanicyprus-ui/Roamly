@@ -309,7 +309,9 @@ class DirectService {
   Future<String> inviteLink(String name, String currency) async {
     await _ensureKeys();
     final (dm, _) = await _createDirect(name: name, currency: currency);
-    return buildInviteLink(dm);
+    final link = buildInviteLink(dm);
+    await repo.addPendingDm(dm.trip.id, link); // пока никто не вступил — чата на главной нет
+    return link;
   }
 
   Future<(TripBundle, String)> _createDirect({required String name, required String currency, String? peerDevice, String? peerPub}) async {

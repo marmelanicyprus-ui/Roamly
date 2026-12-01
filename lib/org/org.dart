@@ -1,0 +1,1062 @@
+// 1.1 — организация поездки (ТЗ «Замечания после 1.0.9», пп. 3–14):
+// роли, распределение людей, анкеты гида, прибытие/отъезд, запись на активности, билеты на каждого,
+// дни плана, памятки, сборы денег и выбывание, погода, часовой пояс поездки.
+//
+// Всё общее — объекты «obj» в журнале (Repo.putObj, последняя версия побеждает).
+// Приватное (ответы «только гиду», билеты конкретному человеку, файлы) шифруется открытым ключом
+// телефона получателя (DirectService.sealFor) — остальные участники и сервер прочитать не могут.
+// Файлы получателю — через сервер одноразово (/blob/<хеш>/doc-…, удаляется после первой доставки).
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../app_state.dart' show TrafficMeter;
+import '../i18n.dart';
+import '../data.dart';
+import '../sync/direct.dart';
+import '../sync/nearby_sync.dart';
+import '../sync/push.dart' show showTripNotice;
+import '../sync/server_sync.dart' show serverHost;
+
+// ---------------- виды объектов ----------------
+
+const kAlloc = 'alloc', kForm = 'form', kAns = 'ans', kSignup = 'signup', kSign = 'sign';
+const kFund = 'fund', kFpay = 'fpay', kLeave = 'leave', kMemo = 'memo', kDay = 'day';
+const kTz = 'tz', kMark = 'mark', kTrack = 'track', kTicket = 'tkt';
+
+String dayKey(DateTime d) => '${d.year}${d.month.toString().padLeft(2, '0')}${d.day.toString().padLeft(2, '0')}';
+
+// ---------------- анкеты ----------------
+
+/// Вид поля анкеты (название поля гид пишет сам).
+enum FieldType { text, phone, date, number, yesno, choice, file, doc, place, arrive, depart }
+
+const fieldTypeNames = {
+  FieldType.text: 'Текст или примечание',
+  FieldType.phone: 'Телефон',
+  FieldType.date: 'Дата',
+  FieldType.number: 'Число',
+  FieldType.yesno: 'Да / нет',
+  FieldType.choice: 'Выбор из вариантов',
+  FieldType.file: 'Файл или фото',
+  FieldType.doc: 'Документ из «Моих документов»',
+  FieldType.place: 'Место на карте',
+  FieldType.arrive: 'Путь туда (прибытие)',
+  FieldType.depart: 'Путь обратно (отъезд)',
+};
+
+class QField {
+  String id;
+  String label;
+  FieldType type;
+  bool required;
+  String hint;
+  List<String> options;
+  bool other; // «свой вариант»
+  bool public; // ответ видят все участники (иначе — только гид и помощники)
+  bool emergency; // экстренный контакт: виден гиду в карточке участника и при SOS
+  QField({
+    String? id,
+    required this.label,
+    this.type = FieldType.text,
+    this.required = false,
+    this.hint = '',
+    List<String>? options,
+    this.other = false,
+    this.public = false,
+    this.emergency = false,
+  })  : id = id ?? newId().substring(0, 8),
+        options = options ?? [];
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'label': label,
+        't': type.name,
+        if (required) 'req': true,
+        if (hint.isNotEmpty) 'hint': hint,
+        if (options.isNotEmpty) 'opts': options,
+        if (other) 'other': true,
+        if (public) 'pub': true,
+        if (emergency) 'em': true,
+      };
+  static QField fromJson(Map j) => QField(
+        id: '${j['id']}',
+        label: '${j['label'] ?? ''}',
+        type: FieldType.values.where((t) => t.name == j['t']).firstOrNull ?? FieldType.text,
+        required: j['req'] == true,
+        hint: '${j['hint'] ?? ''}',
+        options: [for (final o in (j['opts'] as List? ?? const [])) '$o'],
+        other: j['other'] == true,
+        public: j['pub'] == true,
+        emergency: j['em'] == true,
+      );
+  QField copy() => QField.fromJson(toJson());
+}
+
+/// Кому адресован запрос: всем, выбранным или старшим в распределениях.
+class FormDef {
+  String id;
+  String title;
+  List<QField> fields;
+  String to; // 'all' | 'leaders' | 'some'
+  List<String> some;
+  int due; // мс, 0 — без срока
+  FormDef({String? id, required this.title, List<QField>? fields, this.to = 'all', List<String>? some, this.due = 0})
+      : id = id ?? newId(),
+        fields = fields ?? [],
+        some = some ?? [];
+  Map<String, dynamic> toJson() => {
+        'title': title,
+        'fields': [for (final f in fields) f.toJson()],
+        'to': to,
+        if (some.isNotEmpty) 'some': some,
+        if (due > 0) 'due': due,
+      };
+  static FormDef fromObj(Obj o) => fromJson(o.data, id: o.id);
+  static FormDef fromJson(Map j, {String? id}) => FormDef(
+        id: id,
+        title: '${j['title'] ?? ''}',
+        fields: [for (final f in (j['fields'] as List? ?? const [])) QField.fromJson(f as Map)],
+        to: '${j['to'] ?? 'all'}',
+        some: [for (final x in (j['some'] as List? ?? const [])) '$x'],
+        due: (j['due'] as num?)?.toInt() ?? 0,
+      );
+
+  /// Должен ли участник [memberId] ответить ([leaders] — старшие в распределениях).
+  bool isFor(String memberId, Set<String> leaders) => switch (to) {
+        'leaders' => leaders.contains(memberId),
+        'some' => some.contains(memberId),
+        _ => true,
+      };
+}
+
+/// Готовые стартовые шаблоны анкет (можно менять и удалять — они копируются в «Мои шаблоны»).
+List<FormDef> starterForms() => [
+      FormDef(title: 'Экстренная связь', fields: [
+        QField(label: 'Кому звонить, если с вами что-то случится', type: FieldType.text, required: true, hint: 'Имя и кем приходится'),
+        QField(label: 'Телефон экстренного контакта', type: FieldType.phone, required: true, emergency: true),
+        QField(label: 'Важное о здоровье', hint: 'Аллергии, лекарства, хронические болезни'),
+      ]),
+      FormDef(title: 'Паспортные данные', fields: [
+        QField(label: 'Имя и фамилия латиницей, как в паспорте', required: true),
+        QField(label: 'Номер паспорта', required: true),
+        QField(label: 'Срок действия паспорта', type: FieldType.date),
+        QField(label: 'Дата рождения', type: FieldType.date),
+        QField(label: 'Гражданство'),
+      ]),
+      FormDef(title: 'Питание и аллергии', fields: [
+        QField(label: 'Питание', type: FieldType.choice, options: ['Без ограничений', 'Вегетарианское', 'Веганское'], other: true, public: true),
+        QField(label: 'Аллергии', public: true),
+      ]),
+      FormDef(title: 'Водитель', to: 'leaders', fields: [
+        QField(label: 'Водительские права', type: FieldType.doc, required: true),
+        QField(label: 'Стаж вождения, лет', type: FieldType.number),
+      ]),
+      FormDef(title: 'Прибытие и отъезд', fields: [
+        QField(label: 'Путь туда', type: FieldType.arrive, required: true),
+        QField(label: 'Путь обратно', type: FieldType.depart),
+      ]),
+    ];
+
+/// Отрезок пути: как, откуда, куда, когда (мс), рейс/поезд, примечание.
+class Leg {
+  String how, from, to, no, note;
+  int at;
+  Leg({this.how = '', this.from = '', this.to = '', this.no = '', this.note = '', this.at = 0});
+  Map<String, dynamic> toJson() => {'how': how, 'from': from, 'to': to, 'no': no, 'note': note, 'at': at};
+  static Leg fromJson(Map j) => Leg(
+        how: '${j['how'] ?? ''}',
+        from: '${j['from'] ?? ''}',
+        to: '${j['to'] ?? ''}',
+        no: '${j['no'] ?? ''}',
+        note: '${j['note'] ?? ''}',
+        at: (j['at'] as num?)?.toInt() ?? 0,
+      );
+  static List<Leg> listOf(Object? v) => v is List ? [for (final x in v) if (x is Map) Leg.fromJson(x)] : [];
+}
+
+/// Ответ участника на анкету: открытые значения + расшифрованные (если они для меня).
+class Answer {
+  final String formId, memberId;
+  final Map<String, dynamic> values;
+  final int ts;
+  final bool sealedForMe; // приватная часть была, и мне её открыли
+  final bool hasPrivate;
+  Answer(this.formId, this.memberId, this.values, this.ts, {this.sealedForMe = false, this.hasPrivate = false});
+}
+
+// ---------------- распределение ----------------
+
+class Unit {
+  String id, name, kind;
+  int cap; // 0 — без ограничения
+  String? leader;
+  List<String> members;
+  Map<String, String> fields;
+  Unit({String? id, required this.name, this.kind = '', this.cap = 0, this.leader, List<String>? members, Map<String, String>? fields})
+      : id = id ?? newId().substring(0, 8),
+        members = members ?? [],
+        fields = fields ?? {};
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        if (kind.isNotEmpty) 'kind': kind,
+        if (cap > 0) 'cap': cap,
+        if (leader != null) 'leader': leader,
+        'members': members,
+        if (fields.isNotEmpty) 'fields': fields,
+      };
+  static Unit fromJson(Map j) => Unit(
+        id: '${j['id']}',
+        name: '${j['name'] ?? ''}',
+        kind: '${j['kind'] ?? ''}',
+        cap: (j['cap'] as num?)?.toInt() ?? 0,
+        leader: j['leader'] as String?,
+        members: [for (final m in (j['members'] as List? ?? const [])) '$m'],
+        fields: {for (final e in ((j['fields'] as Map?) ?? const {}).entries) '${e.key}': '${e.value}'},
+      );
+}
+
+/// Распределение: «Во что делим людей» — машины, лодки, палатки, номера, команды…
+class Alloc {
+  String id, name, type, leaderLabel, period; // period: trip | days | nightly
+  int from, to; // дни (мс) для period=days
+  List<String> leaderDocs, fieldNames;
+  List<Unit> units;
+  Alloc({
+    String? id,
+    required this.name,
+    this.type = '',
+    this.leaderLabel = '',
+    this.period = 'trip',
+    this.from = 0,
+    this.to = 0,
+    List<String>? leaderDocs,
+    List<String>? fieldNames,
+    List<Unit>? units,
+  })  : id = id ?? newId(),
+        leaderDocs = leaderDocs ?? [],
+        fieldNames = fieldNames ?? [],
+        units = units ?? [];
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'type': type,
+        'leader': leaderLabel,
+        'period': period,
+        if (from > 0) 'from': from,
+        if (to > 0) 'to': to,
+        if (leaderDocs.isNotEmpty) 'docs': leaderDocs,
+        if (fieldNames.isNotEmpty) 'fn': fieldNames,
+        'units': [for (final u in units) u.toJson()],
+      };
+  static Alloc fromObj(Obj o) => fromJson(o.data, id: o.id);
+  static Alloc fromJson(Map j, {String? id}) => Alloc(
+        id: id,
+        name: '${j['name'] ?? ''}',
+        type: '${j['type'] ?? ''}',
+        leaderLabel: '${j['leader'] ?? ''}',
+        period: '${j['period'] ?? 'trip'}',
+        from: (j['from'] as num?)?.toInt() ?? 0,
+        to: (j['to'] as num?)?.toInt() ?? 0,
+        leaderDocs: [for (final x in (j['docs'] as List? ?? const [])) '$x'],
+        fieldNames: [for (final x in (j['fn'] as List? ?? const [])) '$x'],
+        units: [for (final u in (j['units'] as List? ?? const [])) Unit.fromJson(u as Map)],
+      );
+  Unit? unitOf(String memberId) => units.where((u) => u.members.contains(memberId) || u.leader == memberId).firstOrNull;
+}
+
+/// Подсказки (не ограничения): типы распределений, виды единиц и подписи старшего.
+const allocTypeHints = ['Машины', 'Лодки', 'Каяки', 'Яхты', 'Палатки', 'Номера', 'Хостел', 'Каюты', 'Команды', 'Группы', 'Столики', 'Вагоны'];
+const unitKindHints = ['single', 'double', 'twin', 'triple', 'dorm', 'hostel 4-местный', 'hostel 8-местный', 'каюта', 'двухместный каяк', 'одноместный каяк'];
+const leaderHints = ['Водитель', 'Шкипер', 'Капитан', 'Старший', 'Главный по палатке'];
+
+/// Готовые наборы для быстрого старта.
+List<Alloc> starterAllocs() => [
+      Alloc(name: 'Машины', type: 'Машины', leaderLabel: 'Водитель', leaderDocs: ['Водительские права'], fieldNames: ['Номер авто'], units: [Unit(name: 'Машина 1', cap: 5), Unit(name: 'Машина 2', cap: 5)]),
+      Alloc(name: 'Лодки', type: 'Лодки', leaderLabel: 'Старший', units: [Unit(name: 'Лодка 1', cap: 2), Unit(name: 'Лодка 2', cap: 2)]),
+      Alloc(name: 'Яхты', type: 'Яхты', leaderLabel: 'Шкипер', leaderDocs: ['Шкиперская лицензия'], units: [Unit(name: 'Яхта 1', cap: 8)]),
+      Alloc(name: 'Палатки', type: 'Палатки', leaderLabel: 'Главный по палатке', units: [Unit(name: 'Палатка 1', cap: 3), Unit(name: 'Палатка 2', cap: 3)]),
+      Alloc(name: 'Номера', type: 'Номера', period: 'nightly', fieldNames: ['Отель', 'Этаж', 'Код от двери'], units: [Unit(name: 'Номер 1', kind: 'double', cap: 2), Unit(name: 'Номер 2', kind: 'twin', cap: 2)]),
+    ];
+
+// ---------------- запись на активность ----------------
+
+class SignOpt {
+  String id, name;
+  int cap;
+  SignOpt({String? id, required this.name, this.cap = 0}) : id = id ?? newId().substring(0, 6);
+  Map<String, dynamic> toJson() => {'id': id, 'name': name, if (cap > 0) 'cap': cap};
+  static SignOpt fromJson(Map j) => SignOpt(id: '${j['id']}', name: '${j['name'] ?? ''}', cap: (j['cap'] as num?)?.toInt() ?? 0);
+}
+
+/// Настройки записи у пункта плана (объект `signup`, id = 'su:<пункт>').
+class Signup {
+  final String planId;
+  int cap, min, price, childPrice, due, payDue;
+  bool perPerson, closed, cancelled, guidePays;
+  String currency;
+  List<SignOpt> opts;
+  List<QField> fields;
+  String expenseId;
+  Signup({
+    required this.planId,
+    this.cap = 0,
+    this.min = 0,
+    this.price = 0,
+    this.childPrice = -1,
+    this.due = 0,
+    this.payDue = 0,
+    this.perPerson = true,
+    this.closed = false,
+    this.cancelled = false,
+    this.guidePays = true,
+    this.currency = 'EUR',
+    List<SignOpt>? opts,
+    List<QField>? fields,
+    this.expenseId = '',
+  })  : opts = opts ?? [],
+        fields = fields ?? [];
+  static String idFor(String planId) => 'su:$planId';
+  Map<String, dynamic> toJson() => {
+        'plan': planId,
+        if (cap > 0) 'cap': cap,
+        if (min > 0) 'min': min,
+        if (price > 0) 'price': price,
+        if (childPrice >= 0) 'child': childPrice,
+        if (due > 0) 'due': due,
+        if (payDue > 0) 'payDue': payDue,
+        'per': perPerson,
+        if (closed) 'closed': true,
+        if (cancelled) 'cancelled': true,
+        'gp': guidePays,
+        'cur': currency,
+        if (opts.isNotEmpty) 'opts': [for (final o in opts) o.toJson()],
+        if (fields.isNotEmpty) 'fields': [for (final f in fields) f.toJson()],
+        if (expenseId.isNotEmpty) 'exp': expenseId,
+      };
+  static Signup fromJson(Map j) => Signup(
+        planId: '${j['plan']}',
+        cap: (j['cap'] as num?)?.toInt() ?? 0,
+        min: (j['min'] as num?)?.toInt() ?? 0,
+        price: (j['price'] as num?)?.toInt() ?? 0,
+        childPrice: (j['child'] as num?)?.toInt() ?? -1,
+        due: (j['due'] as num?)?.toInt() ?? 0,
+        payDue: (j['payDue'] as num?)?.toInt() ?? 0,
+        perPerson: j['per'] != false,
+        closed: j['closed'] == true,
+        cancelled: j['cancelled'] == true,
+        guidePays: j['gp'] != false,
+        currency: '${j['cur'] ?? 'EUR'}',
+        opts: [for (final o in (j['opts'] as List? ?? const [])) SignOpt.fromJson(o as Map)],
+        fields: [for (final f in (j['fields'] as List? ?? const [])) QField.fromJson(f as Map)],
+        expenseId: '${j['exp'] ?? ''}',
+      );
+  bool get open => !closed && !cancelled && (due == 0 || DateTime.now().millisecondsSinceEpoch < due);
+}
+
+/// Запись участника (объект `sign`, id = 'sg:<пункт>:<участник>').
+class Sign {
+  final String planId, memberId;
+  String status; // in | out
+  String opt;
+  int joined; // когда записался впервые — порядок для мест и листа ожидания
+  bool paid, ok;
+  Map<String, dynamic> answers;
+  String by;
+  Sign({required this.planId, required this.memberId, this.status = 'in', this.opt = '', this.joined = 0, this.paid = false, this.ok = false, Map<String, dynamic>? answers, this.by = ''})
+      : answers = answers ?? {};
+  static String idFor(String planId, String memberId) => 'sg:$planId:$memberId';
+  Map<String, dynamic> toJson() => {
+        'plan': planId,
+        'member': memberId,
+        'st': status,
+        if (opt.isNotEmpty) 'opt': opt,
+        'joined': joined,
+        if (paid) 'paid': true,
+        if (ok) 'ok': true,
+        if (answers.isNotEmpty) 'ans': answers,
+        if (by.isNotEmpty) 'by': by,
+      };
+  static Sign fromJson(Map j) => Sign(
+        planId: '${j['plan']}',
+        memberId: '${j['member']}',
+        status: '${j['st'] ?? 'in'}',
+        opt: '${j['opt'] ?? ''}',
+        joined: (j['joined'] as num?)?.toInt() ?? 0,
+        paid: j['paid'] == true,
+        ok: j['ok'] == true,
+        answers: Map<String, dynamic>.from((j['ans'] as Map?) ?? const {}),
+        by: '${j['by'] ?? ''}',
+      );
+}
+
+/// Кто записан, кто в листе ожидания — одинаково на всех телефонах: места по порядку записи.
+(List<Sign>, List<Sign>) splitSigns(Signup su, List<Sign> all) {
+  final ins = all.where((s) => s.status == 'in').toList()..sort((a, b) => a.joined.compareTo(b.joined));
+  final inList = <Sign>[], wait = <Sign>[];
+  final used = <String, int>{};
+  for (final s in ins) {
+    final o = su.opts.where((x) => x.id == s.opt).firstOrNull;
+    final optFull = o != null && o.cap > 0 && (used[o.id] ?? 0) >= o.cap;
+    final full = su.cap > 0 && inList.length >= su.cap;
+    if (full || optFull) {
+      wait.add(s);
+    } else {
+      inList.add(s);
+      if (o != null) used[o.id] = (used[o.id] ?? 0) + 1;
+    }
+  }
+  return (inList, wait);
+}
+
+// ---------------- сборы денег ----------------
+
+class Fund {
+  String id, title, currency, to; // to — кому сдают (участник)
+  int cents, child, due; // cents — с человека (perPerson) или всего
+  bool perPerson, closed, refund;
+  Fund({String? id, required this.title, this.currency = 'EUR', required this.to, this.cents = 0, this.child = -1, this.due = 0, this.perPerson = true, this.closed = false, this.refund = false})
+      : id = id ?? newId();
+  Map<String, dynamic> toJson() => {
+        'title': title,
+        'cur': currency,
+        'to': to,
+        'cents': cents,
+        if (child >= 0) 'child': child,
+        if (due > 0) 'due': due,
+        'per': perPerson,
+        if (closed) 'closed': true,
+        if (refund) 'refund': true,
+      };
+  static Fund fromObj(Obj o) => Fund(
+        id: o.id,
+        title: '${o.data['title'] ?? ''}',
+        currency: '${o.data['cur'] ?? 'EUR'}',
+        to: '${o.data['to'] ?? ''}',
+        cents: (o.data['cents'] as num?)?.toInt() ?? 0,
+        child: (o.data['child'] as num?)?.toInt() ?? -1,
+        due: (o.data['due'] as num?)?.toInt() ?? 0,
+        perPerson: o.data['per'] != false,
+        closed: o.data['closed'] == true,
+        refund: o.data['refund'] == true,
+      );
+  /// Сколько с участника.
+  int dueFor(Member m, int people) {
+    if (perPerson) return m.isChild && child >= 0 ? child : cents;
+    return people == 0 ? 0 : (cents / people).round();
+  }
+}
+
+class FundPay {
+  final String fund, member;
+  bool sent, ok;
+  String transfer; // id перевода, созданного при подтверждении
+  FundPay({required this.fund, required this.member, this.sent = false, this.ok = false, this.transfer = ''});
+  static String idFor(String fund, String member) => 'fp:$fund:$member';
+  Map<String, dynamic> toJson() => {'fund': fund, 'member': member, 'sent': sent, 'ok': ok, if (transfer.isNotEmpty) 'tr': transfer};
+  static FundPay fromJson(Map j) =>
+      FundPay(fund: '${j['fund']}', member: '${j['member']}', sent: j['sent'] == true, ok: j['ok'] == true, transfer: '${j['tr'] ?? ''}');
+}
+
+// ---------------- часовой пояс поездки ----------------
+
+/// Пояс начала поездки и пояс финиша (смещения от UTC в секундах).
+class TripTz {
+  final String name, endName;
+  final int off, endOff;
+  const TripTz({this.name = '', this.off = 0, this.endName = '', this.endOff = 0});
+  bool get known => name.isNotEmpty;
+  bool get endsHome => endName.isEmpty || endOff == off;
+  static TripTz fromJson(Map? j) => j == null
+      ? const TripTz()
+      : TripTz(name: '${j['name'] ?? ''}', off: (j['off'] as num?)?.toInt() ?? 0, endName: '${j['endName'] ?? ''}', endOff: (j['endOff'] as num?)?.toInt() ?? 0);
+  Map<String, dynamic> toJson() => {'name': name, 'off': off, if (endName.isNotEmpty) 'endName': endName, if (endName.isNotEmpty) 'endOff': endOff};
+
+  /// Время поездки (по поясу начала) для момента [t].
+  DateTime tripTime(DateTime t) => t.toUtc().add(Duration(seconds: off));
+  /// Отличается ли пояс телефона от пояса поездки сейчас.
+  bool differs([DateTime? at]) => known && (at ?? DateTime.now()).timeZoneOffset.inSeconds != off;
+}
+
+String hhmm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+String utcLabel(int off) {
+  final s = off < 0 ? '−' : '+';
+  final a = off.abs();
+  final h = a ~/ 3600, m = (a % 3600) ~/ 60;
+  return 'UTC$s$h${m > 0 ? ':${m.toString().padLeft(2, '0')}' : ''}';
+}
+
+/// Подписи времени пункта плана: (крупно, мелко или пусто).
+/// Один пояс у поездки — пояс начала. Если телефон в другом поясе, время показывается двумя строками;
+/// главное — пояс начала, если поездка возвращается в него, иначе — пояс, где мы сейчас (телефон).
+(String, String) planTimeLabels(DateTime when, TripTz tz) {
+  if (!tz.differs(when)) return (hhmm(when), '');
+  final trip = '${hhmm(tz.tripTime(when))} ${tz.name}';
+  final here = trf('у вас {0}', [hhmm(when)]);
+  return tz.endsHome ? (hhmm(tz.tripTime(when)), here) : (hhmm(when), trip);
+}
+
+// ---------------- служба ----------------
+
+class OrgService extends ChangeNotifier {
+  OrgService(this.repo, this.direct, {required this.serverOn}) {
+    repo.ingestListeners.add(_onIngested);
+    Future.delayed(const Duration(seconds: 40), tick);
+    _timer = Timer.periodic(const Duration(minutes: 30), (_) => tick());
+  }
+  final Repo repo;
+  final DirectService direct;
+  final bool Function() serverOn;
+  Timer? _timer;
+  final _rolesCache = <String, Roles>{};
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<Roles> roles(String tripId) async => _rolesCache[tripId] = await repo.roles(tripId);
+  Roles? cachedRoles(String tripId) => _rolesCache[tripId];
+
+  void _onIngested(List<SyncEvent> events) {
+    final roleTrips = {for (final e in events) if (e.type == 'role') e.tripId};
+    for (final t in roleTrips) {
+      _rolesCache.remove(t);
+      unawaited(_resealMine(t));
+    }
+    for (final e in events) {
+      if (e.type == 'obj' && e.data['kind'] == kTicket) unawaited(_fetchTicket(e.tripId, e.data['id'] as String));
+    }
+    final signTrips = {for (final e in events) if (e.type == 'obj' && (e.data['kind'] == kSign || e.data['kind'] == kSignup)) e.tripId};
+    for (final t in signTrips) {
+      unawaited(_checkWaitlist(t));
+    }
+  }
+
+  /// Освободилось место — первый из листа ожидания попадает сам; ему — уведомление.
+  Future<void> _checkWaitlist(String tripId) async {
+    try {
+      final b = await repo.bundle(tripId);
+      final me = b.me;
+      if (me == null) return;
+      final mine = {me.id, ...b.members.where((m) => m.isChild && m.walletId == me.walletId).map((m) => m.id)};
+      final plan = {for (final i in await repo.plan(tripId)) i.id: i};
+      final all = [for (final o in await repo.objs(tripId, kSign)) Sign.fromJson(o.data)];
+      for (final o in await repo.objs(tripId, kSignup)) {
+        final su = Signup.fromJson(o.data);
+        final (ins, wait) = splitSigns(su, [for (final s in all) if (s.planId == su.planId) s]);
+        for (final id in mine) {
+          final key = 'su_state:${su.planId}:$id';
+          final now = ins.any((s) => s.memberId == id) ? 'in' : (wait.any((s) => s.memberId == id) ? 'wait' : '');
+          final before = await repo.getSetting(key);
+          if (before == now) continue;
+          await repo.setSetting(key, now);
+          if (before == 'wait' && now == 'in') {
+            final who = b.member(id);
+            await showTripNotice(
+              tripId: tripId,
+              title: trf('Освободилось место: {0}', [plan[su.planId]?.title ?? '']),
+              body: who == null || who.isMe ? tr('Вы в списке') : trf('{0} в списке', [who.name]),
+            );
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('org: лист ожидания $e');
+    }
+  }
+
+  // ---------- анкеты ----------
+
+  Future<List<FormDef>> forms(String tripId) async => [for (final o in await repo.objs(tripId, kForm)) FormDef.fromObj(o)];
+
+  /// Старшие во всех распределениях (водители, шкиперы…).
+  Future<Set<String>> leaders(String tripId) async => {
+        for (final a in await allocs(tripId))
+          for (final u in a.units)
+            if (u.leader != null) u.leader!,
+      };
+
+  /// Сохранить свой ответ: открытые поля — как есть, приватные — зашифрованы для гида и помощников.
+  Future<List<String>> saveAnswer(TripBundle b, FormDef f, String memberId, Map<String, dynamic> values) async {
+    final pub = <String, dynamic>{}, priv = <String, dynamic>{};
+    for (final fld in f.fields) {
+      if (!values.containsKey(fld.id)) continue;
+      (fld.public ? pub : priv)[fld.id] = values[fld.id];
+    }
+    final r = await roles(b.trip.id);
+    final sealed = <String, dynamic>{};
+    final noKey = <String>[];
+    if (priv.isNotEmpty) {
+      final bytes = utf8.encode(jsonEncode(priv));
+      for (final sid in r.staff) {
+        final m = b.member(sid);
+        if (m == null) continue;
+        if (m.isMe) {
+          sealed[sid] = {'plain': priv}; // гид отвечает сам себе — хранится у него как есть
+          continue;
+        }
+        if (m.pub == null) {
+          noKey.add(m.name);
+          continue;
+        }
+        sealed[sid] = await direct.sealFor(m.pub!, bytes);
+      }
+    }
+    // своя копия приватного — только на телефоне (чтобы видеть и переотправлять)
+    await repo.setJson('my_ans:${f.id}:$memberId', priv);
+    await repo.putObj(b.trip.id, kAns, '${f.id}:$memberId', {'form': f.id, 'member': memberId, 'pub': pub, 'sealed': sealed});
+    await rememberMyData(f, values);
+    return noKey;
+  }
+
+  /// Отозвать ответ.
+  Future<void> withdrawAnswer(String tripId, String formId, String memberId) async {
+    await repo.setJson('my_ans:$formId:$memberId', null);
+    await repo.delObj(tripId, kAns, '$formId:$memberId');
+  }
+
+  /// Ответы на анкету; приватные значения открываются, если они зашифрованы для меня (гид, помощник).
+  Future<List<Answer>> answers(TripBundle b, String formId) async {
+    final me = b.me?.id;
+    final out = <Answer>[];
+    for (final o in await repo.objs(b.trip.id, kAns)) {
+      if (o.data['form'] != formId) continue;
+      final member = '${o.data['member']}';
+      final vals = Map<String, dynamic>.from((o.data['pub'] as Map?) ?? const {});
+      final sealed = (o.data['sealed'] as Map?) ?? const {};
+      var forMe = false;
+      final mine = me == null ? null : sealed[me];
+      if (mine is Map) {
+        try {
+          if (mine['plain'] is Map) {
+            vals.addAll(Map<String, dynamic>.from(mine['plain'] as Map));
+          } else {
+            vals.addAll(Map<String, dynamic>.from(jsonDecode(utf8.decode(await direct.openSealed('${mine['eph']}', '${mine['box']}'))) as Map));
+          }
+          forMe = true;
+        } catch (_) {}
+      }
+      if (member == me) {
+        final own = await repo.getJson('my_ans:$formId:$member');
+        if (own is Map) vals.addAll(Map<String, dynamic>.from(own));
+      }
+      out.add(Answer(formId, member, vals, o.ts, sealedForMe: forMe, hasPrivate: sealed.isNotEmpty));
+    }
+    return out;
+  }
+
+  /// Новый гид или помощник: переотправить свои ответы, чтобы и он их видел.
+  Future<void> _resealMine(String tripId) async {
+    try {
+      final b = await repo.bundle(tripId);
+      final me = b.me;
+      if (me == null) return;
+      for (final f in await forms(tripId)) {
+        for (final mid in [me.id, ...b.members.where((m) => m.isChild && m.walletId == me.walletId).map((m) => m.id)]) {
+          final o = await repo.obj('${f.id}:$mid');
+          if (o == null || o.device != repo.deviceId) continue;
+          final priv = await repo.getJson('my_ans:${f.id}:$mid');
+          final values = {...Map<String, dynamic>.from((o.data['pub'] as Map?) ?? const {}), if (priv is Map) ...Map<String, dynamic>.from(priv)};
+          await saveAnswer(b, f, mid, values);
+        }
+      }
+    } catch (e) {
+      debugPrint('org: reseal $e');
+    }
+  }
+
+  /// «Мои данные» на телефоне: ответы подставляются в следующих поездках (по названию поля).
+  Future<Map<String, dynamic>> myData() async => Map<String, dynamic>.from((await repo.getJson('my_data') as Map?) ?? const {});
+
+  Future<void> rememberMyData(FormDef f, Map<String, dynamic> values) async {
+    final d = await myData();
+    for (final fld in f.fields) {
+      final v = values[fld.id];
+      if (v == null || fld.type == FieldType.file || fld.type == FieldType.doc) continue;
+      if (v is String && v.trim().isEmpty) continue;
+      d[fld.label.trim().toLowerCase()] = v;
+    }
+    await repo.setJson('my_data', d);
+  }
+
+  /// Экстренные контакты участников (для гида): участник → [(подпись, телефон)].
+  Future<Map<String, List<(String, String)>>> emergency(TripBundle b) async {
+    final out = <String, List<(String, String)>>{};
+    for (final f in await forms(b.trip.id)) {
+      final em = f.fields.where((x) => x.emergency || x.type == FieldType.phone).toList();
+      if (em.isEmpty) continue;
+      for (final a in await answers(b, f.id)) {
+        for (final x in em) {
+          final v = '${a.values[x.id] ?? ''}'.trim();
+          if (v.isNotEmpty) (out[a.memberId] ??= []).add((x.label, v));
+        }
+      }
+    }
+    return out;
+  }
+
+  // ---------- распределение ----------
+
+  Future<List<Alloc>> allocs(String tripId) async => [for (final o in await repo.objs(tripId, kAlloc)) Alloc.fromObj(o)];
+
+  // ---------- шаблоны гида (на телефоне, для любой поездки) ----------
+
+  Future<List<Map<String, dynamic>>> templates(String kind) async =>
+      [for (final x in (await repo.getJson('tpl:$kind') as List? ?? const [])) Map<String, dynamic>.from(x as Map)];
+
+  Future<void> saveTemplate(String kind, String name, Map<String, dynamic> data) async {
+    final l = await templates(kind);
+    l.removeWhere((x) => x['name'] == name);
+    l.add({'name': name, 'data': data});
+    await repo.setJson('tpl:$kind', l);
+    notifyListeners();
+  }
+
+  Future<void> deleteTemplate(String kind, String name) async {
+    await repo.setJson('tpl:$kind', [for (final x in await templates(kind)) if (x['name'] != name) x]);
+    notifyListeners();
+  }
+
+  // ---------- приватные файлы (ответ «только гиду», билет человеку) ----------
+
+  /// Зашифровать файл случайным ключом и положить на сервер одноразово для каждого получателя.
+  /// Возвращает {получатель: {share, key}} — это кладётся в зашифрованную для него часть.
+  Future<Map<String, Map<String, String>>> uploadPrivate(String tripId, String path, List<String> recipients) async {
+    if (!serverOn()) throw 'Нужен интернет: файл уходит через сервер в зашифрованном виде';
+    final plain = await File(path).readAsBytes();
+    final out = <String, Map<String, String>>{};
+    for (final r in recipients) {
+      final share = 'doc-${newId()}';
+      final key = Uint8List.fromList(List.generate(32, (_) => Random.secure().nextInt(256)));
+      final enc = await compute(_encrypt, [key, plain]);
+      final res = await http
+          .put(Uri.https(serverHost, '/blob/${NearbySync.tripHash(tripId)}/$share'),
+              body: enc, headers: {'content-type': 'application/octet-stream', 'x-dev': repo.deviceId})
+          .timeout(const Duration(minutes: 3));
+      TrafficMeter.add(enc.length);
+      if (res.statusCode != 200) throw 'Сервер ответил ${res.statusCode}';
+      out[r] = {'share': share, 'key': base64Encode(key)};
+    }
+    return out;
+  }
+
+  /// Скачать приватный файл (один раз; потом — с телефона). Возвращает путь.
+  Future<String?> fetchPrivate(String tripId, String share, String key, String name) async {
+    final dir = Directory(p.join((await getApplicationDocumentsDirectory()).path, 'org', tripId));
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    final ext = p.extension(name).isEmpty ? '' : p.extension(name);
+    final path = p.join(dir.path, '$share$ext');
+    if (File(path).existsSync()) return path;
+    if (!serverOn()) return null;
+    try {
+      final r = await http.get(Uri.https(serverHost, '/blob/${NearbySync.tripHash(tripId)}/$share')).timeout(const Duration(minutes: 3));
+      if (r.statusCode != 200) return null;
+      TrafficMeter.add(r.bodyBytes.length);
+      final plain = await compute(_decrypt, [Uint8List.fromList(base64Decode(key)), r.bodyBytes]);
+      await File(path).writeAsBytes(plain);
+      await http.post(Uri.https(serverHost, '/blob-have'),
+          headers: {'content-type': 'application/json'}, body: jsonEncode({'t': NearbySync.tripHash(tripId), 'dev': repo.deviceId, 'ids': [share]}));
+      return path;
+    } catch (e) {
+      debugPrint('org: файл $share: $e');
+      return null;
+    }
+  }
+
+  // ---------- билеты на каждого ----------
+
+  /// Отправить билет (страницу или файл) участнику [m]: читает только его телефон
+  /// (ребёнок или человек без телефона — тот, кто за него отвечает: взрослый того же кошелька).
+  Future<void> sendTicket(TripBundle b, {required String bookingId, required String bookingTitle, required Member m, required String path, int part = 0}) async {
+    final to = ticketHolder(b, m);
+    if (to == null || to.pub == null) throw 'Нет ключа телефона: ${m.name}';
+    final id = 'tk:$bookingId:${m.id}:$part';
+    final name = '$bookingTitle — ${m.name}${part > 0 ? ' (${part + 1})' : ''}${p.extension(path)}';
+    if (to.isMe) {
+      // билет себе (гид с группой): просто лежит на телефоне
+      await repo.setJson('tkt:$id', {'name': name, 'path': path, 'sig': 'self'});
+      await repo.putObj(b.trip.id, kTicket, id, {'booking': bookingId, 'member': m.id, 'to': to.id, 'title': bookingTitle, 'self': true});
+    } else {
+      final up = await uploadPrivate(b.trip.id, path, [to.id]);
+      final sealed = await direct.sealFor(to.pub!, utf8.encode(jsonEncode({...up[to.id]!, 'name': name})));
+      await repo.putObj(b.trip.id, kTicket, id, {'booking': bookingId, 'member': m.id, 'to': to.id, 'title': bookingTitle, ...sealed});
+    }
+    // у гида — копия, чтобы видеть и заменить
+    await repo.setJson('tkt_src:$id', path);
+  }
+
+  /// Убрать билет у человека (заменили или ошиблись).
+  Future<void> dropTicket(String tripId, String objId) => repo.delObj(tripId, kTicket, objId);
+
+  /// Кто получает билет участника: он сам или взрослый его кошелька с телефоном.
+  Member? ticketHolder(TripBundle b, Member m) {
+    if (m.device != null && m.pub != null && !m.isChild) return m;
+    return b.members.where((x) => x.walletId == m.walletId && !x.isChild && x.pub != null).firstOrNull ?? (m.pub != null ? m : null);
+  }
+
+  /// Мои билеты по поездке (в том числе за детей): [(бронь, участник, название, путь или null)].
+  Future<List<(String, String, String, String?)>> myTickets(TripBundle b) async {
+    final me = b.me?.id;
+    final out = <(String, String, String, String?)>[];
+    for (final o in await repo.objs(b.trip.id, kTicket)) {
+      if (o.data['to'] != me) continue;
+      final got = await repo.getJson('tkt:${o.id}');
+      final path = got is Map ? got['path'] as String? : null;
+      out.add(('${o.data['booking']}', '${o.data['member']}', got is Map ? '${got['name']}' : '${o.data['title']}', path));
+      if (path == null || !File(path).existsSync()) unawaited(_fetchTicket(b.trip.id, o.id));
+    }
+    return out;
+  }
+
+  Future<void> _fetchTicket(String tripId, String objId) async {
+    try {
+      final o = await repo.obj(objId);
+      if (o == null) return;
+      final b = await repo.bundle(tripId);
+      if (o.data['to'] != b.me?.id) return;
+      if (o.data['self'] == true) return;
+      final got = await repo.getJson('tkt:$objId');
+      final sig = '${o.ts}';
+      if (got is Map && got['sig'] == sig && got['path'] != null && File('${got['path']}').existsSync()) return;
+      final j = jsonDecode(utf8.decode(await direct.openSealed('${o.data['eph']}', '${o.data['box']}'))) as Map;
+      final path = await fetchPrivate(tripId, '${j['share']}', '${j['key']}', '${j['name']}');
+      await repo.setJson('tkt:$objId', {'name': '${j['name']}', 'path': path, 'sig': sig}, notify: true);
+    } catch (e) {
+      debugPrint('org: билет $objId: $e');
+    }
+  }
+
+  // ---------- погода и часовой пояс (через наш сервер, с кешем) ----------
+
+  Future<TripTz> tripTz(String tripId) async => TripTz.fromJson((await repo.obj('tz:$tripId'))?.data);
+
+  Future<void> setTripTz(String tripId, TripTz tz) => repo.putObj(tripId, kTz, 'tz:$tripId', tz.toJson());
+
+  /// Пояс по координатам (сервер → open-meteo). null — нет интернета.
+  Future<(String, int)?> tzAt(double lat, double lng) async {
+    if (!serverOn()) return null;
+    try {
+      final r = await http.get(Uri.https(serverHost, '/tz', {'lat': '$lat', 'lng': '$lng'})).timeout(const Duration(seconds: 10));
+      if (r.statusCode != 200) return null;
+      final j = jsonDecode(r.body) as Map;
+      return ('${j['tz']}', (j['off'] as num).toInt());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Определить пояс поездки сам: по старту и финишу плана (или точке сбора). Только у гида/помощника.
+  Future<void> autoTz(TripBundle b) async {
+    final cur = await tripTz(b.trip.id);
+    final mode = await repo.getSetting('tz_auto:${b.trip.id}');
+    if (cur.known && mode != '1') return; // выбран вручную или определён на другом телефоне
+    final pts = (await repo.plan(b.trip.id)).where((i) => i.lat != null).toList();
+    final mk = await marks(b.trip.id);
+    PlanItem? find(String? id) => pts.where((i) => i.id == id).firstOrNull;
+    final start = find(mk['start']) ?? pts.firstOrNull;
+    final end = find(mk['finish']) ?? pts.lastOrNull;
+    double? sLat = start?.lat, sLng = start?.lng;
+    if (sLat == null && b.trip.meetingLat != null) {
+      sLat = b.trip.meetingLat;
+      sLng = b.trip.meetingLng;
+    }
+    if (sLat == null) return;
+    final s = await tzAt(sLat, sLng!);
+    if (s == null) return;
+    var tz = TripTz(name: s.$1, off: s.$2);
+    if (end != null && end != start) {
+      final e = await tzAt(end.lat!, end.lng!);
+      if (e != null && e.$1 != s.$1) tz = TripTz(name: s.$1, off: s.$2, endName: e.$1, endOff: e.$2);
+    }
+    if (tz.name == cur.name && tz.endName == cur.endName) return;
+    await setTripTz(b.trip.id, tz);
+    await repo.setSetting('tz_auto:${b.trip.id}', '1');
+  }
+
+  /// Старт, финиш (id пунктов плана) и строка гида для «Главного».
+  Future<Map<String, String>> marks(String tripId) async =>
+      {for (final e in ((await repo.obj('mk:$tripId'))?.data ?? const {}).entries) e.key: '${e.value}'};
+
+  Future<void> setMarks(String tripId, Map<String, String> m) => repo.putObj(tripId, kMark, 'mk:$tripId', m);
+
+  /// Прогноз по дням поездки (по точкам плана). Хранится на телефоне: без интернета — последний.
+  Future<Map<String, dynamic>> weather(String tripId) async => Map<String, dynamic>.from((await repo.getJson('wx:$tripId') as Map?) ?? const {});
+
+  Future<void> refreshWeather(TripBundle b, {bool force = false}) async {
+    if (!serverOn()) return;
+    final old = await weather(b.trip.id);
+    final at = (old['at'] as num?)?.toInt() ?? 0;
+    if (!force && DateTime.now().millisecondsSinceEpoch - at < 6 * 3600000) return;
+    final plan = (await repo.plan(b.trip.id)).where((i) => i.lat != null).toList();
+    double? lat = plan.firstOrNull?.lat ?? b.trip.meetingLat, lng = plan.firstOrNull?.lng ?? b.trip.meetingLng;
+    if (lat == null) return;
+    final days = <String, dynamic>{};
+    Map? climate;
+    try {
+      // точка на каждый день: пункт плана этого дня, иначе предыдущая
+      final byDay = <String, (double, double)>{};
+      for (final i in plan) {
+        byDay.putIfAbsent(dayKey(i.localDay), () => (i.lat!, i.lng!));
+      }
+      final points = <(double, double)>{(lat, lng!), ...byDay.values};
+      for (final pt in points.take(6)) {
+        final r = await http
+            .get(Uri.https(serverHost, '/weather', {'lat': pt.$1.toStringAsFixed(2), 'lng': pt.$2.toStringAsFixed(2)}))
+            .timeout(const Duration(seconds: 15));
+        if (r.statusCode != 200) continue;
+        final j = jsonDecode(r.body) as Map;
+        for (final d in (j['days'] as List? ?? const [])) {
+          final m = d as Map;
+          final k = '${m['d']}'.replaceAll('-', '');
+          final want = byDay[k];
+          if (want == null || (want.$1 - pt.$1).abs() < 0.01 && (want.$2 - pt.$2).abs() < 0.01 || !days.containsKey(k)) days[k] = m;
+        }
+      }
+      final r2 = await http
+          .get(Uri.https(serverHost, '/climate', {
+            'lat': lat.toStringAsFixed(2),
+            'lng': lng.toStringAsFixed(2),
+            'from': b.trip.start.toIso8601String().substring(0, 10),
+            'to': b.trip.end.toIso8601String().substring(0, 10),
+          }))
+          .timeout(const Duration(seconds: 15));
+      if (r2.statusCode == 200) climate = jsonDecode(r2.body) as Map;
+    } catch (e) {
+      debugPrint('org: погода $e');
+    }
+    if (days.isEmpty && climate == null) return;
+    await repo.setJson('wx:${b.trip.id}', {'at': DateTime.now().millisecondsSinceEpoch, 'days': days, if (climate != null) 'climate': climate}, notify: true);
+  }
+
+  /// Раз в полчаса: погода, пояс, напоминания по срокам записи и сборов (у гида), опасная погода.
+  Future<void> tick() async {
+    try {
+      for (final t in await repo.trips()) {
+        if (!t.isTrip || t.archived) continue;
+        final now = DateTime.now();
+        if (t.end.isBefore(now.subtract(const Duration(days: 1))) || t.start.isAfter(now.add(const Duration(days: 30)))) continue;
+        final b = await repo.bundle(t.id);
+        await refreshWeather(b);
+        final r = await roles(t.id);
+        if (!r.privileged(b.me?.id)) continue;
+        await autoTz(b);
+        await _deadlineReminders(b);
+        await _weatherAlert(b);
+      }
+    } catch (e) {
+      debugPrint('org: tick $e');
+    }
+  }
+
+  Future<void> _post(TripBundle b, String text, {List<String> at = const []}) => repo.sendText(
+      Message(id: newId(), tripId: b.trip.id, authorId: b.me?.id, kind: MsgKind.text, text: text, created: DateTime.now(), channel: 1),
+      at: at);
+
+  /// Упомянуть участников (push даже без звука): телефоны.
+  List<String> devicesOf(TripBundle b, Iterable<String> memberIds) => [
+        for (final id in memberIds)
+          if (b.member(id)?.device case final d?) d,
+      ];
+
+  Future<void> _deadlineReminders(TripBundle b) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    const day = 86400000;
+    final plan = {for (final i in await repo.plan(b.trip.id)) i.id: i};
+    for (final o in await repo.objs(b.trip.id, kSignup)) {
+      final su = Signup.fromJson(o.data);
+      final item = plan[su.planId];
+      if (item == null || su.closed || su.cancelled) continue;
+      final signs = [for (final s in await repo.objs(b.trip.id, kSign)) if (s.data['plan'] == su.planId) Sign.fromJson(s.data)];
+      if (su.due > now && su.due - now < day && await repo.getSetting('rem_su:${o.id}') == null) {
+        final answered = {for (final s in signs) s.memberId};
+        final silent = b.members.where((m) => !m.isChild && !answered.contains(m.id)).map((m) => m.id).toList();
+        if (silent.isNotEmpty) {
+          await _post(b, '⏰ Запись на «${item.title}» закрывается через сутки. Ещё не ответили: ${silent.map((i) => b.member(i)?.name).join(', ')}',
+              at: devicesOf(b, silent));
+        }
+        await repo.setSetting('rem_su:${o.id}', '1');
+      }
+      if (su.due > 0 && su.due <= now && !su.closed) {
+        // срок вышел — запись закрыта сама; минимум не набран — сказать гиду
+        su.closed = true;
+        await repo.putObj(b.trip.id, kSignup, o.id, su.toJson());
+        final (ins, _) = splitSigns(su, signs);
+        await _post(b, su.min > 0 && ins.length < su.min
+            ? '⚠️ Запись на «${item.title}» закрыта: записались ${ins.length}, минимум ${su.min}. Гиду — решить, проводить ли.'
+            : '✅ Запись на «${item.title}» закрыта: ${ins.length} чел.');
+      }
+      if (su.payDue > now && su.payDue - now < day && await repo.getSetting('rem_pay:${o.id}') == null) {
+        final (ins, _) = splitSigns(su, signs);
+        final unpaid = ins.where((s) => !s.ok && !s.paid).map((s) => s.memberId).toList();
+        if (unpaid.isNotEmpty) {
+          await _post(b, '💳 Оплатить «${item.title}» нужно до завтра: ${unpaid.map((i) => b.member(i)?.name).join(', ')}', at: devicesOf(b, unpaid));
+        }
+        await repo.setSetting('rem_pay:${o.id}', '1');
+      }
+    }
+    for (final o in await repo.objs(b.trip.id, kFund)) {
+      final f = Fund.fromObj(o);
+      if (f.closed || f.due <= now || f.due - now > day || await repo.getSetting('rem_fund:${o.id}') != null) continue;
+      final pays = {for (final x in await repo.objs(b.trip.id, kFpay)) if (x.data['fund'] == f.id) '${x.data['member']}': FundPay.fromJson(x.data)};
+      final left = b.members.where((m) => !m.isChild && m.id != f.to && !(pays[m.id]?.ok ?? false) && !(pays[m.id]?.sent ?? false)).map((m) => m.id).toList();
+      if (left.isNotEmpty) await _post(b, '💶 «${f.title}»: сдать до завтра. Ещё не сдали: ${left.map((i) => b.member(i)?.name).join(', ')}', at: devicesOf(b, left));
+      await repo.setSetting('rem_fund:${o.id}', '1');
+    }
+  }
+
+  Future<void> _weatherAlert(TripBundle b) async {
+    final wx = await weather(b.trip.id);
+    final days = (wx['days'] as Map?) ?? const {};
+    final now = DateTime.now();
+    final tomorrow = dayKey(DateTime(now.year, now.month, now.day + 1));
+    final d = days[tomorrow];
+    if (d is! Map || await repo.getSetting('wx_alert:${b.trip.id}:$tomorrow') != null) return;
+    final wind = (d['wind'] as num?)?.toDouble() ?? 0, tmax = (d['max'] as num?)?.toDouble() ?? 0, tmin = (d['min'] as num?)?.toDouble() ?? 0;
+    final warn = [
+      if (wind >= 60) 'ветер до ${wind.round()} км/ч',
+      if (tmin <= -10) 'мороз до ${tmin.round()}°',
+      if (tmax >= 35) 'жара до ${tmax.round()}°',
+    ];
+    if (warn.isEmpty) return;
+    await repo.setSetting('wx_alert:${b.trip.id}:$tomorrow', '1');
+    await _post(b, '🌬 Завтра: ${warn.join(', ')}. Одевайтесь по погоде.');
+  }
+}
+
+/// Строка погоды на день из кеша: «+8…+14°, ветер 40 км/ч, дождь 70%».
+/// «Обычно в эти даты» (прошлый год): строка.
+String climateLine(Map c) {
+  String t(Object? v) => v is num ? (v > 0 ? '+${v.round()}' : '${v.round()}') : '?';
+  return trf('В эти даты год назад: {0}…{1}°, ветер до {2} км/ч, дождливых дней {3} из {4}', [t(c['min']), t(c['max']), c['wind'], c['rainy'], c['n']]);
+}
+
+String weatherLine(Map d) {
+  final mn = (d['min'] as num?)?.round(), mx = (d['max'] as num?)?.round();
+  final wind = (d['wind'] as num?)?.round();
+  final rain = (d['rain'] as num?)?.round();
+  String t(int? v) => v == null ? '?' : (v > 0 ? '+$v' : '$v');
+  return [
+    '${t(mn)}…${t(mx)}°',
+    if (wind != null && wind >= 20) trf('ветер {0} км/ч', [wind]),
+    if (rain != null && rain >= 30) trf('осадки {0}%', [rain]),
+  ].join(', ');
+}
+
+Future<Uint8List> _encrypt(List<Uint8List> a) async {
+  final box = await AesGcm.with256bits().encrypt(a[1], secretKey: SecretKey(a[0]));
+  return Uint8List.fromList(box.concatenation());
+}
+
+Future<Uint8List> _decrypt(List<Uint8List> a) async {
+  final box = SecretBox.fromConcatenation(a[1], nonceLength: 12, macLength: 16);
+  return Uint8List.fromList(await AesGcm.with256bits().decrypt(box, secretKey: SecretKey(a[0])));
+}

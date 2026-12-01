@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:maplibre_gl/maplibre_gl.dart' as ml;
 
 import '../app_state.dart';
+import '../org/org.dart' show kTrack;
 import '../data.dart';
 import '../geo/location_service.dart';
 import '../geo/offline_maps.dart';
@@ -38,6 +39,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
   Set<String> _arrived = {};
   List<MapPin> _pins = [];
   List<PlanItem> _planPts = []; // пункты плана с местом
+  List<List<ml.LatLng>> _tracks = []; // маршруты походов (GPX/KML из плана)
   List<Media> _photos = []; // фото с местом съёмки
   final Set<String> _images = {}; // аватарки, уже добавленные в стиль карты
   LocationService? _loc;
@@ -77,6 +79,10 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     final arrived = t.meetingLat == null ? <String>{} : await s.repo.arrivals(t.id, LocationService.meetingKey(t));
     final pins = await s.repo.pins(t.id);
     final planPts = (await s.repo.plan(t.id)).where((p) => p.lat != null && p.lng != null).toList();
+    final tracks = [
+      for (final o in await s.repo.objs(t.id, kTrack))
+        [for (final pt in (o.data['pts'] as List? ?? const [])) ml.LatLng(((pt as List)[0] as num).toDouble(), (pt[1] as num).toDouble())],
+    ];
     final photos = s.features.isOn('map.photos') ? await s.repo.geoPhotos(t.id) : <Media>[];
     if (t.meetingLat != null) s.offlineMaps.around(t.meetingLat!, t.meetingLng!, kind: 'meeting');
     if (!mounted) return;
@@ -87,6 +93,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
       _arrived = arrived;
       _pins = pins;
       _planPts = planPts;
+      _tracks = tracks;
       _photos = photos;
     });
     _scheduleDraw();
@@ -104,6 +111,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
   String _staticKey = '';
   final List<ml.Circle> _staticCircles = [];
   final List<ml.Symbol> _staticSymbols = [];
+  final List<ml.Line> _staticLines = [];
   final Map<String, (ml.Circle, ml.Symbol, ml.Symbol?, String?)> _memberMarks = {}; // id → (кружок, подпись, аватарка, имя картинки)
   bool _drawing = false;
   bool _again = false; // пока рисовали, пришли новые места — нарисовать ещё раз
@@ -119,13 +127,20 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     final t = widget.b.trip;
     final pos = _loc!.positions(t.id);
     try {
-      final key = '${t.meetingLat},${t.meetingLng},${t.meetingTime}|${_pins.map((p) => '${p.id}:${p.text}').join(',')}|${_planPts.map((p) => p.id).join(',')}|${_photos.length}';
+      final key = '${t.meetingLat},${t.meetingLng},${t.meetingTime}|${_pins.map((p) => '${p.id}:${p.text}').join(',')}|${_planPts.map((p) => p.id).join(',')}|${_photos.length}|${_tracks.length}';
       if (key != _staticKey) {
         _staticKey = key;
         if (_staticCircles.isNotEmpty) await c.removeCircles(List.of(_staticCircles));
         if (_staticSymbols.isNotEmpty) await c.removeSymbols(List.of(_staticSymbols));
+        if (_staticLines.isNotEmpty) await c.removeLines(List.of(_staticLines));
         _staticCircles.clear();
         _staticSymbols.clear();
+        _staticLines.clear();
+        // маршруты походов — оранжевой линией
+        for (final tr in _tracks) {
+          if (tr.length < 2) continue;
+          _staticLines.add(await c.addLine(ml.LineOptions(geometry: tr, lineColor: '#F97316', lineWidth: 3.5, lineOpacity: 0.85)));
+        }
         if (t.meetingLat != null) {
           final g = ml.LatLng(t.meetingLat!, t.meetingLng!);
           _staticCircles.add(await c.addCircle(ml.CircleOptions(
@@ -157,7 +172,14 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             circleStrokeWidth: 1.5,
           ), {'photo': m.id}));
         }
-        // точки плана — синие
+        // точки плана — синие, с номером по порядку в своём дне: 1 → 2 → 3
+        final order = <String, int>{};
+        final byDay = <String, int>{};
+        for (final it in List.of(_planPts)..sort((a, b) => a.when.compareTo(b.when))) {
+          final k = '${it.localDay}';
+          byDay[k] = (byDay[k] ?? 0) + 1;
+          order[it.id] = byDay[k]!;
+        }
         for (final it in _planPts) {
           final g = ml.LatLng(it.lat!, it.lng!);
           _staticCircles.add(await c.addCircle(ml.CircleOptions(
@@ -169,7 +191,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
           ), {'plan': it.id}));
           _staticSymbols.add(await c.addSymbol(ml.SymbolOptions(
             geometry: g,
-            textField: '${it.hm} ${it.title}',
+            textField: '${order[it.id]}. ${it.hm} ${it.title}',
             textSize: 11,
             textOffset: const Offset(0, 1.4),
             textColor: '#1E3A8A',

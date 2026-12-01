@@ -14,7 +14,7 @@ import 'contacts.dart';
 import 'roaming_prep.dart';
 import 'trip.dart';
 
-const appVersion = '1.0.10';
+const appVersion = '1.1.0';
 
 Future<void> editMyName(BuildContext context) async {
   final s = App.read(context);

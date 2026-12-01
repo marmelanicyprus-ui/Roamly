@@ -815,6 +815,32 @@ class SyncEvent {
       );
 }
 
+/// Общий объект поездки (1.1): распределение, анкета, ответ, запись, сбор, памятка, день плана…
+class Obj {
+  final String id, tripId, kind, device;
+  final Map<String, dynamic> data;
+  final int ts;
+  Obj(this.id, this.tripId, this.kind, this.data, this.ts, this.device);
+  static Obj fromRow(Map<String, Object?> r) => Obj(r['id'] as String, r['trip_id'] as String, r['kind'] as String,
+      Map<String, dynamic>.from(jsonDecode(r['data'] as String? ?? '{}') as Map), r['ts'] as int, r['device'] as String? ?? '');
+}
+
+/// Роли в поездке: гид (один) и помощники. Остальные — участники и дети.
+class Roles {
+  final String? guide; // id участника
+  final Set<String> assistants;
+  final String? orgDevice;
+  final Map<String, String?> devOf;
+  Roles(this.guide, this.assistants, {this.orgDevice, this.devOf = const {}});
+  bool isGuide(String? memberId) => memberId != null && memberId == guide;
+  bool isAssistant(String? memberId) => memberId != null && assistants.contains(memberId);
+  bool privileged(String? memberId) => isGuide(memberId) || isAssistant(memberId);
+  bool privilegedDevice(String device) =>
+      (guide == null && device == orgDevice) || [guide, ...assistants].any((m) => m != null && devOf[m] == device);
+  /// Гид и помощники — кто получает приватные ответы и документы.
+  List<String> get staff => [if (guide != null) guide!, ...assistants];
+}
+
 class Repo extends ChangeNotifier {
   Repo._(this._db, this.deviceId, this._seq);
   final Database _db;
@@ -837,7 +863,7 @@ class Repo extends ChangeNotifier {
     final dir = path == null ? await getDatabasesPath() : '';
     final db = await openDatabase(
       path ?? p.join(dir, 'roamly.db'),
-      version: 15,
+      version: 16,
       onUpgrade: (db, from, to) async {
         if (from < 2) {
           await db.execute('ALTER TABLE trips ADD COLUMN meeting_lat REAL');
@@ -889,6 +915,7 @@ class Repo extends ChangeNotifier {
         }
         if (from < 14) await _createV14Tables(db);
         if (from < 15) await _createV15Columns(db);
+        if (from < 16) await _createV16Tables(db);
       },
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)');
@@ -920,6 +947,7 @@ class Repo extends ChangeNotifier {
         await _createV12Tables(db);
         await _createV14Tables(db);
         await _createV15Columns(db);
+        await _createV16Tables(db);
       },
     );
     var dev = (await db.query('kv', where: 'k = ?', whereArgs: ['device_id'])).firstOrNull?['v'] as String?;
@@ -935,6 +963,16 @@ class Repo extends ChangeNotifier {
       Avatars.put(a['device'] as String, a['img'] as String?);
     }
     return Repo._(db, dev, (r.first['m'] as int?) ?? 0);
+  }
+
+  static Future<void> _createV16Tables(Database db) async {
+    // 1.1: общие объекты поездки (распределение, анкеты, запись, сборы, памятки, дни плана…).
+    // Каждый — запись «obj» {id, kind, data, del?}; побеждает самая поздняя (ts, затем телефон).
+    await db.execute('''CREATE TABLE objs (id TEXT PRIMARY KEY, trip_id TEXT, kind TEXT, data TEXT, ts INTEGER,
+      device TEXT, del INTEGER DEFAULT 0)''');
+    await db.execute('CREATE INDEX objs_trip ON objs (trip_id, kind)');
+    // правка траты (пересчёт долей при выбывании, обновление траты за запись): последняя побеждает
+    await db.execute('ALTER TABLE expenses ADD COLUMN edit_ts INTEGER DEFAULT 0');
   }
 
   static Future<void> _createV15Columns(Database db) async {
@@ -1348,6 +1386,7 @@ class Repo extends ChangeNotifier {
         for (final entry in (d['p'] as Map).entries) {
           await tx.insert('expense_parts', {'expense_id': id, 'wallet_id': entry.key, 'cents': entry.value});
         }
+        await _replay(tx, e.tripId, 'expense.edit', (x) => x['id'] == id);
         await tx.insert(
           'messages',
           Message(
@@ -1361,6 +1400,25 @@ class Repo extends ChangeNotifier {
           ).toMap(),
           conflictAlgorithm: ignore,
         );
+      case 'expense.edit':
+        final id = d['id'] as String;
+        final row = (await tx.query('expenses', columns: ['edit_ts'], where: 'id = ?', whereArgs: [id])).firstOrNull;
+        if (row == null || e.ts <= ((row['edit_ts'] as int?) ?? 0)) break;
+        await tx.update(
+            'expenses',
+            {
+              'edit_ts': e.ts,
+              if (d['trip_cents'] != null) 'trip_cents': d['trip_cents'],
+              if (d['amount_cents'] != null) 'amount_cents': d['amount_cents'],
+              if (d['rate'] != null) 'rate': d['rate'],
+              if (d['mode'] != null) 'mode': d['mode'],
+            },
+            where: 'id = ?',
+            whereArgs: [id]);
+        await tx.delete('expense_parts', where: 'expense_id = ?', whereArgs: [id]);
+        for (final entry in (d['p'] as Map).entries) {
+          await tx.insert('expense_parts', {'expense_id': id, 'wallet_id': entry.key, 'cents': entry.value});
+        }
       case 'expense.del':
         final id = d['id'] as String;
         await tx.insert('deleted', {'id': id, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
@@ -1660,6 +1718,28 @@ class Repo extends ChangeNotifier {
         await tx.delete('media_files', where: 'media_id = ?', whereArgs: [id]);
         await tx.delete('media', where: 'id = ?', whereArgs: [id]);
         await tx.delete('messages', where: 'ref_id = ?', whereArgs: ['media:$id']);
+      case 'obj':
+        final id = d['id'] as String;
+        final old = (await tx.query('objs', columns: ['ts', 'device'], where: 'id = ?', whereArgs: [id])).firstOrNull;
+        final newer = old == null ||
+            e.ts > (old['ts'] as int) ||
+            (e.ts == old['ts'] && e.device.compareTo(old['device'] as String? ?? '') > 0);
+        if (newer) {
+          await tx.insert(
+              'objs',
+              {
+                'id': id,
+                'trip_id': e.tripId,
+                'kind': d['kind'],
+                'data': jsonEncode(d['data'] ?? const {}),
+                'ts': e.ts,
+                'device': e.device,
+                'del': d['del'] == true ? 1 : 0,
+              },
+              conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+      case 'role':
+        break; // роли считаются из журнала (roles()), чтобы чужая запись не перебила права гида
       default:
         debugPrint('sync: неизвестный тип записи ${e.type} — пропускаем (новая версия у соседа)');
     }
@@ -1734,9 +1814,11 @@ class Repo extends ChangeNotifier {
       ORDER BY t.kind = 1 DESC, (m.pub IS NULL), t.created DESC''', [deviceId]);
     final byKey = <String, Contact>{};
     final nameTs = <String, int>{};
+    final pending = (await pendingInvites2()).keys.toSet();
     for (final r in rows) {
       final dev = r['device'] as String?;
       final name = r['name'] as String;
+      if (dev == null && pending.contains(r['trip_id'])) continue; // приглашение ещё не приняли — строка «ждём» отдельно
       if (dev == null && mine.contains(name.trim().toLowerCase())) continue; // это я под старым именем
       final key = dev ?? 'name:${name.trim().toLowerCase()}';
       final old = byKey[key];
@@ -2040,6 +2122,16 @@ class Repo extends ChangeNotifier {
   }
 
   Future<void> addExpense(Expense e, String? authorId) => _one(e.tripId, 'expense', {'e': e.toMap(), 'p': e.parts});
+
+  /// Правка долей траты (выбывание, обновление траты за запись): у всех, последняя побеждает.
+  Future<void> editExpense(Expense e) => _one(e.tripId, 'expense.edit', {
+        'id': e.id,
+        'p': e.parts,
+        'trip_cents': e.tripCents,
+        'amount_cents': e.amountCents,
+        'rate': e.rate,
+        'mode': e.mode.index,
+      });
 
   Future<void> deleteExpense(String id) async {
     final r = await _db.query('expenses', columns: ['trip_id'], where: 'id = ?', whereArgs: [id]);
@@ -2466,6 +2558,23 @@ class Repo extends ChangeNotifier {
     return out;
   }
 
+  /// Отправленные приглашения в Roamly, которые ещё не приняли: беседа → {ts, link}.
+  Future<Map<String, Map>> pendingInvites2() async {
+    final j = await getJson('pending_dm');
+    return j is Map ? {for (final e in j.entries) '${e.key}': e.value as Map} : {};
+  }
+
+  Future<void> addPendingDm(String tripId, String link) async {
+    final m = await pendingInvites2();
+    m[tripId] = {'ts': DateTime.now().millisecondsSinceEpoch, 'link': link};
+    await setJson('pending_dm', m, notify: true);
+  }
+
+  Future<void> dropPendingDm(String tripId) async {
+    final m = await pendingInvites2();
+    if (m.remove(tripId) != null) await setJson('pending_dm', m);
+  }
+
   Future<void> savePendingInvite(String tripId, Map data) async {
     await setSetting('invite:$tripId', jsonEncode(data));
     notifyListeners();
@@ -2637,8 +2746,21 @@ class Repo extends ChangeNotifier {
           GROUP BY m.trip_id'''))
         r['trip_id'] as String: r['c'] as int,
     };
+    // приглашение в Roamly, которое ещё не приняли: чат не показываем (п. 2); старше 7 дней — удаляем
+    final pending = await pendingInvites2();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final e in pending.entries) {
+      if (peers[e.key]?.$2 != null) {
+        await dropPendingDm(e.key); // человек вступил — обычный чат
+      } else if (now - ((e.value['ts'] as num?)?.toInt() ?? now) > 7 * 86400000) {
+        await dropPendingDm(e.key);
+        await deleteTrip(e.key);
+      }
+    }
     return [
-      for (final t in trips) HomeRow(t, last[t.id], counts[t.id] ?? 0, peers[t.id]?.$1, peers[t.id]?.$2, unread[t.id] ?? 0),
+      for (final t in trips)
+        if (!(pending.containsKey(t.id) && peers[t.id]?.$2 == null))
+          HomeRow(t, last[t.id], counts[t.id] ?? 0, peers[t.id]?.$1, peers[t.id]?.$2, unread[t.id] ?? 0),
     ];
   }
 
@@ -2673,6 +2795,63 @@ class Repo extends ChangeNotifier {
   }
 
   /// Кто уже на месте у точки сбора [key].
+  // ---------- 1.1: общие объекты поездки ----------
+
+  /// Записать объект (новая версия целиком; последняя побеждает).
+  Future<void> putObj(String tripId, String kind, String id, Map<String, dynamic> data) =>
+      _one(tripId, 'obj', {'id': id, 'kind': kind, 'data': data});
+
+  Future<void> delObj(String tripId, String kind, String id) => _one(tripId, 'obj', {'id': id, 'kind': kind, 'del': true});
+
+  /// Объекты вида [kind] (без удалённых), старые первыми.
+  Future<List<Obj>> objs(String tripId, String kind) async {
+    final r = await _db.query('objs', where: 'trip_id = ? AND kind = ? AND del = 0', whereArgs: [tripId, kind], orderBy: 'ts ASC');
+    return r.map(Obj.fromRow).toList();
+  }
+
+  Future<Obj?> obj(String id) async {
+    final r = await _db.query('objs', where: 'id = ? AND del = 0', whereArgs: [id]);
+    return r.isEmpty ? null : Obj.fromRow(r.first);
+  }
+
+  // ---------- 1.1: роли (гид, помощник) ----------
+
+  /// Назначить роль участнику: 'guide' (передать роль гида), 'assistant', 'member'.
+  Future<void> setRole(String tripId, String memberId, String role) => _one(tripId, 'role', {'member': memberId, 'role': role});
+
+  /// Роли в поездке. Гид — организатор (создатель), пока роль не передана. Запись о роли принимается,
+  /// только если её сделал телефон гида или помощника на тот момент — участник сам себя не повысит.
+  Future<Roles> roles(String tripId) async {
+    final members = await _db.query('members', columns: ['id', 'device'], where: 'trip_id = ?', whereArgs: [tripId]);
+    final devOf = {for (final m in members) m['id'] as String: m['device'] as String?};
+    final org = await organizerDevice(tripId);
+    String? guide = devOf.entries.where((e) => e.value != null && e.value == org).firstOrNull?.key;
+    final assistants = <String>{};
+    bool can(String device) =>
+        device == org && guide == null ||
+        (guide != null && devOf[guide] == device) ||
+        assistants.any((a) => devOf[a] == device);
+    for (final e in await eventsOfType(tripId, 'role')) {
+      if (!can(e.device)) continue;
+      final m = e.data['member'] as String?;
+      if (m == null) continue;
+      switch (e.data['role']) {
+        case 'guide':
+          if (guide != null && guide != m) assistants.add(guide);
+          guide = m;
+          assistants.remove(m);
+        case 'assistant':
+          if (m != guide) assistants.add(m);
+        default:
+          assistants.remove(m);
+      }
+    }
+    return Roles(guide, assistants, orgDevice: org, devOf: devOf);
+  }
+
+  /// Я гид или помощник в этой поездке (или поездка ещё без участников — тогда организатор).
+  Future<bool> isPrivileged(String tripId) async => (await roles(tripId)).privilegedDevice(deviceId);
+
   Future<Set<String>> arrivals(String tripId, String key) async {
     final r = await _db.query('arrivals', columns: ['member_id'], where: 'trip_id = ? AND mkey = ?', whereArgs: [tripId, key]);
     return {for (final x in r) x['member_id'] as String};

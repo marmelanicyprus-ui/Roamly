@@ -206,11 +206,16 @@ class DocsService extends ChangeNotifier {
 
   // ---------------- «Поделиться с гидом» ----------------
 
-  /// Гид поездки — организатор (тот, кто её создал), пока нет ролей (ТЗ 6.11).
+  /// Гид поездки (роль «гид»; без ролей — организатор).
   Future<Member?> guideOf(TripBundle b) async {
-    final dev = await repo.organizerDevice(b.trip.id);
-    if (dev == null) return null;
-    return b.members.where((m) => m.device == dev).firstOrNull;
+    final r = await repo.roles(b.trip.id);
+    return b.member(r.guide);
+  }
+
+  /// Кто получает документы: гид и помощники (кроме меня).
+  Future<List<Member>> staffOf(TripBundle b) async {
+    final r = await repo.roles(b.trip.id);
+    return [for (final id in r.staff) if (b.member(id) case final m? when !m.isMe) m];
   }
 
   /// Что я отправил гиду этой поездки: id документа → {share, name, ts}.
@@ -224,44 +229,58 @@ class DocsService extends ChangeNotifier {
   Future<bool> consentGiven() async => await repo.getSetting('docs_consent') == '1';
   Future<void> giveConsent() => repo.setSetting('docs_consent', '1');
 
-  /// Отправить документы гиду. Нужен интернет: файл идёт через сервер (он удалит его сразу после доставки).
+  /// Отправить документы гиду и помощникам. Нужен интернет: файл идёт через сервер
+  /// (отдельная копия каждому; сервер удалит её сразу после доставки).
   Future<void> share(TripBundle b, List<MyDoc> docs) async {
     final me = b.me;
-    final guide = await guideOf(b);
+    final staff = await staffOf(b);
     if (me == null) throw 'Вы не участник этой поездки';
-    if (guide == null) throw 'Гид этой поездки пока неизвестен';
-    if (guide.isMe) throw 'Вы гид этой поездки';
-    if (guide.pub == null) throw 'Ключ телефона гида ещё не пришёл — попробуйте позже';
+    if (staff.isEmpty) throw 'Гид этой поездки пока неизвестен';
+    final ready = staff.where((m) => m.pub != null).toList();
+    if (ready.isEmpty) throw 'Ключ телефона гида ещё не пришёл — попробуйте позже';
     if (!serverOn()) throw 'Нужен интернет: документ уходит гиду через сервер в зашифрованном виде';
     final shared = await sharedIn(b.trip.id);
     for (final d in docs) {
       final old = shared[d.id];
-      if (old != null) await _emitUnshare(b.trip.id, guide.id, old['share'] as String);
-      final shareId = 'doc-${newId()}';
-      final key = Uint8List.fromList(List.generate(32, (_) => Random.secure().nextInt(256)));
+      if (old != null) {
+        for (final e in ((old['all'] as Map?) ?? {old['to'] ?? '': old['share']}).entries) {
+          if ('${e.key}'.isNotEmpty) await _emitUnshare(b.trip.id, '${e.key}', '${e.value}');
+        }
+        if (old['all'] == null && old['to'] == null) {
+          for (final m in staff) {
+            await _emitUnshare(b.trip.id, m.id, old['share'] as String);
+          }
+        }
+      }
       final plain = await File(d.path).readAsBytes();
-      final enc = await compute(_encrypt, [key, plain]);
-      final r = await http
-          .put(Uri.https(serverHost, '/blob/${NearbySync.tripHash(b.trip.id)}/$shareId'),
-              body: enc, headers: {'content-type': 'application/octet-stream', 'x-dev': repo.deviceId})
-          .timeout(const Duration(minutes: 3));
-      TrafficMeter.add(enc.length);
-      if (r.statusCode != 200) throw 'Сервер ответил ${r.statusCode}';
-      final sealed = await direct.sealFor(
-        guide.pub!,
-        utf8.encode(jsonEncode({
-          'share': shareId,
-          'from': me.id,
-          'fromName': me.name,
-          'name': d.name,
-          'mime': d.mime ?? mimeOf(d.path),
-          'size': enc.length,
-          'expires': d.expires,
-          'key': base64Encode(key),
-        })),
-      );
-      await repo.emitEvent(b.trip.id, 'doc.share', {'to': guide.id, ...sealed});
-      shared[d.id] = {'share': shareId, 'name': d.name, 'ts': DateTime.now().millisecondsSinceEpoch};
+      final all = <String, String>{};
+      for (final guide in ready) {
+        final shareId = 'doc-${newId()}';
+        final key = Uint8List.fromList(List.generate(32, (_) => Random.secure().nextInt(256)));
+        final enc = await compute(_encrypt, [key, plain]);
+        final r = await http
+            .put(Uri.https(serverHost, '/blob/${NearbySync.tripHash(b.trip.id)}/$shareId'),
+                body: enc, headers: {'content-type': 'application/octet-stream', 'x-dev': repo.deviceId})
+            .timeout(const Duration(minutes: 3));
+        TrafficMeter.add(enc.length);
+        if (r.statusCode != 200) throw 'Сервер ответил ${r.statusCode}';
+        final sealed = await direct.sealFor(
+          guide.pub!,
+          utf8.encode(jsonEncode({
+            'share': shareId,
+            'from': me.id,
+            'fromName': me.name,
+            'name': d.name,
+            'mime': d.mime ?? mimeOf(d.path),
+            'size': enc.length,
+            'expires': d.expires,
+            'key': base64Encode(key),
+          })),
+        );
+        await repo.emitEvent(b.trip.id, 'doc.share', {'to': guide.id, ...sealed});
+        all[guide.id] = shareId;
+      }
+      shared[d.id] = {'share': all.values.first, 'all': all, 'name': d.name, 'ts': DateTime.now().millisecondsSinceEpoch};
     }
     await _setShared(b.trip.id, shared);
     notifyListeners();
@@ -269,14 +288,21 @@ class DocsService extends ChangeNotifier {
 
   Future<void> _emitUnshare(String tripId, String guideId, String shareId) => repo.emitEvent(tripId, 'doc.unshare', {'to': guideId, 'share': shareId});
 
-  /// Отозвать документ у гида: удалится у него сразу, как запись дойдёт.
+  /// Отозвать документ у гида и помощников: удалится у них сразу, как запись дойдёт.
   Future<void> unshare(String tripId, String docId) async {
     final shared = await sharedIn(tripId);
     final s = shared.remove(docId);
     if (s == null) return;
-    final b = await repo.bundle(tripId);
-    final guide = await guideOf(b);
-    if (guide != null) await _emitUnshare(tripId, guide.id, s['share'] as String);
+    final all = s['all'] as Map?;
+    if (all != null) {
+      for (final e in all.entries) {
+        await _emitUnshare(tripId, '${e.key}', '${e.value}');
+      }
+    } else {
+      final b = await repo.bundle(tripId);
+      final guide = await guideOf(b);
+      if (guide != null) await _emitUnshare(tripId, guide.id, s['share'] as String);
+    }
     await _setShared(tripId, shared);
     notifyListeners();
   }
@@ -288,6 +314,9 @@ class DocsService extends ChangeNotifier {
     final names = <String, String>{};
     for (final v in (await sharedIn(b.trip.id)).values) {
       names[v['share'] as String] = v['name'] as String? ?? 'Документ';
+      for (final sh in ((v['all'] as Map?) ?? const {}).values) {
+        names['$sh'] = v['name'] as String? ?? 'Документ';
+      }
     }
     final old = await repo.getJson('doc_names:${b.trip.id}');
     if (old is Map) {

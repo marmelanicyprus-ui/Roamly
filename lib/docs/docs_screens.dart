@@ -21,7 +21,7 @@ DateFormat get _d => DateFormat('d MMM y', lang);
 DateFormat get _dt => DateFormat('d MMM HH:mm', lang);
 
 /// Выбрать файл документа: фото с камеры, из галереи или PDF/файл.
-Future<String?> pickDocFile(BuildContext context) async {
+Future<String?> pickDocFile(BuildContext context, {List<String> extra = const []}) async {
   final src = await showModalBottomSheet<String>(
     context: context,
     showDragHandle: true,
@@ -36,7 +36,7 @@ Future<String?> pickDocFile(BuildContext context) async {
   if (src == null) return null;
   if (src == 'f') {
     final f = await openFile(acceptedTypeGroups: [
-      XTypeGroup(label: tr('Документы'), extensions: ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic']),
+      XTypeGroup(label: tr('Документы'), extensions: ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic', ...extra]),
     ]);
     return f?.path;
   }

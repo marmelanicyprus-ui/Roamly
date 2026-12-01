@@ -21,19 +21,50 @@ class ContactsScreen extends StatefulWidget {
 class _ContactsScreenState extends State<ContactsScreen> with RepoListener<ContactsScreen> {
   List<Contact> _list = [];
   Set<String> _blocked = {};
+  Map<String, Map> _pending = {};
   bool _loaded = false;
 
   @override
   Future<void> reload() async {
     final list = await repo.contacts();
     final blocked = await repo.blockedDevices();
+    final pending = await repo.pendingInvites2();
     if (mounted) {
       setState(() {
         _list = list;
         _blocked = blocked;
+        _pending = pending;
         _loaded = true;
       });
     }
+  }
+
+  String _inviteText(String link) =>
+      trf('Привет! Давай общаться в Roamly Rest — сообщения и звонки, рядом работает даже без интернета. Открой ссылку — там и приложение, и наш чат: {0}', [link]);
+
+  Widget _pendingTile(String tripId, Map v, ColorScheme cs) {
+    final ts = (v['ts'] as num?)?.toInt() ?? 0;
+    final left = 7 - (DateTime.now().millisecondsSinceEpoch - ts) ~/ 86400000;
+    return ListTile(
+      leading: CircleAvatar(backgroundColor: cs.surfaceContainerHighest, child: const Icon(Icons.hourglass_top)),
+      title: Text(tr('Приглашение отправлено · ждём')),
+      subtitle: Text(trf('Исчезнет само через {0} дн., если не откроют', [left < 1 ? 1 : left])),
+      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+        IconButton(
+          icon: const Icon(Icons.send_outlined),
+          tooltip: tr('Отправить ещё раз'),
+          onPressed: () => shareInvite(context, _inviteText(webLinkFor('${v['link']}'))),
+        ),
+        IconButton(
+          icon: const Icon(Icons.close),
+          tooltip: tr('Отменить'),
+          onPressed: () async {
+            await repo.dropPendingDm(tripId);
+            await repo.deleteTrip(tripId);
+          },
+        ),
+      ]),
+    );
   }
 
   Future<void> _blockMenu(Contact c) async {
@@ -88,7 +119,7 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
   Future<void> _invite() async {
     final s = App.read(context);
     final link = webLinkFor(await s.direct.inviteLink(tr('Новый контакт'), 'EUR'));
-    final text = trf('Привет! Давай общаться в Roamly Rest — сообщения и звонки, рядом работает даже без интернета. Открой ссылку — там и приложение, и наш чат: {0}', [link]);
+    final text = _inviteText(link);
     if (!mounted) return;
     await shareInvite(context, text, hint: tr('Ссылка личная: кто её откроет, попадёт в личный чат с вами. Отправьте её одному человеку.'));
   }
@@ -132,7 +163,7 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
       ),
       body: !_loaded
           ? const Center(child: CircularProgressIndicator())
-          : _list.isEmpty
+          : _list.isEmpty && _pending.isEmpty
               ? Center(
                   child: Padding(
                     padding: const EdgeInsets.all(32),
@@ -148,9 +179,14 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
                 )
               : ListView.separated(
                   padding: const EdgeInsets.only(bottom: 96),
-                  itemCount: _list.length + 1,
+                  itemCount: _pending.length + _list.length + 1,
                   separatorBuilder: (_, __) => const Divider(height: 1, indent: 72),
                   itemBuilder: (_, i) {
+                    if (i < _pending.length) {
+                      final e = _pending.entries.elementAt(i);
+                      return _pendingTile(e.key, e.value, cs);
+                    }
+                    i -= _pending.length;
                     if (i == _list.length) return _diag(cs);
                     final c = _list[i];
                     return ListTile(

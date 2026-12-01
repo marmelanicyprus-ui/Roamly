@@ -53,7 +53,7 @@ Future<void> editAvatar(BuildContext context) async {
 Future<void> editTripAvatar(BuildContext context, Trip t, String myName) async {
   final s = App.read(context);
   if (!s.features.check(context, 'trip.avatar')) return;
-  final organizer = await s.repo.isOrganizer(t.id);
+  final organizer = await s.repo.isPrivileged(t.id);
   final mine = await s.repo.getSetting('my_trip_avatar:${t.id}');
   if (!context.mounted) return;
   var forAll = organizer;

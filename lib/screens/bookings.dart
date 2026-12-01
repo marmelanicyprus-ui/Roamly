@@ -14,6 +14,7 @@ import '../bookings/recognize.dart';
 import '../data.dart';
 import '../docs/docs_screens.dart' show pickDocFile;
 import 'trip.dart' show RepoListener;
+import '../org/tickets_ui.dart';
 
 DateFormat get _dt => DateFormat('d MMM, HH:mm', lang);
 DateFormat get _d => DateFormat('d MMM', lang);
@@ -72,15 +73,18 @@ class BookingsScreen extends StatefulWidget {
 class _BookingsScreenState extends State<BookingsScreen> with RepoListener<BookingsScreen> {
   List<Booking> _list = [];
   bool _done = false;
+  bool _staff = false;
 
   @override
   Future<void> reload() async {
     final l = await repo.bookings(widget.b.trip.id);
     final done = await repo.isFinished(widget.b.trip.id);
+    final staff = await repo.isPrivileged(widget.b.trip.id);
     if (mounted) {
       setState(() {
         _list = l;
         _done = done;
+        _staff = staff;
       });
     }
   }
@@ -114,6 +118,14 @@ class _BookingsScreenState extends State<BookingsScreen> with RepoListener<Booki
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(title: Text(b.title, style: const TextStyle(fontWeight: FontWeight.w600))),
           if (b.mediaId != null) ListTile(leading: const Icon(Icons.description_outlined), title: Text(tr('Открыть файл')), onTap: () => Navigator.pop(ctx, 'open')),
+          if (_staff && !_done)
+            ListTile(
+              leading: const Icon(Icons.call_split),
+              title: Text(tr('Билеты на каждого')),
+              subtitle: Text(tr('Один PDF на всех — разложить по людям')),
+              onTap: () => Navigator.pop(ctx, 'split'),
+            ),
+          ListTile(leading: const Icon(Icons.confirmation_number_outlined), title: Text(tr('Мои билеты')), onTap: () => Navigator.pop(ctx, 'mine')),
           if (!_done) ListTile(leading: const Icon(Icons.edit_outlined), title: Text(tr('Изменить')), onTap: () => Navigator.pop(ctx, 'edit')),
           if (!_done) ListTile(leading: const Icon(Icons.delete_outline), title: Text(tr('Удалить у всех')), onTap: () => Navigator.pop(ctx, 'del')),
         ]),
@@ -123,6 +135,11 @@ class _BookingsScreenState extends State<BookingsScreen> with RepoListener<Booki
     switch (v) {
       case 'open':
         await _open(b);
+      case 'split':
+        if (!App.read(context).features.check(context, 'org.tickets')) return;
+        Navigator.push(context, MaterialPageRoute(builder: (_) => TicketsSplitScreen(b: widget.b, booking: b)));
+      case 'mine':
+        Navigator.push(context, MaterialPageRoute(builder: (_) => MyTicketsScreen(b: widget.b)));
       case 'edit':
         final r = await Navigator.push<Booking>(context, MaterialPageRoute(builder: (_) => BookingEditScreen(b: widget.b, initial: b)));
         if (r != null) await repo.saveBooking(widget.b.trip.id, r);

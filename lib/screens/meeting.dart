@@ -176,6 +176,14 @@ class _MapPickerScreenState extends State<MapPickerScreen> {
 /// Диалог точки сбора: название, время, метка на карте.
 Future<void> editMeeting(BuildContext context, TripBundle b) async {
   final repo = App.read(context).repo;
+  // точку сбора ставят гид и помощники (п. 3)
+  if (b.trip.isTrip && !await repo.isPrivileged(b.trip.id)) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Точку сбора ставят гид и помощники. Предложите место в чате или поставьте метку на карте.'))));
+    }
+    return;
+  }
+  if (!context.mounted) return;
   final t = b.trip;
   final place = TextEditingController(text: t.meetingText ?? '');
   TimeOfDay time = TimeOfDay.now();

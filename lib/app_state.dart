@@ -12,6 +12,7 @@ import 'trip_end/trip_end.dart' show tripEndAutopilot;
 import 'geo/location_service.dart';
 import 'geo/offline_maps.dart';
 import 'docs/docs_service.dart';
+import 'org/org.dart';
 import 'media/auto_photos.dart';
 import 'media/media_service.dart';
 import 'update/updater.dart';
@@ -72,6 +73,7 @@ class AppState extends ChangeNotifier {
         isRoaming: () => traffic == TrafficMode.offline, isEconomy: () => economyNow, serverOn: () => server.state == ServerState.online);
     media.nearby = sync;
     docs = DocsService(repo, direct, serverOn: () => server.state == ServerState.online);
+    org = OrgService(repo, direct, serverOn: () => server.state == ServerState.online && traffic != TrafficMode.offline);
     autoPhotos = AutoPhotos(repo, media);
     sync.onFile = media.accept;
     sync.localFile = repo.mediaPath;
@@ -112,6 +114,9 @@ class AppState extends ChangeNotifier {
 
   /// Документы: свои (только на телефоне) и присланные гиду.
   late final DocsService docs;
+
+  /// Организация поездки (1.1): роли, распределение, анкеты, запись, билеты, сборы, погода.
+  late final OrgService org;
 
   /// Фото за даты поездки — сами в общий альбом (по галочке).
   late final AutoPhotos autoPhotos;

@@ -18,6 +18,8 @@ import '../geo/open_in.dart';
 import '../share/maps_link.dart';
 import 'meeting.dart' show MapPickerScreen;
 import 'trip.dart' show RepoListener;
+import '../org/org.dart';
+import '../org/signup_ui.dart';
 
 class PlanItemScreen extends StatefulWidget {
   const PlanItemScreen({super.key, required this.b, required this.itemId, this.readOnly = false});
@@ -32,9 +34,14 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
   PlanItem? _i;
   Map<String, Media> _media = {};
   Map<String, Map<String, String>> _local = {};
+  TripTz _tz = const TripTz();
+  Map<String, String> _marks = {};
 
   @override
   Future<void> reload() async {
+    final org = App.read(context).org;
+    _tz = await org.tripTz(widget.b.trip.id);
+    _marks = await org.marks(widget.b.trip.id);
     final all = await repo.plan(widget.b.trip.id);
     final i = all.where((x) => x.id == widget.itemId).firstOrNull;
     final media = <String, Media>{};
@@ -80,10 +87,14 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
     if (init.isAfter(d0(t.end))) init = d0(t.end);
     final d = await showDatePicker(context: context, firstDate: d0(t.start), lastDate: d0(t.end), initialDate: init);
     if (d == null || !mounted) return;
-    final tm = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(i.when));
+    // время — по поясу поездки (если он известен), иначе по часам телефона
+    final shown = _tz.known ? _tz.tripTime(i.when) : i.when;
+    final tm = await showTimePicker(context: context, initialTime: TimeOfDay(hour: shown.hour, minute: shown.minute));
     if (tm == null) return;
     final hm = '${tm.hour.toString().padLeft(2, '0')}:${tm.minute.toString().padLeft(2, '0')}';
-    await _save(i.copyWith(day: d, time: hm, at: planAt(d, hm)));
+    var at = planAt(d, hm);
+    if (_tz.known) at -= (_tz.off - DateTime.fromMillisecondsSinceEpoch(at).timeZoneOffset.inSeconds) * 1000;
+    await _save(i.copyWith(day: d, time: hm, at: at));
   }
 
   Future<void> _editPlace(PlanItem i) async {
@@ -179,8 +190,10 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
         ),
         ListTile(
           leading: const Icon(Icons.schedule),
-          title: Text('${DateFormat('EEEE, d MMMM', lang).format(i.when)} · ${i.hm}'),
-          subtitle: Text(trf('По времени телефона ({0})', [tz])),
+          title: Text('${DateFormat('EEEE, d MMMM', lang).format(_tz.known ? _tz.tripTime(i.when) : i.when)} · ${planTimeLabels(i.when, _tz).$1}'),
+          subtitle: Text(_tz.differs(i.when)
+              ? [planTimeLabels(i.when, _tz).$2, trf('пояс поездки {0}', [_tz.name])].join(' · ')
+              : (_tz.known ? trf('По времени поездки ({0})', [_tz.name]) : trf('По времени телефона ({0})', [tz]))),
           onTap: ro ? null : () => _editWhen(i),
         ),
         ListTile(
@@ -235,10 +248,34 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
             subtitle: Text(tr('PDF или фото — получат все участники')),
             onTap: () => _addFile(i),
           ),
+        const Divider(),
+        SignupSection(b: widget.b, item: i, readOnly: ro),
         if (!ro && i.lat != null) ...[
           const Divider(),
           ListTile(leading: const Icon(Icons.flag_outlined), title: Text(tr('Сделать точкой сбора')), subtitle: Text(tr('Место и время — у всех на карте')), onTap: () => _makeMeeting(i)),
         ],
+        if (!ro)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Wrap(spacing: 8, children: [
+              FilterChip(
+                label: Text(tr('Это старт поездки')),
+                selected: _marks['start'] == i.id,
+                onSelected: (v) async {
+                  await App.read(context).org.setMarks(widget.b.trip.id, {..._marks, 'start': v ? i.id : ''});
+                  reload();
+                },
+              ),
+              FilterChip(
+                label: Text(tr('Это финиш')),
+                selected: _marks['finish'] == i.id,
+                onSelected: (v) async {
+                  await App.read(context).org.setMarks(widget.b.trip.id, {..._marks, 'finish': v ? i.id : ''});
+                  reload();
+                },
+              ),
+            ]),
+          ),
         const SizedBox(height: 40),
       ]),
     );

@@ -19,6 +19,9 @@
 //   POST /blob-have {t, dev, ids}          вложения получены (когда у всех — удаляются)
 //   POST /trip-finished {t, at}            поездка завершена (вложения живут ещё 8 дней)
 //   GET  /rates                            курсы валют ЕЦБ (кеш 12 ч)
+//   GET  /tz?lat&lng                       часовой пояс места {tz, off}
+//   GET  /weather?lat&lng                  прогноз по дням (open-meteo, кеш 3 ч)
+//   GET  /climate?lat&lng&from&to          «обычно в эти даты» (прошлый год, кеш 7 дней)
 //   PUT|GET /blob/<hash>/<id>              вложения (зашифрованы ключом поездки): пока не получили все,
 //                                          но не дольше 8 дней после завершения поездки (без завершения — 30 дней)
 //   GET  /tiles/z/x/y.png                  карта
@@ -418,6 +421,57 @@ async function getRates() {
   return ratesCache.data;
 }
 
+// Погода и часовой пояс (open-meteo, без ключей): телефоны не ходят на чужие сайты, сервер кеширует.
+const wxCache = new Map(); // ключ → {at, data}
+async function cached(key, ttl, fn) {
+  const c = wxCache.get(key);
+  if (c && Date.now() - c.at < ttl) return c.data;
+  const data = await fn();
+  if (data) {
+    wxCache.set(key, { at: Date.now(), data });
+    if (wxCache.size > 5000) wxCache.delete(wxCache.keys().next().value);
+  }
+  return data || (c && c.data) || null;
+}
+function coord(u) {
+  const lat = Number(u.searchParams.get('lat')), lng = Number(u.searchParams.get('lng'));
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  return [Math.round(lat * 100) / 100, Math.round(lng * 100) / 100];
+}
+async function getTz(lat, lng) {
+  return cached(`tz:${lat},${lng}`, 30 * 86400e3, async () => {
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&timezone=auto&forecast_days=1&daily=sunrise`);
+    if (!r.ok) return null;
+    const j = await r.json();
+    return { tz: j.timezone, off: j.utc_offset_seconds };
+  });
+}
+async function getWeather(lat, lng) {
+  return cached(`wx:${lat},${lng}`, 3 * 3600e3, async () => {
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&timezone=auto&forecast_days=16` +
+      '&daily=temperature_2m_min,temperature_2m_max,wind_speed_10m_max,precipitation_probability_max,weather_code');
+    if (!r.ok) return null;
+    const j = await r.json();
+    const d = j.daily || {};
+    return { tz: j.timezone, days: (d.time || []).map((t, i) => ({ d: t, min: d.temperature_2m_min[i], max: d.temperature_2m_max[i],
+      wind: d.wind_speed_10m_max[i], rain: d.precipitation_probability_max[i], code: d.weather_code[i] })) };
+  });
+}
+async function getClimate(lat, lng, from, to) {
+  const y = (s) => { const d = new Date(s); d.setFullYear(d.getFullYear() - 1); return d.toISOString().slice(0, 10); };
+  return cached(`cl:${lat},${lng},${from},${to}`, 7 * 86400e3, async () => {
+    const r = await fetch(`https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lng}&start_date=${y(from)}&end_date=${y(to)}` +
+      '&daily=temperature_2m_min,temperature_2m_max,wind_speed_10m_max,precipitation_sum&timezone=auto');
+    if (!r.ok) return null;
+    const d = (await r.json()).daily || {};
+    const mn = Math.round(Math.min(...d.temperature_2m_min)), mx = Math.round(Math.max(...d.temperature_2m_max));
+    const wind = Math.round(Math.max(...d.wind_speed_10m_max));
+    const rainy = (d.precipitation_sum || []).filter((x) => x > 1).length;
+    if (!Number.isFinite(mn)) return null;
+    return { min: mn, max: mx, wind, rainy, n: d.time.length };
+  });
+}
+
 function healthInfo() {
   return { ok: true, calls: Boolean(LK_KEY && LK_SECRET), push: Boolean(fcm), online: online.size, map: MAPTILER_KEY ? 'maptiler' : 'opentopomap', admin: true };
 }
@@ -483,6 +537,22 @@ const http = createServer(async (req, res) => {
     return json(200, { url: LK_URL, token: livekitToken({ room: `${b.t}-${b.room}`, id: b.id, name }) });
   }
   if (req.method === 'GET' && req.url === '/rates') return json(200, await getRates());
+  if (req.method === 'GET' && /^\/(tz|weather|climate)\?/.test(req.url)) {
+    if (!allow(`wx:${ip}`, 600)) return json(429, { error: 'too many' });
+    const u = new URL(req.url, 'http://x');
+    const c = coord(u);
+    if (!c) return json(400, { error: 'bad coords' });
+    try {
+      if (u.pathname === '/tz') { const r = await getTz(...c); return json(r ? 200 : 502, r || { error: 'no data' }); }
+      if (u.pathname === '/weather') { const r = await getWeather(...c); return json(r ? 200 : 502, r || { error: 'no data' }); }
+      const from = u.searchParams.get('from') || '', to = u.searchParams.get('to') || '';
+      if (!/^\d{4}-\d\d-\d\d$/.test(from) || !/^\d{4}-\d\d-\d\d$/.test(to)) return json(400, { error: 'bad dates' });
+      const cl = await getClimate(...c, from, to);
+      return json(cl ? 200 : 502, cl || { error: 'no data' });
+    } catch (e) {
+      return json(502, { error: String(e) });
+    }
+  }
   if (req.method === 'POST' && req.url === '/blob-have') {
     // телефон получил вложения (с сервера или рядом): когда получили все — удаляем
     const b = await readJson(req, 32768);

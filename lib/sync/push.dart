@@ -133,6 +133,21 @@ Future<void> showSosNotification({required String tripId, required String sosId,
   );
 }
 
+/// Простое уведомление о поездке (например, «Вы в списке на каяки»); нажатие открывает беседу.
+Future<void> showTripNotice({required String tripId, required String title, required String body}) async {
+  try {
+    await _local.show(
+      id: '$tripId$title'.hashCode & 0x7fffffff,
+      title: title,
+      body: body,
+      payload: tripId,
+      notificationDetails: NotificationDetails(
+        android: AndroidNotificationDetails(_msgChannel.id, _msgChannel.name, channelDescription: _msgChannel.description, importance: Importance.high, priority: Priority.high),
+      ),
+    );
+  } catch (_) {}
+}
+
 Future<void> cancelSosNotification(String sosId) => _local.cancel(id: 'sos$sosId'.hashCode & 0x7fffffff);
 
 /// Нажали на тревогу: данные из уведомления.

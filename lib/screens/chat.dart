@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
 import '../app_state.dart';
+import '../org/roles_ui.dart' show nameWithRole;
 import '../share/maps_link.dart';
 import '../share/share_in.dart' show addPlaceToTrip, addTextToTrip;
 import 'pack_list.dart' show parsePackLines, pastePackList;
@@ -57,6 +58,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
   bool _hideMedia = false;
   Set<String> _blocked = {}; // заблокированные телефоны
   bool _request = false; // личный чат ещё не принят
+  Roles? _roles; // гид и помощники — значок у имени
   final _text = TextEditingController();
   final _scroll = ScrollController();
 
@@ -103,6 +105,8 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
     final blocked = await repo.blockedDevices();
     final request = widget.b.trip.isDirect && await repo.isRequest(id);
     if (!mounted) return;
+    final roles = widget.b.trip.isTrip || widget.b.trip.isGroup ? await App.read(context).org.roles(id) : null;
+    if (!mounted) return;
     setState(() {
       _msgs = msgs;
       _byId = {for (final m in all) m.id: m};
@@ -117,6 +121,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
       _hideMedia = hide;
       _blocked = blocked;
       _request = request;
+      _roles = roles;
     });
     _loadDraft();
     final st = App.read(context);
@@ -1274,7 +1279,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
           ),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
             if (!mine && m.kind != MsgKind.expense)
-              Text(author?.name ?? '—', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: avatarColor(author?.name ?? ''))),
+              nameWithRole(author?.name ?? '—', _roles, author?.id, small: true, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: avatarColor(author?.name ?? ''))),
             if (m.replyTo != null) _quote(m, cs),
             body,
             _reactionRow(m, cs),

@@ -102,7 +102,7 @@ Future<PhotobookResult> publishPhotobook(AppState s, TripBundle b, FinishState s
 Future<void> confirmFinish(BuildContext context, TripBundle b) async {
   final s = App.read(context);
   if (!s.features.check(context, 'trip.finish')) return;
-  final organizer = await s.repo.isOrganizer(b.trip.id);
+  final organizer = await s.repo.isPrivileged(b.trip.id);
   final ex = await s.repo.expenses(b.trip.id);
   final trs = await s.repo.transfers(b.trip.id);
   final debts = settle(balances(b, ex, trs));
