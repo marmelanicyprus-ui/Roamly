@@ -5,7 +5,7 @@ name: iOS (без подписи)
 on:
   push:
     branches: [main]
-    paths-ignore: ['server/**', '*.md', 'admin_app/**', '.github/workflows/admin.yml', '.github/workflows/android.yml']
+    paths-ignore: ['server/**', '*.md', 'admin_app/**', '.github/workflows/admin.yml', '.github/workflows/android.yml', 'site/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
