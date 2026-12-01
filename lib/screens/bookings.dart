@@ -35,6 +35,33 @@ String bookingWhen(Booking b) {
   return b.end == null ? f(b.start!) : '${f(b.start!)} — ${f(b.end!)}';
 }
 
+/// Бронь из файла (PDF или фото): распознать на телефоне → проверить → файл всем в «Важное», бронь — в план на свою дату.
+Future<bool> addBookingFromFile(BuildContext context, TripBundle b, String path) async {
+  final s = App.read(context);
+  final messenger = ScaffoldMessenger.of(context);
+  messenger.showSnackBar(SnackBar(content: Text(tr('Читаю бронь…')), duration: const Duration(seconds: 2)));
+  final text = await recognizeText(path);
+  final g = parseBooking(text);
+  if (!context.mounted) return false;
+  final draft = Booking(
+    id: newId(),
+    kind: g.kind,
+    title: g.title.isEmpty ? bookingKindNames[g.kind]! : g.title,
+    start: g.start,
+    end: g.end,
+    place: g.place,
+    code: g.code,
+    authorId: b.me?.id,
+  );
+  final r = await Navigator.push<Booking>(context, MaterialPageRoute(builder: (_) => BookingEditScreen(b: b, initial: draft, recognized: text.trim().isNotEmpty)));
+  if (r == null) return false;
+  final ext = p.extension(path);
+  final mediaId = await s.media.addFile(b, path, '${r.title}$ext', mime: ext.toLowerCase() == '.pdf' ? 'application/pdf' : 'image/jpeg', channel: 1);
+  await s.repo.saveBooking(b.trip.id, r.withMedia(mediaId));
+  messenger.showSnackBar(SnackBar(content: Text(tr('Бронь в плане поездки и у всех в «Важном»'))));
+  return true;
+}
+
 class BookingsScreen extends StatefulWidget {
   const BookingsScreen({super.key, required this.b});
   final TripBundle b;
@@ -59,31 +86,10 @@ class _BookingsScreenState extends State<BookingsScreen> with RepoListener<Booki
   }
 
   Future<void> _add() async {
-    final s = App.read(context);
-    if (!s.features.check(context, 'bookings')) return;
+    if (!App.read(context).features.check(context, 'bookings')) return;
     final path = await pickDocFile(context);
     if (path == null || !mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.showSnackBar(SnackBar(content: Text(tr('Читаю бронь…')), duration: Duration(seconds: 2)));
-    final text = await recognizeText(path);
-    final g = parseBooking(text);
-    if (!mounted) return;
-    final draft = Booking(
-      id: newId(),
-      kind: g.kind,
-      title: g.title.isEmpty ? bookingKindNames[g.kind]! : g.title,
-      start: g.start,
-      end: g.end,
-      place: g.place,
-      code: g.code,
-      authorId: widget.b.me?.id,
-    );
-    final r = await Navigator.push<Booking>(context, MaterialPageRoute(builder: (_) => BookingEditScreen(b: widget.b, initial: draft, recognized: text.trim().isNotEmpty)));
-    if (r == null) return;
-    // файл — в «Важное» всем (без интернета тоже: рядом по Wi‑Fi), бронь ссылается на него
-    final ext = p.extension(path);
-    final mediaId = await s.media.addFile(widget.b, path, '${r.title}$ext', mime: ext.toLowerCase() == '.pdf' ? 'application/pdf' : 'image/jpeg', channel: 1);
-    await repo.saveBooking(widget.b.trip.id, r.withMedia(mediaId));
+    await addBookingFromFile(context, widget.b, path);
   }
 
   Future<void> _open(Booking b) async {

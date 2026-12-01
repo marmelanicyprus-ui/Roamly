@@ -13,6 +13,7 @@ import 'i18n.dart';
 import 'calls/call_screen.dart';
 import 'data.dart';
 import 'invite_code.dart';
+import 'share/share_in.dart';
 import 'sync/push.dart';
 import 'screens/home.dart';
 import 'screens/join.dart';
@@ -44,6 +45,7 @@ class RoamlyApp extends StatefulWidget {
 class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
   StreamSubscription<Uri>? _links;
   InvitePayload? _pending; // ссылка пришла до ввода имени
+  StreamSubscription? _shareIn;
 
   @override
   void initState() {
@@ -77,6 +79,13 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
       pendingInvite.value = null;
       _pending = p;
       _openPending();
+    });
+    // «Поделиться → Roamly Rest» из почты, браузера, приложений авиакомпаний
+    _shareIn = listenShareIn((sh) {
+      if (App.read(context).myName.isEmpty) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => ShareInScreen(shared: sh)));
+      });
     });
     _links = AppLinks().uriLinkStream.listen((uri) {
       final p = parseInvite(uri.toString());
@@ -224,6 +233,7 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _links?.cancel();
+    _shareIn?.cancel();
     super.dispose();
   }
 

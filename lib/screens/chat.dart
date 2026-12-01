@@ -10,6 +10,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
 import '../app_state.dart';
+import '../share/maps_link.dart';
+import '../share/share_in.dart' show addPlaceToTrip;
 import '../calls/call_screen.dart';
 import '../data.dart';
 import '../features.dart';
@@ -1199,6 +1201,29 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
       body = _pollBody(poll, cs);
     } else {
       body = _richText(m.text, cs);
+      final link = findMapsLink(m.text);
+      // ссылка на место (Google Maps и др.) — сразу в план поездки или на карту
+      if (link != null && widget.b.trip.isTrip) {
+        body = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          body,
+          const SizedBox(height: 4),
+          ActionChip(
+            visualDensity: VisualDensity.compact,
+            avatar: const Icon(Icons.add_location_alt_outlined, size: 18),
+            label: Text(tr('В план / на карту')),
+            onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
+              final place = await resolveMapsLink(link);
+              if (!mounted) return;
+              if (place == null) {
+                messenger.showSnackBar(SnackBar(content: Text(tr('Координаты из ссылки не получились (короткой ссылке нужен интернет)'))));
+                return;
+              }
+              await addPlaceToTrip(context, widget.b, place);
+            },
+          ),
+        ]);
+      }
     }
     final showAvatar = !mine && !widget.b.trip.isDirect && !widget.b.trip.isNotes;
     final bubble = GestureDetector(

@@ -45,6 +45,8 @@
 
 ## Сделано
 
+- 1.0.6 — всё в наш календарь (план поездки): «Поделиться → Roamly Rest» (Android, `receive_sharing_intent`, intent-filter SEND/SEND_MULTIPLE для PDF, фото и текста в CI; `lib/share/share_in.dart`: экран «Добавить в поездку» → PDF/фото = бронь через `addBookingFromFile` (распознавание, файл в «Важное», бронь в плане на свою дату), ссылка на карту = пункт плана с точкой (`addPlaceToTrip`) или метка до конца поездки, текст = пункт плана или сообщение); ссылки Google Maps/Apple/OSM в чате — кнопка «В план / на карту» (`lib/share/maps_link.dart`: `findMapsLink`, `parseMapsLink` — !3d!4d, q=, @, OSM; короткие maps.app.goo.gl — `resolveMapsLink` по переадресации, нужен интернет). На iPhone «Поделиться» пока нет (нужно расширение Share Extension).
+
 - 1.0.5 — новое название **Roamly Rest** [Решено 01.12.2026] (было «Roamly offline»): на телефоне, в iPhone, в текстах, на сайте и сервере; id пакета `com.roamlyoffline.roamly` не меняется (иначе не обновится поверх).
 
 - 1.0.4 — приложение и админка ходят на `api.roamly.rest` (`serverHost`); sslip-адрес оставлен для старых версий. Сайт roamly.rest работает (проверено 01.12.2026).
