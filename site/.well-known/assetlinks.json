@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "com.roamlyoffline.roamly",
+    "sha256_cert_fingerprints": ["D5:85:76:31:06:F7:8C:3F:79:45:3E:6A:42:E5:35:A6:A6:A9:08:B6:33:90:9B:FE:19:11:5F:93:E7:99:50:6E"]
+  }
+}]

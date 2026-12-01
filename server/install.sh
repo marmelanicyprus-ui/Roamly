@@ -23,6 +23,8 @@ mkdir -p data secrets
 
 IP=$(curl -4 -fsS https://api.ipify.org || hostname -I | awk '{print $1}')
 DOMAIN="${IP//./-}.sslip.io"
+# свой домен (DNS: A api → IP сервера); сертификат Caddy получит сам
+API_DOMAIN="${ROAMLY_API_DOMAIN:-api.roamly.rest}"
 
 if [ ! -f .env ]; then
   echo
@@ -51,7 +53,7 @@ if ! grep -q '^MAPTILER_KEY=' .env; then
   fi
   echo "MAPTILER_KEY=$MT_KEY" >> .env
 fi
-echo "DOMAIN=$DOMAIN" > compose.env
+echo "DOMAIN=$DOMAIN, $API_DOMAIN" > compose.env
 
 if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; fi
 

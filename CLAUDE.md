@@ -9,7 +9,7 @@
   Метки в ТЗ: **[Решено]** — решение Александра, **[Предложение]** — ждёт подтверждения.
 - **Макеты экранов (светлая и тёмная тема, 15 экранов):** https://claude.ai/artifact/DoQpY6ZataGsLm9QGzGcx1
 - **APK для теста (всегда последняя сборка):** https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk
-- **Сервер-«почта»:** RackNerd VPS (2 vCPU, 2.5 ГБ, Страсбург, 33,97 $/год), IP 88.218.76.167, адрес `https://88-218-76-167.sslip.io` (свой домен пока не куплен). Код — `server/` (Node 22, ws, node:sqlite, Caddy в Docker). Установка/обновление на сервере: `bash <(curl -fsSL https://raw.githubusercontent.com/marmelanicyprus-ui/Roamly/main/server/install.sh)`; ключи LiveKit вводит Александр в консоли, в чат не передаются. Проверка: `/health`.
+- **Сервер-«почта»:** RackNerd VPS (2 vCPU, 2.5 ГБ, Страсбург, 33,97 $/год), IP 88.218.76.167, адрес `https://88-218-76-167.sslip.io` (домен roamly.rest куплен 01.12.2026: сайт и приглашения — roamly.rest (GitHub Pages), сервер также на api.roamly.rest). Код — `server/` (Node 22, ws, node:sqlite, Caddy в Docker). Установка/обновление на сервере: `bash <(curl -fsSL https://raw.githubusercontent.com/marmelanicyprus-ui/Roamly/main/server/install.sh)`; ключи LiveKit вводит Александр в консоли, в чат не передаются. Проверка: `/health`.
 - **LiveKit Cloud:** проект Roamly, регион EU (Frankfurt), `wss://roamly-4v5w8ej5.livekit.cloud`. API Key/Secret — только в `/opt/roamly/server/.env` на сервере.
 - **Загрузка кода в GitHub:** обычный `git push` в `main` (GitHub подключён к Claude 26.11.2026). Токены в чате не использовать.
 - **Список замечаний:** `docs/fixes-0.9.md` — всё сделано в 0.11.0.
@@ -44,6 +44,8 @@
 - `test/` — автотесты (`flutter test`), запускаются в CI перед сборкой.
 
 ## Сделано
+
+- 1.0.3 — свой домен roamly.rest: сайт на GitHub Pages из папки `site/` (`.github/workflows/pages.yml`: главная `index.html`, страница-приглашение `j.html` — копия страницы сервера, `.well-known/assetlinks.json` с отпечатком тестового ключа подписи, `CNAME`); ссылки-приглашения теперь `https://roamly.rest/j#…` (`inviteWebBase`), на Android открывают приложение сразу (intent-filter autoVerify `https://roamly.rest/j` в CI); сервер отвечает и на `api.roamly.rest` (install.sh: `DOMAIN=<sslip>, api.roamly.rest`), приложение пока ходит на sslip-адрес. DNS у регистратора: A @ → 185.199.108–111.153 (GitHub Pages), A api → 88.218.76.167. Pages включается в настройках репозитория (Source: GitHub Actions, Custom domain roamly.rest).
 
 - 1.0.2 — приглашения ссылкой: страница сервера `GET /j#<код>` (код после «#» на сервер не уходит; кнопка «Открыть приглашение» — `intent://` на Android с запасной ссылкой на APK, `roamly://` на iPhone; ссылки на установку); `buildInviteWebLink`/`webLinkFor` в `invite_code.dart`, `parseInvite` понимает и `roamly://join?d=`, и `https://…/j#…`, и ссылку внутри текста; «Отправить ссылку» на экране «Пригласить» (поездка и группа, можно заранее), «Пригласить в Roamly» из контактов — тоже ссылкой; системное «Поделиться» (`shareInvite`); «Вставить ссылку-приглашение» в сканере; на первом экране приглашение из буфера обмена подхватывается само и открывается после ввода имени (`pendingInvite`). Нужно обновить сервер.
 

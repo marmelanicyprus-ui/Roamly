@@ -35,7 +35,7 @@ String buildInviteLink(TripBundle b, {bool asChild = false}) {
 
 /// Адрес страницы-приглашения: её можно отправить в любом мессенджере (roamly:// там не нажимается).
 /// Код — после «#», на сервер он не уходит.
-const inviteWebBase = 'https://88-218-76-167.sslip.io/j#';
+const inviteWebBase = 'https://roamly.rest/j#';
 
 /// Ссылка-приглашение для отправки в мессенджере/SMS.
 String buildInviteWebLink(TripBundle b, {bool asChild = false}) => webLinkFor(buildInviteLink(b, asChild: asChild));
