@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F766E"/>
+      <stop offset="100%" stop-color="#115E59"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#bg)"/>
+  <!-- Main Sail -->
+  <path d="M33 12 L33 41 L16 41 Z" fill="#FFFFFF"/>
+  <!-- Jib Sail -->
+  <path d="M36 18 L48 41 L36 41 Z" fill="#99F6E4"/>
+  <!-- Hull -->
+  <path d="M13 44 L51 44 L46 51 C45 52.3 43.5 53 42 53 L22 53 C20.5 53 19 52.3 18 51 Z" fill="#FFFFFF"/>
+  <!-- Subtle offline/mesh wave -->
+  <path d="M22 14 C25 11 29 11 32 14" stroke="#5EEAD4" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+</svg>

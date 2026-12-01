@@ -1,25 +1,186 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Приглашение в Roamly Rest</title>
-<meta property="og:title" content="Приглашение в Roamly Rest"><meta property="og:description" content="Поездка, группа или чат — работает даже без интернета">
-<style>body{font-family:system-ui,-apple-system,Roboto,sans-serif;margin:0;background:#f4f7f6;color:#10201e}
-.c{max-width:440px;margin:0 auto;padding:28px 20px}h1{font-size:22px;margin:8px 0}p{color:#4a5a58;line-height:1.45}
-a.b{display:block;text-align:center;padding:15px;border-radius:14px;margin:12px 0;text-decoration:none;font-weight:600;font-size:17px}
-.p{background:#0F766E;color:#fff}.s{background:#fff;color:#0F766E;border:2px solid #0F766E}.n{font-size:13px;color:#6b7a78}
-.step{font-weight:600;margin-top:22px}@media(prefers-color-scheme:dark){body{background:#0e1514;color:#e6efed}p{color:#a9b8b5}.s{background:#0e1514;color:#2BB3A3;border-color:#2BB3A3}.p{background:#2BB3A3;color:#06201c}}</style></head>
-<body><div class="c"><div style="font-size:44px">⛵</div><h1 id="t">Вас приглашают в Roamly Rest</h1>
-<p id="d">Поездки, группы и чаты — сообщения, звонки, траты и карта. Рядом работает даже без интернета.</p>
-<div class="step">Уже есть Roamly?</div><a class="b p" id="open" href="#">Открыть приглашение</a>
-<div class="step">Ещё нет приложения?</div>
-<a class="b s" id="and" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk">Скачать для Android</a>
-<a class="b s" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-ios-unsigned.ipa">iPhone (тестовая версия)</a>
-<p class="n">После установки вернитесь на эту страницу и нажмите «Открыть приглашение». Или откройте Roamly → «Есть приглашение» — ссылка вставится сама, если вы её скопировали.</p>
-<p class="n" id="bad" style="display:none;color:#b42318">В ссылке нет кода приглашения — попросите прислать её ещё раз.</p></div>
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Приглашение в Roamly Rest</title>
+  <meta property="og:title" content="Приглашение в Roamly Rest">
+  <meta property="og:description" content="Поездка, группа или чат — работает даже без интернета">
+  <meta property="og:image" content="https://roamly.rest/og.png">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <style>
+    :root {
+      --bg: #F4F7F6;
+      --fg: #10201E;
+      --mut: #495B58;
+      --card: #FFFFFF;
+      --acc: #0F766E;
+      --acc-hover: #115E59;
+      --on-acc: #FFFFFF;
+      --line: #DCE5E3;
+      --err-bg: #FEF2F2;
+      --err-fg: #B42318;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0E1514;
+        --fg: #E6EFED;
+        --mut: #9FB0AD;
+        --card: #16211F;
+        --acc: #2BB3A3;
+        --acc-hover: #38C9B8;
+        --on-acc: #05201C;
+        --line: #23322F;
+        --err-bg: rgba(180, 35, 24, 0.16);
+        --err-fg: #FCA5A5;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.5;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px 16px;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      padding: 28px 22px;
+      box-shadow: 0 14px 34px -12px rgba(16, 32, 30, 0.12);
+    }
+    .logo-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+    .brand-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--fg);
+      font-weight: 750;
+      font-size: 16px;
+    }
+    .brand-link svg { width: 34px; height: 34px; }
+    h1 {
+      font-size: 23px;
+      line-height: 1.25;
+      margin: 6px 0 10px;
+      letter-spacing: -0.02em;
+    }
+    p {
+      color: var(--mut);
+      margin: 0 0 14px;
+      font-size: 15px;
+    }
+    .step {
+      font-weight: 650;
+      font-size: 14px;
+      margin-top: 22px;
+      margin-bottom: 8px;
+      color: var(--fg);
+    }
+    a.b {
+      display: block;
+      text-align: center;
+      padding: 15px 16px;
+      border-radius: 14px;
+      margin: 10px 0;
+      text-decoration: none;
+      font-weight: 650;
+      font-size: 16px;
+      transition: transform .1s, background .15s;
+    }
+    a.b:active { transform: scale(0.985); }
+    .p {
+      background: var(--acc);
+      color: var(--on-acc);
+    }
+    .p:hover { background: var(--acc-hover); }
+    .s {
+      background: transparent;
+      color: var(--acc);
+      border: 2px solid var(--acc);
+    }
+    .n {
+      font-size: 13px;
+      color: var(--mut);
+      line-height: 1.45;
+      margin-top: 12px;
+    }
+    .err {
+      display: none;
+      background: var(--err-bg);
+      color: var(--err-fg);
+      padding: 12px 14px;
+      border-radius: 12px;
+      font-size: 14px;
+      font-weight: 500;
+      margin-top: 14px;
+    }
+  </style>
+</head>
+<body>
+<div class="card">
+  <div class="logo-row">
+    <a class="brand-link" href="index.html">
+      <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect width="64" height="64" rx="16" fill="var(--acc)"/>
+        <path d="M33 12L33 41L16 41Z" fill="#FFFFFF"/>
+        <path d="M36 18L48 41L36 41Z" fill="#99F6E4"/>
+        <path d="M13 44H51L46 51C45 52.3 43.5 53 42 53H22C20.5 53 19 52.3 18 51L13 44Z" fill="#FFFFFF"/>
+      </svg>
+      <span>Roamly Rest</span>
+    </a>
+  </div>
+
+  <h1 id="t">Вас приглашают в Roamly Rest</h1>
+  <p id="d">Поездки, группы и чаты — сообщения, звонки, траты и карта. Рядом работает даже без интернета.</p>
+
+  <div id="has-code">
+    <div class="step">Уже есть Roamly?</div>
+    <a class="b p" id="open" href="#">Открыть приглашение</a>
+  </div>
+
+  <div class="step">Ещё нет приложения?</div>
+  <a class="b s" id="and" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk">Скачать для Android</a>
+  <a class="b s" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-ios-unsigned.ipa">iPhone — тестовая версия</a>
+
+  <p class="n">После установки вернитесь на эту страницу и нажмите «Открыть приглашение». Или откройте Roamly → «Есть приглашение» — ссылка вставится сама, если вы её скопировали.</p>
+  <div class="err" id="bad">В ссылке нет кода приглашения — попросите прислать её ещё раз.</div>
+</div>
+
 <script>
-var d=location.hash.slice(1);var app='roamly://join?d='+d;
-if(!d){document.getElementById('bad').style.display='block';document.getElementById('open').style.display='none'}
-try{var j=JSON.parse(decodeURIComponent(escape(atob(d.replace(/-/g,'+').replace(/_/g,'/')))));var n=j.t[1],k=j.k||0;
-document.getElementById('t').textContent=(k==2?'Приглашение в группу «':k==1?'Приглашение в чат «':'Приглашение в поездку «')+n+'»';
-document.title=document.getElementById('t').textContent}catch(e){}
-var ua=navigator.userAgent;var o=document.getElementById('open');
-if(/Android/i.test(ua)){o.href='intent://join?d='+d+'#Intent;scheme=roamly;package=com.roamlyoffline.roamly;S.browser_fallback_url='+encodeURIComponent(document.getElementById('and').href)+';end'}else{o.href=app}
-</script></body></html>
+var d = location.hash.slice(1);
+var app = 'roamly://join?d=' + d;
+if (!d) {
+  document.getElementById('bad').style.display = 'block';
+  document.getElementById('has-code').style.display = 'none';
+}
+try {
+  var j = JSON.parse(decodeURIComponent(escape(atob(d.replace(/-/g, '+').replace(/_/g, '/')))));
+  var n = j.t[1], k = j.k || 0;
+  document.getElementById('t').textContent = (k == 2 ? 'Приглашение в группу «' : k == 1 ? 'Приглашение в чат «' : 'Приглашение в поездку «') + n + '»';
+  document.title = document.getElementById('t').textContent;
+} catch (e) {}
+var ua = navigator.userAgent;
+var o = document.getElementById('open');
+if (/Android/i.test(ua)) {
+  o.href = 'intent://join?d=' + d + '#Intent;scheme=roamly;package=com.roamlyoffline.roamly;S.browser_fallback_url=' + encodeURIComponent(document.getElementById('and').href) + ';end';
+} else {
+  o.href = app;
+}
+</script>
+</body>
+</html>

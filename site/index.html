@@ -1,53 +1,1469 @@
 <!doctype html>
 <html lang="ru">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Roamly Rest — поездки без интернета</title>
-<meta name="description" content="Поездки, группы и чаты: сообщения, звонки, общие траты, карта и SOS. Рядом работает даже без интернета.">
-<meta property="og:title" content="Roamly Rest">
-<meta property="og:description" content="Поездки, группы и чаты — работает даже без интернета">
-<style>
-:root{--bg:#f4f7f6;--fg:#10201e;--mut:#4a5a58;--card:#fff;--acc:#0F766E;--on:#fff;--line:#dfe7e5}
-@media(prefers-color-scheme:dark){:root{--bg:#0e1514;--fg:#e6efed;--mut:#a9b8b5;--card:#16201e;--acc:#2BB3A3;--on:#06201c;--line:#24302e}}
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Roboto,sans-serif;background:var(--bg);color:var(--fg);line-height:1.5}
-.w{max-width:760px;margin:0 auto;padding:32px 16px 48px}
-h1{font-size:34px;line-height:1.15;margin:12px 0 8px}h2{font-size:20px;margin:36px 0 12px}
-p{color:var(--mut);margin:0 0 12px}
-.btns{display:flex;flex-wrap:wrap;gap:10px;margin:20px 0}
-a.b{flex:1 1 220px;text-align:center;padding:15px 18px;border-radius:14px;text-decoration:none;font-weight:600}
-.p{background:var(--acc);color:var(--on)}.s{border:2px solid var(--acc);color:var(--acc)}
-.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
-.c{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px}
-.c b{display:block;margin-bottom:4px}.c span{color:var(--mut);font-size:14px}
-.n{font-size:13px;color:var(--mut)}footer{margin-top:40px;font-size:13px;color:var(--mut)}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title data-i18n="meta_title">Roamly Rest — чат, карта и общие траты для поездки без интернета</title>
+  <meta name="description" data-i18n-content="meta_desc" content="Приложение для поездок компаний, семей и групп с гидом. Чат, звонки, общие траты, карта, план и SOS работают рядом без интернета и роуминга.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://roamly.rest/">
+  <meta property="og:title" content="Roamly Rest — отдыхайте вместе, даже без интернета">
+  <meta property="og:description" content="Чат, карта, общие траты и SOS для поездок компаний и семей — работает рядом без интернета и без аккаунтов.">
+  <meta property="og:image" content="https://roamly.rest/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <style>
+    :root {
+      --bg: #F4F7F6;
+      --bg-alt: #E9F0EE;
+      --fg: #10201E;
+      --mut: #495B58;
+      --card: #FFFFFF;
+      --acc: #0F766E;
+      --acc-hover: #115E59;
+      --acc-soft: rgba(15, 118, 110, 0.10);
+      --on-acc: #FFFFFF;
+      --line: #DCE5E3;
+      --shadow: 0 12px 32px -12px rgba(16, 32, 30, 0.10);
+      --phone-bezel: #162422;
+      --phone-screen: #F8FAF9;
+      --bad-bg: #FEF2F2;
+      --bad-fg: #B42318;
+      --good-bg: #ECFDF5;
+      --good-fg: #065F46;
+      --radius: 20px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0E1514;
+        --bg-alt: #131D1B;
+        --fg: #E6EFED;
+        --mut: #9FB0AD;
+        --card: #16211F;
+        --acc: #2BB3A3;
+        --acc-hover: #38C9B8;
+        --acc-soft: rgba(43, 179, 163, 0.15);
+        --on-acc: #05201C;
+        --line: #23322F;
+        --shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.5);
+        --phone-bezel: #080C0B;
+        --phone-screen: #121B19;
+        --bad-bg: rgba(180, 35, 24, 0.16);
+        --bad-fg: #FCA5A5;
+        --good-bg: rgba(16, 185, 129, 0.14);
+        --good-fg: #6EE7B7;
+      }
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.52;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--acc); text-decoration: none; }
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Header */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: color-mix(in srgb, var(--bg) 88%, transparent);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--line);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 62px;
+      gap: 12px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 19px;
+      color: var(--fg);
+      letter-spacing: -0.02em;
+    }
+    .brand svg { width: 32px; height: 32px; flex-shrink: 0; }
+    .nav-right {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 14px;
+      font-weight: 500;
+    }
+    .nav-links a { color: var(--mut); }
+    .nav-links a:hover { color: var(--fg); }
+    .lang-switch {
+      display: inline-flex;
+      background: var(--bg-alt);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 3px;
+    }
+    .lang-btn {
+      border: 0;
+      background: transparent;
+      color: var(--mut);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .lang-btn.active {
+      background: var(--acc);
+      color: var(--on-acc);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 42px 0 56px;
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 40px;
+      align-items: center;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--acc-soft);
+      color: var(--acc);
+      font-weight: 700;
+      font-size: 13px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      margin-bottom: 16px;
+    }
+    .badge-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--acc);
+    }
+    h1 {
+      font-size: clamp(30px, 4.6vw, 48px);
+      line-height: 1.1;
+      letter-spacing: -0.03em;
+      margin: 0 0 16px;
+    }
+    .hero-sub {
+      font-size: clamp(16px, 2.1vw, 18.5px);
+      color: var(--mut);
+      margin: 0 0 26px;
+      max-width: 540px;
+    }
+
+    /* Smart Primary CTA */
+    .cta-box { max-width: 440px; }
+    .btn-hero {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      width: 100%;
+      padding: 18px 24px;
+      border-radius: 16px;
+      background: var(--acc);
+      color: var(--on-acc);
+      font-weight: 750;
+      font-size: 17px;
+      border: 0;
+      cursor: pointer;
+      box-shadow: 0 12px 26px -8px color-mix(in srgb, var(--acc) 60%, transparent);
+      transition: transform .12s, background .15s;
+    }
+    .btn-hero:hover { background: var(--acc-hover); }
+    .btn-hero:active { transform: scale(0.985); }
+    .cta-subrow {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+      font-size: 13px;
+      color: var(--mut);
+    }
+    .alt-os-link {
+      color: var(--acc);
+      font-weight: 600;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      cursor: pointer;
+    }
+    .trust-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 18px;
+      margin-top: 24px;
+      padding-top: 20px;
+      border-top: 1px solid var(--line);
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--mut);
+    }
+
+    /* Interactive Demo Phone */
+    .demo-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+    }
+    .phone {
+      width: 316px;
+      background: var(--phone-bezel);
+      border-radius: 42px;
+      padding: 12px;
+      box-shadow: 0 24px 54px -14px rgba(0, 0, 0, 0.30);
+      border: 2px solid rgba(255,255,255,0.08);
+    }
+    .phone-screen {
+      background: var(--phone-screen);
+      border-radius: 31px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .phone-notch {
+      width: 108px;
+      height: 19px;
+      background: var(--phone-bezel);
+      margin: 0 auto;
+      border-bottom-left-radius: 14px;
+      border-bottom-right-radius: 14px;
+    }
+    .app-statusbar {
+      display: flex;
+      justify-content: space-between;
+      padding: 2px 18px 6px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--mut);
+    }
+    .app-top {
+      padding: 8px 16px 12px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .app-trip { font-weight: 750; font-size: 14.5px; }
+    .app-mesh {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--acc);
+      background: var(--acc-soft);
+      padding: 3px 8px;
+      border-radius: 999px;
+    }
+    .app-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 3px;
+      padding: 7px 10px;
+      background: var(--bg-alt);
+    }
+    .app-tab {
+      border: 0;
+      background: transparent;
+      color: var(--mut);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 6px 2px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .app-tab.active {
+      background: var(--card);
+      color: var(--fg);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+    }
+    .app-body {
+      padding: 13px;
+      min-height: 290px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      font-size: 13px;
+    }
+    .msg {
+      background: var(--card);
+      border: 1px solid var(--line);
+      padding: 9px 11px;
+      border-radius: 14px;
+      max-width: 90%;
+    }
+    .msg.pinned {
+      border-color: var(--acc);
+      background: var(--acc-soft);
+    }
+    .msg b { display: block; font-size: 11px; color: var(--acc); margin-bottom: 2px; }
+    .msg.mine {
+      align-self: flex-end;
+      background: var(--acc);
+      color: var(--on-acc);
+      border-color: var(--acc);
+    }
+    .msg.mine b { color: var(--on-acc); opacity: 0.85; }
+    .stat-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--card);
+      border: 1px solid var(--line);
+      padding: 10px 12px;
+      border-radius: 12px;
+    }
+    .radar-box {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 13px;
+      text-align: center;
+    }
+    .demo-caption {
+      font-size: 12.5px;
+      color: var(--mut);
+      text-align: center;
+    }
+
+    /* Sections */
+    section { padding: 52px 0; }
+    .section-head {
+      max-width: 660px;
+      margin-bottom: 28px;
+    }
+    h2 {
+      font-size: clamp(24px, 3.6vw, 34px);
+      line-height: 1.18;
+      letter-spacing: -0.02em;
+      margin: 0 0 10px;
+    }
+    .section-head p {
+      color: var(--mut);
+      margin: 0;
+      font-size: 16px;
+    }
+
+    /* Pain -> Solution Cards */
+    .pain-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+    .pain-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: var(--shadow);
+    }
+    .pain-tag {
+      font-size: 12px;
+      font-weight: 750;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+      color: var(--acc);
+    }
+    .pain-before {
+      background: var(--bad-bg);
+      color: var(--bad-fg);
+      padding: 10px 12px;
+      border-radius: 12px;
+      font-size: 13.5px;
+    }
+    .pain-after {
+      background: var(--good-bg);
+      color: var(--good-fg);
+      padding: 11px 12px;
+      border-radius: 12px;
+      font-size: 14px;
+      font-weight: 500;
+      flex: 1;
+    }
+
+    /* Audience Segments with Photography */
+    .seg-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+    }
+    .seg-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      box-shadow: var(--shadow);
+    }
+    .seg-media {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+      display: block;
+      background: var(--bg-alt);
+    }
+    .seg-body {
+      padding: 20px 22px 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+      flex: 1;
+    }
+    .seg-card h3 { margin: 0 0 8px; font-size: 18px; }
+    .seg-card p { margin: 0; color: var(--mut); font-size: 14.5px; }
+    .seg-link {
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--acc);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    /* Visual Showcase Banner */
+    .split-showcase {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      overflow: hidden;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      align-items: center;
+      box-shadow: var(--shadow);
+    }
+    .split-showcase img {
+      width: 100%;
+      height: 100%;
+      min-height: 260px;
+      max-height: 360px;
+      object-fit: cover;
+      display: block;
+    }
+    .split-showcase-text {
+      padding: 30px 32px;
+    }
+    .split-showcase-text h3 {
+      margin: 8px 0 10px;
+      font-size: clamp(20px, 2.8vw, 26px);
+      line-height: 1.22;
+    }
+    .split-showcase-text p {
+      margin: 0 0 18px;
+      color: var(--mut);
+      font-size: 15px;
+    }
+
+    /* Trust / Objections Block */
+    .trust-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+    .trust-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 22px;
+    }
+    .trust-card h3 { margin: 10px 0 6px; font-size: 17px; }
+    .trust-card p { margin: 0; color: var(--mut); font-size: 14px; }
+
+    /* Compact All 11 Features */
+    .feat-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+      gap: 12px;
+    }
+    .feat-item {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 16px 18px;
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+    }
+    .feat-ico {
+      font-size: 20px;
+      line-height: 1.2;
+      flex-shrink: 0;
+    }
+    .feat-item strong {
+      display: block;
+      font-size: 15.5px;
+      margin-bottom: 3px;
+    }
+    .feat-item span {
+      font-size: 13.5px;
+      color: var(--mut);
+      display: block;
+    }
+
+    /* Pricing */
+    .pricing-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+      max-width: 760px;
+    }
+    .price-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 24px;
+    }
+    .price-card.featured { border: 2px solid var(--acc); }
+    .price-val { font-size: 26px; font-weight: 800; margin: 6px 0 12px; }
+    .price-ul {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 14px;
+      color: var(--mut);
+    }
+    .price-ul li::before { content: "✓ "; color: var(--acc); font-weight: 700; }
+
+    /* Bottom Banner CTA */
+    .bottom-cta {
+      background: var(--acc);
+      color: var(--on-acc);
+      border-radius: 26px;
+      padding: 36px 28px;
+      text-align: center;
+      margin: 24px 0 16px;
+    }
+    .bottom-cta h2 { color: var(--on-acc); margin-bottom: 10px; }
+    .bottom-cta p {
+      color: var(--on-acc);
+      opacity: 0.9;
+      max-width: 560px;
+      margin: 0 auto 22px;
+    }
+    .btn-white {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      background: #FFFFFF;
+      color: #0F766E;
+      font-weight: 800;
+      font-size: 16.5px;
+      padding: 16px 28px;
+      border-radius: 15px;
+      border: 0;
+      cursor: pointer;
+    }
+
+    /* Modal after download click */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(0, 0, 0, 0.58);
+      backdrop-filter: blur(4px);
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--card);
+      color: var(--fg);
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      max-width: 440px;
+      width: 100%;
+      padding: 26px 22px;
+      position: relative;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.35);
+    }
+    .modal-close {
+      position: absolute;
+      top: 16px;
+      right: 16px;
+      border: 0;
+      background: var(--bg-alt);
+      color: var(--fg);
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      font-size: 18px;
+      cursor: pointer;
+    }
+    .modal h3 { margin: 0 0 10px; font-size: 21px; }
+    .step-list {
+      margin: 14px 0 18px;
+      padding-left: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 14.5px;
+      color: var(--mut);
+    }
+    .step-list strong { color: var(--fg); }
+
+    /* Sticky Mobile Bar */
+    .sticky-bar {
+      display: none;
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      z-index: 45;
+      background: color-mix(in srgb, var(--card) 94%, transparent);
+      backdrop-filter: blur(10px);
+      border-top: 1px solid var(--line);
+      padding: 10px 16px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .sticky-bar.visible { display: flex; }
+    .sticky-btn {
+      background: var(--acc);
+      color: var(--on-acc);
+      font-weight: 750;
+      font-size: 14px;
+      padding: 10px 16px;
+      border-radius: 12px;
+      white-space: nowrap;
+    }
+
+    footer {
+      border-top: 1px solid var(--line);
+      padding: 28px 0 76px;
+      font-size: 13.5px;
+      color: var(--mut);
+    }
+    .foot-inner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .foot-links { display: flex; gap: 18px; }
+    .foot-links a { color: var(--mut); }
+
+    a:focus-visible, button:focus-visible {
+      outline: 3px solid var(--acc);
+      outline-offset: 3px;
+    }
+    @media (max-width: 860px) {
+      .hero { grid-template-columns: 1fr; padding: 28px 0 40px; gap: 32px; }
+      .nav-links { display: none; }
+      .pain-grid, .seg-grid, .trust-grid, .pricing-grid, .split-showcase { grid-template-columns: 1fr; }
+      .split-showcase-text { padding: 22px 20px; }
+    }
+    @media (min-width: 861px) {
+      .sticky-bar.visible { display: none; }
+      footer { padding-bottom: 40px; }
+    }
+    @media (min-width: 1400px) {
+      body { font-size: 18px; }
+      .container { max-width: 1220px; }
+      .btn-hero, .app-tab, .lang-btn, .modal-close { padding-top: 16px; padding-bottom: 16px; }
+    }
+  </style>
 </head>
 <body>
-<div class="w">
-  <div style="font-size:48px">⛵</div>
-  <h1>Roamly Rest</h1>
-  <p>Приложение для поездок с семьёй, друзьями и гидом. Чат, звонки, общие траты, план, карта и SOS — а рядом всё работает даже без интернета и в роуминге.</p>
-  <div class="btns">
-    <a class="b p" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk">Скачать для Android</a>
-    <a class="b s" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-ios-unsigned.ipa">iPhone (тестовая версия)</a>
+
+<header>
+  <div class="container nav">
+    <a class="brand" href="#">
+      <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect width="64" height="64" rx="16" fill="var(--acc)"/>
+        <path d="M33 12L33 41L16 41Z" fill="#FFFFFF"/>
+        <path d="M36 18L48 41L36 41Z" fill="#99F6E4"/>
+        <path d="M13 44H51L46 51C45 52.3 43.5 53 42 53H22C20.5 53 19 52.3 18 51L13 44Z" fill="#FFFFFF"/>
+      </svg>
+      <span>Roamly Rest</span>
+    </a>
+    <div class="nav-right">
+      <nav class="nav-links">
+        <a href="#situations" data-i18n="nav_situations">Зачем это</a>
+        <a href="#features" data-i18n="nav_features">Все функции</a>
+        <a href="#trust" data-i18n="nav_trust">Безопасность</a>
+        <a href="privacy.html" data-i18n="nav_privacy">Приватность</a>
+      </nav>
+      <div class="lang-switch" role="group" aria-label="Language">
+        <button type="button" class="lang-btn active" data-lang="ru">RU</button>
+        <button type="button" class="lang-btn" data-lang="en">EN</button>
+      </div>
+    </div>
   </div>
-  <p class="n">Android: после скачивания откройте файл и разрешите установку. iPhone: пока тестовая сборка — ставится через Sideloadly.</p>
+</header>
 
-  <h2>Что умеет</h2>
-  <div class="g">
-    <div class="c"><b>Без интернета</b><span>Телефоны группы рядом сами обмениваются чатом, тратами и планом по Bluetooth и Wi‑Fi.</span></div>
-    <div class="c"><b>Общие траты</b><span>Кто сколько платил, дети со скидкой, кто кому должен — минимум переводов.</span></div>
-    <div class="c"><b>Карта и сбор</b><span>Где свои, точка сбора, «я на месте», карты без интернета вдоль маршрута.</span></div>
-    <div class="c"><b>Звонки</b><span>Голосом и видео, один на один и группой.</span></div>
-    <div class="c"><b>Документы и брони</b><span>Паспорта и билеты распознаются на телефоне, гиду — по кнопке и только до конца поездки.</span></div>
-    <div class="c"><b>SOS</b><span>Номера экстренных служб страны, тревога группе с местом и зарядом.</span></div>
+<main class="container">
+  <!-- HERO -->
+  <section class="hero" id="top">
+    <div>
+      <div class="badge"><span class="badge-dot"></span><span id="hero-badge">Работает без интернета, роуминга и регистрации</span></div>
+      <h1 id="hero-title">Чат, карта и общие траты для поездки — работают даже без интернета</h1>
+      <p class="hero-sub" id="hero-sub">Возьмите Roamly Rest в отпуск с семьёй, компанией или на яхту. Телефоны рядом сами обмениваются сообщениями, чеками и точкой сбора по Bluetooth и Wi‑Fi, а на расстоянии — через зашифрованный сервер.</p>
+
+      <div class="cta-box">
+        <a class="btn-hero" id="primary-dl-btn" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk">
+          <span id="primary-dl-label">Скачать бесплатно для Android</span>
+        </a>
+        <div class="cta-subrow">
+          <span id="primary-dl-note">Бесплатно • Без регистрации</span>
+          <a class="alt-os-link" id="secondary-dl-link" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-ios-unsigned.ipa">Версия для iPhone</a>
+        </div>
+      </div>
+
+      <div class="trust-pills">
+        <span data-i18n="tp_1">✓ Вход в поездку по QR за 5 сек</span>
+        <span data-i18n="tp_2">✓ Данные только на телефонах</span>
+        <span data-i18n="tp_3">✓ До 4 телефонов бесплатно</span>
+      </div>
+    </div>
+
+    <!-- Interactive Demo Phone -->
+    <div class="demo-col">
+      <div class="phone" aria-label="Roamly Rest demo">
+        <div class="phone-screen">
+          <div class="phone-notch"></div>
+          <div class="app-statusbar">
+            <span data-i18n="sb_net">Нет сети • Авиарежим</span>
+            <span>🔋 84%</span>
+          </div>
+          <div class="app-top">
+            <span class="app-trip" data-i18n="mock_trip">⛵ Ликия • 6 чел.</span>
+            <span class="app-mesh" data-i18n="mock_status">Рядом • Wi‑Fi / BT</span>
+          </div>
+          <div class="app-tabs">
+            <button type="button" class="app-tab active" data-tab="chat" data-i18n="tab_chat">Чат</button>
+            <button type="button" class="app-tab" data-tab="split" data-i18n="tab_split">Траты</button>
+            <button type="button" class="app-tab" data-tab="map" data-i18n="tab_map">Сбор</button>
+            <button type="button" class="app-tab" data-tab="docs" data-i18n="tab_docs">Паспорт</button>
+          </div>
+          <div class="app-body" id="mock-screen"></div>
+        </div>
+      </div>
+      <div class="demo-caption" data-i18n="demo_hint">Нажимайте на вкладки экрана, чтобы посмотреть как работает приложение</div>
+    </div>
+  </section>
+
+  <!-- PAIN -> SOLUTION -->
+  <section id="situations">
+    <div class="section-head">
+      <h2 data-i18n="pain_title">Знакомые проблемы в поездке — и как Roamly их решает</h2>
+      <p data-i18n="pain_sub">Обычные мессенджеры бесполезны без сети, а таблицы расходов портят последний вечер отпуска.</p>
+    </div>
+    <div class="pain-grid">
+      <div class="pain-card">
+        <span class="pain-tag" data-i18n="p1_tag">1. Пропала связь или дорогой роуминг</span>
+        <div class="pain-before" data-i18n="p1_bad">«Разбрелись по рынку / ушли в бухту — сообщения не доходят, непонятно где и во сколько встречаемся».</div>
+        <div class="pain-after" data-i18n="p1_good">Телефоны рядом сами передают чат, точку сбора и отметки «я на месте» по Bluetooth и Wi‑Fi вообще без интернета.</div>
+      </div>
+      <div class="pain-card">
+        <span class="pain-tag" data-i18n="p2_tag">2. Хаос с общими деньгами</span>
+        <div class="pain-before" data-i18n="p2_bad">«Кто-то платил в евро, кто-то в лирах, у двоих дети — в конце поездки час сводим чеки и переводы».</div>
+        <div class="pain-after" data-i18n="p2_good">Учёт в любых валютах по курсу ЕЦБ, скидки на детей и автоматический расчёт «кто кому должен» за минимум переводов.</div>
+      </div>
+      <div class="pain-card">
+        <span class="pain-tag" data-i18n="p3_tag">3. Потерялись или разряжается телефон</span>
+        <div class="pain-before" data-i18n="p3_bad">«На тропе или в толпе кто-то отстал, а в экстренной ситуации не знаешь даже местный номер спасения».</div>
+        <div class="pain-after" data-i18n="p3_good">Стрелка-компас «Найти своего», офлайн-карты вдоль маршрута, номера служб страны и тревога SOS всей группе с координатами и зарядом.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- AUDIENCE SEGMENTS WITH PHOTOS -->
+  <section id="audience">
+    <div class="section-head">
+      <h2 data-i18n="aud_title">Подходит для любого формата путешествий</h2>
+      <p data-i18n="aud_sub">Создайте поездку за 5 секунд и добавьте остальных по QR-коду — даже без мобильной сети.</p>
+    </div>
+    <div class="seg-grid">
+      <div class="seg-card">
+        <img class="seg-media" src="assets/scene-yacht.jpg" alt="Семья и друзья на парусной яхте в бухте" loading="lazy">
+        <div class="seg-body">
+          <div>
+            <h3 data-i18n="aud_1_t">Компании, семьи и яхтинг</h3>
+            <p data-i18n="aud_1_d">Единый план по дням, связь экипажа в бухтах без вышек, общий фотоальбом с автосборкой PDF-фотокниги и спокойствие за близких.</p>
+          </div>
+          <a class="seg-link dl-trigger" href="#download" data-i18n="seg_cta">Скачать для поездки →</a>
+        </div>
+      </div>
+      <div class="seg-card">
+        <img class="seg-media" src="assets/scene-hike.jpg" alt="Путешественники с компасом и офлайн-картой на горной тропе" loading="lazy">
+        <div class="seg-body">
+          <div>
+            <h3 data-i18n="aud_2_t">Горы, тропы и походы</h3>
+            <p data-i18n="aud_2_d">Там, где нет мобильной сети: группа держит связь по Bluetooth и Wi‑Fi, видит офлайн-карту маршрута, компас «Найти своего» и сигнал SOS.</p>
+          </div>
+          <a class="seg-link dl-trigger" href="#download" data-i18n="seg_cta">Скачать для поездки →</a>
+        </div>
+      </div>
+      <div class="seg-card">
+        <img class="seg-media" src="assets/scene-guide.jpg" alt="Группа туристов с гидом на прогулке в прибрежном городе" loading="lazy">
+        <div class="seg-body">
+          <div>
+            <h3 data-i18n="aud_3_t">Гиды и организаторы туров</h3>
+            <p data-i18n="aud_3_d">Закреплённые объявления в «Важном», контроль сбора группы, вход туристов по QR без регистрации и паспорта, которые удаляются после тура.</p>
+          </div>
+          <a class="seg-link dl-trigger" href="#download" data-i18n="seg_cta">Скачать для поездки →</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- EXPENSE SPLIT VISUAL SHOWCASE -->
+  <section aria-label="Split expenses preview">
+    <div class="split-showcase">
+      <img src="assets/scene-split.jpg" alt="Совместный ужин у моря и учёт общих расходов в поездке" loading="lazy">
+      <div class="split-showcase-text">
+        <span class="pain-tag" data-i18n="sc_tag">Мультивалютный учёт офлайн</span>
+        <h3 data-i18n="sc_title">Никаких споров из-за чеков в последний вечер</h3>
+        <p data-i18n="sc_desc">Записывайте кафе, аренду лодки или билеты в евро, долларах и местных лирах даже в авиарежиме. Roamly сам применит курсы ЕЦБ, учтёт детские скидки и сведёт долги в пару переводов.</p>
+        <a class="seg-link dl-trigger" href="#download" data-i18n="seg_cta">Скачать для поездки →</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- TRUST & PRIVACY -->
+  <section id="trust">
+    <div class="section-head">
+      <h2 data-i18n="trust_title">Почему Roamly можно доверять</h2>
+      <p data-i18n="trust_sub">Приватность заложена в архитектуру приложения, а не написана мелким шрифтом.</p>
+    </div>
+    <div class="trust-grid">
+      <div class="trust-card">
+        <div style="font-size:28px">🔒</div>
+        <h3 data-i18n="tr_1_t">Без аккаунтов и номеров</h3>
+        <p data-i18n="tr_1_d">Никаких SMS, почты и паролей. Вы создаёте поездку на телефоне, а участники подключаются по QR-коду или ссылке-приглашению.</p>
+      </div>
+      <div class="trust-card">
+        <div style="font-size:28px">📱</div>
+        <h3 data-i18n="tr_2_t">Сервер не читает ваши данные</h3>
+        <p data-i18n="tr_2_d">Все чаты, траты и билеты хранятся на телефонах. Когда вы далеко друг от друга, сервер лишь пересылает зашифрованные пакеты как «почта».</p>
+      </div>
+      <div class="trust-card">
+        <div style="font-size:28px">🪪</div>
+        <h3 data-i18n="tr_3_t">Защита паспортов и геопозиции</h3>
+        <p data-i18n="tr_3_d">Паспорта остаются только у вас (гиду — по кнопке и ровно до конца поездки). Геопозиция видна только своим и отключается в режим «невидимка».</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ALL 11 FEATURES -->
+  <section id="features">
+    <div class="section-head">
+      <h2 data-i18n="feat_title">11 инструментов внутри одного лёгкого приложения</h2>
+      <p data-i18n="feat_sub">Заменяет мессенджер, приложение для общих трат, офлайн-навигатор, сканер билетов и трекер вещей.</p>
+    </div>
+    <div class="feat-list">
+      <div class="feat-item"><span class="feat-ico">📡</span><div><strong data-i18n="f1_t">Без интернета и роуминга</strong><span data-i18n="f1_d">Чат, траты, план и точка сбора доходят до телефонов рядом сами по Bluetooth и Wi‑Fi.</span></div></div>
+      <div class="feat-item"><span class="feat-ico">💬</span><div><strong data-i18n="f2_t">Чат поездки и «Важное»</strong><span data-i18n="f2_d">Отдельная лента для объявлений + общий чат: голосовые, фото, видео, опросы, реакции и @упоминания.</span></div></div>
+      <div class="feat-item"><span class="feat-ico">📞</span><div><strong data-i18n="f3_t">Голосовые и видеозвонки</strong><span data-i18n="f3_d">Звоните один на один или всей группой прямо внутри поездки.</span></div></div>
+      <div class="feat-item"><span class="feat-ico">🧾</span><div><strong data-i18n="f4_t">Общие траты и мультивалюта</strong><span data-i18n="f4_d">Курсы ЕЦБ, скидки для детей и расчёт «кто кому должен» за минимум переводов.</span></div></div>
+      <div class="feat-item"><span class="feat-ico">🧭</span><div><strong data-i18n="f5_t">Карта, сбор и «Найти своего»</strong><span data-i18n="f5_d">Офлайн-карты маршрута, «невидимка», точка сбора с отметкой «я на месте» и стрелка-компас.</span></div></div>
+      <div class="feat-item"><span class="feat-ico">🗓️</span><div><strong data-i18n="f6_t">План поездки и билеты</strong><span data-i18n="f6_d">Маршрут по дням с точками на карте; брони и билеты распознаются из PDF или фото на телефоне.</span></div></div>
+      <div class="feat-item"><span class="feat-ico">🪪</span><div><strong data-i18n="f7_t">Документы в один тап</strong><span data-i18n="f7_d">Считывание паспорта, ID и прав для быстрого копирования; временная отправка гиду до конца поездки.</span></div></div>
+      <div class="feat-item"><span class="feat-ico">🆘</span><div><strong data-i18n="f8_t">Тревога SOS</strong><span data-i18n="f8_d">Экстренные номера страны и мгновенный сигнал группе с координатами и зарядом батареи.</span></div></div>
+      <div class="feat-item"><span class="feat-ico">🎒</span><div><strong data-i18n="f9_t">Список вещей «Я возьму»</strong><span data-i18n="f9_d">Личный чек-лист каждому и распределение общего снаряжения на всю группу.</span></div></div>
+      <div class="feat-item"><span class="feat-ico">📸</span><div><strong data-i18n="f10_t">Фотоальбом и PDF-фотокнига</strong><span data-i18n="f10_d">Общий альбом поездки, из которого после возвращения собирается готовая фотокнига в PDF.</span></div></div>
+      <div class="feat-item"><span class="feat-ico">🔋</span><div><strong data-i18n="f11_t">Экономия трафика и батареи</strong><span data-i18n="f11_d">Режимы «Обычный / Экономный / Без интернета» и защита трафика при раздаче с телефона.</span></div></div>
+    </div>
+  </section>
+
+  <!-- PRICING -->
+  <section id="pricing">
+    <div class="section-head">
+      <h2 data-i18n="price_title">Начните бесплатно прямо сейчас</h2>
+      <p data-i18n="price_sub">Для компании или семьи до 4 телефонов все основные функции бесплатны.</p>
+    </div>
+    <div class="pricing-grid">
+      <div class="price-card">
+        <strong style="color:var(--acc);font-size:13px;letter-spacing:.05em">FREE</strong>
+        <div class="price-val" data-i18n="p_free_tag">Бесплатно</div>
+        <ul class="price-ul">
+          <li data-i18n="p_free_1">До 4 телефонов в одной поездке</li>
+          <li data-i18n="p_free_2">Офлайн-обмен по Bluetooth и Wi‑Fi</li>
+          <li data-i18n="p_free_3">Чат, карта, общие траты, план и SOS</li>
+          <li data-i18n="p_free_4">Без рекламы и регистрации</li>
+        </ul>
+      </div>
+      <div class="price-card featured">
+        <strong style="color:var(--acc);font-size:13px;letter-spacing:.05em">PREMIUM</strong>
+        <div class="price-val" data-i18n="p_prem_tag">Скоро</div>
+        <ul class="price-ul">
+          <li data-i18n="p_prem_1">Больше 4 телефонов в поездке (для больших компаний и туров)</li>
+          <li data-i18n="p_prem_2">Расширенные инструменты для гидов и организаторов</li>
+          <li data-i18n="p_prem_3">Дополнительные функции фотокниги и карт</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- FINAL CTA -->
+  <div class="bottom-cta">
+    <h2 data-i18n="bcta_title">Готовы к поездке без проблем со связью?</h2>
+    <p data-i18n="bcta_sub">Установите Roamly Rest заранее перед вылетом или выходом в море — настройка займёт меньше минуты.</p>
+    <a class="btn-white dl-trigger" id="bottom-dl-btn" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk">
+      <span id="bottom-dl-label">Скачать Roamly Rest бесплатно</span>
+    </a>
   </div>
+</main>
 
-  <h2>Приватность</h2>
-  <p>Данные хранятся на телефонах. Сервер только передаёт зашифрованные записи и не может их прочитать. Аккаунтов и паролей нет.</p>
-
-  <footer>Roamly Rest</footer>
+<!-- Sticky mobile CTA -->
+<div class="sticky-bar" id="sticky-bar">
+  <div>
+    <strong style="display:block;font-size:14px">Roamly Rest</strong>
+    <span style="font-size:12px;color:var(--mut)" data-i18n="sticky_sub">Поездки без интернета • Бесплатно</span>
+  </div>
+  <a class="sticky-btn dl-trigger" id="sticky-dl-btn" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk" data-i18n="sticky_btn">Скачать</a>
 </div>
+
+<!-- Install Helper Modal -->
+<div class="modal-backdrop" id="install-modal" role="dialog" aria-modal="true">
+  <div class="modal">
+    <button type="button" class="modal-close" id="modal-close" aria-label="Close">×</button>
+    <h3 id="modal-title">Загрузка началась!</h3>
+    <div id="modal-body-android">
+      <ol class="step-list">
+        <li><strong data-i18n="m_and_1_t">Откройте скачанный файл roamly.apk</strong><span data-i18n="m_and_1_d"> — он появится в шторке уведомлений или в папке «Загрузки».</span></li>
+        <li><strong data-i18n="m_and_2_t">Разрешите установку</strong><span data-i18n="m_and_2_d"> из этого браузера, если Android попросит подтверждение, и нажмите «Установить».</span></li>
+        <li><strong data-i18n="m_and_3_t">Создайте поездку за 5 секунд</strong><span data-i18n="m_and_3_d"> и покажите QR-код попутчикам.</span></li>
+      </ol>
+      <a class="btn-hero" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk" style="font-size:15px;padding:14px" data-i18n="m_retry">Скачать файл ещё раз</a>
+    </div>
+    <div id="modal-body-ios" style="display:none">
+      <ol class="step-list">
+        <li><strong data-i18n="m_ios_1_t">Скачивается тестовая версия (.ipa)</strong><span data-i18n="m_ios_1_d"> — релиз в App Store выйдет совсем скоро.</span></li>
+        <li><strong data-i18n="m_ios_2_t">Установите через Sideloadly</strong><span data-i18n="m_ios_2_d"> на компьютере (подключите iPhone по кабелю и перетащите скачанный файл в Sideloadly).</span></li>
+        <li><strong data-i18n="m_ios_3_t">Доверьте сертификату</strong><span data-i18n="m_ios_3_d"> в Настройки → Основные → VPN и управление устройством.</span></li>
+      </ol>
+      <a class="btn-hero" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-ios-unsigned.ipa" style="font-size:15px;padding:14px" data-i18n="m_retry">Скачать файл ещё раз</a>
+    </div>
+    <div id="modal-body-desktop" style="display:none">
+      <p style="margin:10px 0 14px;color:var(--mut);font-size:14.5px" data-i18n="m_desk_intro">Roamly Rest работает на смартфонах (Android и iPhone). Скачайте нужный файл на компьютер или откройте roamly.rest прямо со смартфона.</p>
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <a class="btn-hero" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk" style="font-size:15px;padding:14px" data-i18n="dl_android_btn">Скачать бесплатно для Android</a>
+        <a class="btn-hero" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-ios-unsigned.ipa" style="font-size:15px;padding:14px;background:transparent;color:var(--acc);border:2px solid var(--acc);box-shadow:none" data-i18n="dl_ios_btn">Скачать для iPhone (тест-версия)</a>
+      </div>
+    </div>
+  </div>
+</div>
+
+<footer>
+  <div class="container foot-inner">
+    <div><strong>Roamly Rest</strong> · <span id="year">2026</span></div>
+    <div class="foot-links">
+      <a href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk">Android APK</a>
+      <a href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-ios-unsigned.ipa">iOS IPA</a>
+      <a href="privacy.html" data-i18n="nav_privacy">Политика конфиденциальности</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+const URL_ANDROID = 'https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk';
+const URL_IOS = 'https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-ios-unsigned.ipa';
+
+document.getElementById('year').textContent = new Date().getFullYear();
+
+const ua = navigator.userAgent || '';
+const isIOS = /iPhone|iPad|iPod/i.test(ua);
+const isAndroid = /Android/i.test(ua) && !/SmartTV|BRAVIA|AFT|TV/i.test(ua);
+const isDesktopOrTV = !isIOS && !isAndroid;
+let currentLang = (navigator.language && navigator.language.toLowerCase().startsWith('en')) ? 'en' : 'ru';
+let currentTab = 'chat';
+
+const params = new URLSearchParams(location.search);
+const rawSeg = (params.get('for') || params.get('utm_campaign') || '').toLowerCase();
+let segment = 'default';
+if (rawSeg.includes('yacht') || rawSeg.includes('sea') || rawSeg.includes('sail') || rawSeg.includes('hike')) segment = 'yacht';
+else if (rawSeg.includes('split') || rawSeg.includes('money') || rawSeg.includes('exp')) segment = 'split';
+else if (rawSeg.includes('guide') || rawSeg.includes('tour')) segment = 'guide';
+
+if (segment === 'yacht') currentTab = 'map';
+if (segment === 'split') currentTab = 'split';
+if (segment === 'guide') currentTab = 'docs';
+
+const i18n = {
+  ru: {
+    meta_title: 'Roamly Rest — чат, карта и общие траты для поездки без интернета',
+    meta_desc: 'Приложение для поездок компаний, семей и групп с гидом. Чат, звонки, общие траты, карта, план и SOS работают рядом без интернета и роуминга.',
+    nav_situations: 'Зачем это',
+    nav_features: 'Все функции',
+    nav_trust: 'Безопасность',
+    nav_privacy: 'Политика конфиденциальности',
+    segments: {
+      default: {
+        badge: 'Работает без интернета, роуминга и регистрации',
+        title: 'Чат, карта и общие траты для поездки — работают даже без интернета',
+        sub: 'Возьмите Roamly Rest в отпуск с семьёй, компанией или на яхту. Телефоны рядом сами обмениваются сообщениями, чеками и точкой сбора по Bluetooth и Wi‑Fi, а на расстоянии — через зашифрованный сервер.'
+      },
+      yacht: {
+        badge: 'Для яхтинга, моря, гор и походов без связи',
+        title: 'Связь экипажа и карта маршрута — даже там, где нет вышек связи',
+        sub: 'Телефоны на борту и на берегу сами держат чат, точку сбора и сигнал SOS по Bluetooth и Wi‑Fi без интернета, спутника и роуминга.'
+      },
+      split: {
+        badge: 'Учёт общих расходов в отпуске без таблиц',
+        title: 'Делите чеки в разных валютах и с детскими скидками за 5 секунд',
+        sub: 'Записывайте общие траты даже офлайн: приложение пересчитает евро, доллары и лиры по курсу ЕЦБ и покажет, кто кому должен за минимум переводов.'
+      },
+      guide: {
+        badge: 'Для гидов и организаторов авторских туров',
+        title: 'Вся группа туристов в одном приложении по QR — без сбора номеров',
+        sub: 'Объявления в канале «Важное», точка сбора с отметкой «я на месте» и паспорта туристов, которые автоматически удаляются после окончания тура.'
+      }
+    },
+    dl_android_btn: 'Скачать бесплатно для Android',
+    dl_ios_btn: 'Скачать для iPhone (тест-версия)',
+    dl_android_note: 'Бесплатно • Установка за 30 секунд',
+    dl_ios_note: 'Установка через Sideloadly • App Store скоро',
+    dl_desk_btn: 'Скачать на телефон (Android / iPhone)',
+    dl_desk_note: 'Приложение для смартфонов • Откройте roamly.rest на телефоне',
+    alt_ios: 'Есть версия для iPhone',
+    alt_android: 'Есть версия для Android',
+    tp_1: '✓ Вход в поездку по QR за 5 сек',
+    tp_2: '✓ Данные только на телефонах',
+    tp_3: '✓ До 4 телефонов бесплатно',
+    sb_net: 'Нет сети • Авиарежим',
+    mock_trip: '⛵ Ликия • 6 чел.',
+    mock_status: 'Рядом • Wi‑Fi / BT',
+    tab_chat: 'Чат',
+    tab_split: 'Траты',
+    tab_map: 'Сбор',
+    tab_docs: 'Паспорт',
+    demo_hint: 'Нажимайте на вкладки экрана, чтобы посмотреть как работает приложение',
+    pain_title: 'Знакомые проблемы в поездке — и как Roamly их решает',
+    pain_sub: 'Обычные мессенджеры бесполезны без сети, а таблицы расходов портят последний вечер отпуска.',
+    p1_tag: '1. Пропала связь или дорогой роуминг',
+    p1_bad: '«Разбрелись по рынку / ушли в бухту — сообщения не доходят, непонятно где и во сколько встречаемся».',
+    p1_good: 'Телефоны рядом сами передают чат, точку сбора и отметки «я на месте» по Bluetooth и Wi‑Fi вообще без интернета.',
+    p2_tag: '2. Хаос с общими деньгами',
+    p2_bad: '«Кто-то платил в евро, кто-то в лирах, у двоих дети — в конце поездки час сводим чеки и переводы».',
+    p2_good: 'Учёт в любых валютах по курсу ЕЦБ, скидки на детей и автоматический расчёт «кто кому должен» за минимум переводов.',
+    p3_tag: '3. Потерялись или разряжается телефон',
+    p3_bad: '«На тропе или в толпе кто-то отстал, а в экстренной ситуации не знаешь даже местный номер спасения».',
+    p3_good: 'Стрелка-компас «Найти своего», офлайн-карты вдоль маршрута, номера служб страны и тревога SOS всей группе с координатами и зарядом.',
+    aud_title: 'Подходит для любого формата путешествий',
+    aud_sub: 'Создайте поездку за 5 секунд и добавьте остальных по QR-коду — даже без мобильной сети.',
+    aud_1_t: 'Компании, семьи и яхтинг',
+    aud_1_d: 'Единый план по дням, связь экипажа в бухтах без вышек, общий фотоальбом с автосборкой PDF-фотокниги и спокойствие за близких.',
+    aud_2_t: 'Горы, тропы и походы',
+    aud_2_d: 'Там, где нет мобильной сети: группа держит связь по Bluetooth и Wi‑Fi, видит офлайн-карту маршрута, компас «Найти своего» и сигнал SOS.',
+    aud_3_t: 'Гиды и организаторы туров',
+    aud_3_d: 'Закреплённые объявления в «Важном», контроль сбора группы, вход туристов по QR без регистрации и паспорта, которые удаляются после тура.',
+    seg_cta: 'Скачать для поездки →',
+    sc_tag: 'Мультивалютный учёт офлайн',
+    sc_title: 'Никаких споров из-за чеков в последний вечер',
+    sc_desc: 'Записывайте кафе, аренду лодки или билеты в евро, долларах и местных лирах даже в авиарежиме. Roamly сам применит курсы ЕЦБ, учтёт детские скидки и сведёт долги в пару переводов.',
+    trust_title: 'Почему Roamly можно доверять',
+    trust_sub: 'Приватность заложена в архитектуру приложения, а не написана мелким шрифтом.',
+    tr_1_t: 'Без аккаунтов и номеров',
+    tr_1_d: 'Никаких SMS, почты и паролей. Вы создаёте поездку на телефоне, а участники подключаются по QR-коду или ссылке-приглашению.',
+    tr_2_t: 'Сервер не читает ваши данные',
+    tr_2_d: 'Все чаты, траты и билеты хранятся на телефонах. Когда вы далеко друг от друга, сервер лишь пересылает зашифрованные пакеты как «почта».',
+    tr_3_t: 'Защита паспортов и геопозиции',
+    tr_3_d: 'Паспорта остаются только у вас (гиду — по кнопке и ровно до конца поездки). Геопозиция видна только своим и отключается в режим «невидимка».',
+    feat_title: '11 инструментов внутри одного лёгкого приложения',
+    feat_sub: 'Заменяет мессенджер, приложение для общих трат, офлайн-навигатор, сканер билетов и трекер вещей.',
+    f1_t: 'Без интернета и роуминга',
+    f1_d: 'Чат, траты, план и точка сбора доходят до телефонов рядом сами по Bluetooth и Wi‑Fi.',
+    f2_t: 'Чат поездки и «Важное»',
+    f2_d: 'Отдельная лента для объявлений + общий чат: голосовые, фото, видео, опросы, реакции и @упоминания.',
+    f3_t: 'Голосовые и видеозвонки',
+    f3_d: 'Звоните один на один или всей группой прямо внутри поездки.',
+    f4_t: 'Общие траты и мультивалюта',
+    f4_d: 'Курсы ЕЦБ, скидки для детей и расчёт «кто кому должен» за минимум переводов.',
+    f5_t: 'Карта, сбор и «Найти своего»',
+    f5_d: 'Офлайн-карты маршрута, «невидимка», точка сбора с отметкой «я на месте» и стрелка-компас.',
+    f6_t: 'План поездки и билеты',
+    f6_d: 'Маршрут по дням с точками на карте; брони и билеты распознаются из PDF или фото на телефоне.',
+    f7_t: 'Документы в один тап',
+    f7_d: 'Считывание паспорта, ID и прав для быстрого копирования; временная отправка гиду до конца поездки.',
+    f8_t: 'Тревога SOS',
+    f8_d: 'Экстренные номера страны и мгновенный сигнал группе с координатами и зарядом батареи.',
+    f9_t: 'Список вещей «Я возьму»',
+    f9_d: 'Личный чек-лист каждому и распределение общего снаряжения на всю группу.',
+    f10_t: 'Фотоальбом и PDF-фотокнига',
+    f10_d: 'Общий альбом поездки, из которого после возвращения собирается готовая фотокнига в PDF.',
+    f11_t: 'Экономия трафика и батареи',
+    f11_d: 'Режимы «Обычный / Экономный / Без интернета» и защита трафика при раздаче с телефона.',
+    price_title: 'Начните бесплатно прямо сейчас',
+    price_sub: 'Для компании или семьи до 4 телефонов все основные функции бесплатны.',
+    p_free_tag: 'Бесплатно',
+    p_free_1: 'До 4 телефонов в одной поездке',
+    p_free_2: 'Офлайн-обмен по Bluetooth и Wi‑Fi',
+    p_free_3: 'Чат, карта, общие траты, план и SOS',
+    p_free_4: 'Без рекламы и регистрации',
+    p_prem_tag: 'Скоро',
+    p_prem_1: 'Больше 4 телефонов в поездке (для больших компаний и туров)',
+    p_prem_2: 'Расширенные инструменты для гидов и организаторов',
+    p_prem_3: 'Дополнительные функции фотокниги и карт',
+    bcta_title: 'Готовы к поездке без проблем со связью?',
+    bcta_sub: 'Установите Roamly Rest заранее перед вылетом или выходом в море — настройка займёт меньше минуты.',
+    bcta_btn: 'Скачать Roamly Rest бесплатно',
+    sticky_sub: 'Поездки без интернета • Бесплатно',
+    sticky_btn: 'Скачать',
+    modal_title: 'Загрузка началась!',
+    m_and_1_t: 'Откройте скачанный файл roamly.apk',
+    m_and_1_d: ' — он появится в шторке уведомлений или в папке «Загрузки».',
+    m_and_2_t: 'Разрешите установку',
+    m_and_2_d: ' из этого браузера, если Android попросит подтверждение, и нажмите «Установить».',
+    m_and_3_t: 'Создайте поездку за 5 секунд',
+    m_and_3_d: ' и покажите QR-код попутчикам.',
+    m_ios_1_t: 'Скачивается тестовая версия (.ipa)',
+    m_ios_1_d: ' — релиз в App Store выйдет совсем скоро.',
+    m_ios_2_t: 'Установите через Sideloadly',
+    m_ios_2_d: ' на компьютере (подключите iPhone по кабелю и перетащите скачанный файл в Sideloadly).',
+    m_ios_3_t: 'Доверьте сертификату',
+    m_ios_3_d: ' в Настройки → Основные → VPN и управление устройством.',
+    m_desk_intro: 'Roamly Rest работает на смартфонах (Android и iPhone). Скачайте нужный файл на компьютер или откройте roamly.rest прямо со смартфона.',
+    m_retry: 'Скачать файл ещё раз'
+  },
+  en: {
+    meta_title: 'Roamly Rest — Group Chat, Offline Maps & Split Expenses Without Internet',
+    meta_desc: 'Travel app for friend groups, families, and guided tours. Chat, calls, split expenses, offline maps, itinerary, and SOS without cell signal or roaming.',
+    nav_situations: 'Why Roamly',
+    nav_features: 'All Features',
+    nav_trust: 'Privacy & Trust',
+    nav_privacy: 'Privacy Policy',
+    segments: {
+      default: {
+        badge: 'Works without internet, roaming, or sign-ups',
+        title: 'Group chat, maps & split expenses — working even completely offline',
+        sub: 'Bring Roamly Rest on family vacations, group trips, or sailing charters. Nearby phones sync messages, receipts, and meetup points via Bluetooth & Wi‑Fi, and via encrypted relay when apart.'
+      },
+      yacht: {
+        badge: 'Built for sailing, offshore passages & mountain treks',
+        title: 'Keep your crew connected & on course — where cell towers end',
+        sub: 'Phones on deck and ashore sync chat, meetup pins, and SOS alerts directly via Bluetooth & Wi‑Fi without internet or roaming.'
+      },
+      split: {
+        badge: 'Effortless multi-currency vacation expense splitting',
+        title: 'Split group bills across currencies & kid discounts in 5 seconds',
+        sub: 'Log receipts even offline: auto-converts currencies using ECB rates and settles debts with the fewest transfers.'
+      },
+      guide: {
+        badge: 'For tour guides & group trip organizers',
+        title: 'Your entire tour group in one app via QR — zero phone numbers collected',
+        sub: 'Pinned announcements board, “I’m here” meetup check-ins, and encrypted traveler IDs that auto-delete when the trip ends.'
+      }
+    },
+    dl_android_btn: 'Download Free for Android',
+    dl_ios_btn: 'Download for iPhone (Test Build)',
+    dl_android_note: 'Free • 30-second install',
+    dl_ios_note: 'Install via Sideloadly • App Store coming soon',
+    dl_desk_btn: 'Get for Phone (Android / iPhone)',
+    dl_desk_note: 'Built for smartphones • Open roamly.rest on your phone',
+    alt_ios: 'Also available for iPhone',
+    alt_android: 'Also available for Android',
+    tp_1: '✓ Join trips via QR in 5 sec',
+    tp_2: '✓ Data stays on your phones',
+    tp_3: '✓ Free up to 4 phones',
+    sb_net: 'No Signal • Airplane Mode',
+    mock_trip: '⛵ Lycia Coast • 6 ppl',
+    mock_status: 'Nearby • Wi‑Fi / BT',
+    tab_chat: 'Chat',
+    tab_split: 'Split',
+    tab_map: 'Meetup',
+    tab_docs: 'ID Pass',
+    demo_hint: 'Tap the phone tabs above to preview live offline features',
+    pain_title: 'Common group travel headaches — solved by Roamly',
+    pain_sub: 'Regular messengers die without signal, and expense spreadsheets ruin the last night of vacation.',
+    p1_tag: '1. No cell signal or pricey roaming',
+    p1_bad: '“Split up at the bazaar or anchored in a bay — messages don’t send, nobody knows where or when to meet.”',
+    p1_good: 'Nearby phones automatically sync chat, meetup pins, and “I’m here” check-ins over Bluetooth & Wi‑Fi with zero internet.',
+    p2_tag: '2. Multi-currency bill chaos',
+    p2_bad: '“One paid in euros, another in lira, two families have kids — we spend an hour calculating transfers at the end.”',
+    p2_good: 'Track expenses in any currency at ECB rates, apply kid discounts, and settle up in the fewest transfers.',
+    p3_tag: '3. Someone falls behind or battery runs low',
+    p3_bad: '“Someone lags behind on a trail or in a crowd, and in an emergency nobody knows the local rescue number.”',
+    p3_good: '“Find Crew” compass arrow, offline route maps, local emergency numbers, and group SOS alerts with GPS & battery level.',
+    aud_title: 'Built for every kind of group journey',
+    aud_sub: 'Create a trip in 5 seconds and invite everyone by QR code — even offline.',
+    aud_1_t: 'Friends, Families & Sailing',
+    aud_1_d: 'Day-by-day plans, off-grid crew chat in coves, one group photo album that exports a PDF photobook, and peace of mind.',
+    aud_2_t: 'Mountains, Trails & Hiking',
+    aud_2_d: 'Where cell coverage stops, your group stays linked over Bluetooth & Wi‑Fi with offline maps, “Find Crew” compass, and SOS alerts.',
+    aud_3_t: 'Tour Guides & Organizers',
+    aud_3_d: 'Pinned announcements, meetup check-ins, instant QR onboarding without registration, and traveler IDs that auto-erase after the tour.',
+    seg_cta: 'Download for your trip →',
+    sc_tag: 'Offline Multi-Currency Split',
+    sc_title: 'Zero receipt arguments on your last vacation night',
+    sc_desc: 'Log dinners, boat charters, or tickets in euros, dollars, and local currency even in Airplane Mode. Roamly applies ECB rates, child discounts, and settles debts in minimal transfers.',
+    trust_title: 'Why you can trust Roamly Rest',
+    trust_sub: 'Privacy is built into the architecture — not buried in fine print.',
+    tr_1_t: 'No accounts or phone numbers',
+    tr_1_d: 'No SMS codes, emails, or passwords. Create a trip on your phone and add companions via QR code or invite link.',
+    tr_2_t: 'Server cannot read your data',
+    tr_2_d: 'Chats, expenses, and tickets stay on your devices. When apart, the server only relays end-to-end encrypted packets.',
+    tr_3_t: 'Protected passports & location',
+    tr_3_d: 'Passports stay on your phone (shared with your guide by tap and auto-deleted after the trip). Location has Stealth mode.',
+    feat_title: '11 travel tools in one lightweight app',
+    feat_sub: 'Replaces your group chat, expense-splitting app, offline map, ticket scanner, and packing checklist.',
+    f1_t: 'No Internet or Roaming',
+    f1_d: 'Chat, expenses, plans, and meetup points sync directly to nearby phones via Bluetooth & Wi‑Fi.',
+    f2_t: 'Trip Chat & “Important” Board',
+    f2_d: 'Dedicated channel for key announcements plus group chat with voice notes, media, polls, reactions, and @mentions.',
+    f3_t: 'Voice & Video Calls',
+    f3_d: 'One-on-one and group voice or video calls right inside your trip.',
+    f4_t: 'Multi-Currency Split Expenses',
+    f4_d: 'ECB exchange rates, child discounts, and minimum-transfer debt settlement.',
+    f5_t: 'Offline Map & “Find Crew”',
+    f5_d: 'Offline route maps, Stealth mode, meetup check-ins, and live compass arrow to crewmates.',
+    f6_t: 'Day-by-Day Itinerary & Tickets',
+    f6_d: 'Daily schedule pinned to the map; hotel bookings and tickets parsed from PDFs or photos on-device.',
+    f7_t: 'One-Tap Travel Documents',
+    f7_d: 'Scan passports, IDs, and licenses for instant copying; temporary encrypted share with your guide.',
+    f8_t: 'Emergency SOS',
+    f8_d: 'Local emergency numbers plus an instant group SOS alert with GPS coordinates and battery level.',
+    f9_t: 'Shared Packing List',
+    f9_d: 'Personal checklists plus shared group gear items with “I’ll bring this” claims.',
+    f10_t: 'Shared Album & PDF Photobook',
+    f10_d: 'One group photo album that compiles into a printable PDF photobook when you return.',
+    f11_t: 'Data & Battery Saver',
+    f11_d: 'Normal, Data Saver, and Offline modes — automatically throttles usage on mobile hotspots.',
+    price_title: 'Start free right now',
+    price_sub: 'All core features are free for groups or families up to 4 phones.',
+    p_free_tag: '$0 / Free',
+    p_free_1: 'Up to 4 phones per trip',
+    p_free_2: 'Offline sync via Bluetooth & Wi‑Fi',
+    p_free_3: 'Chat, maps, split expenses, itinerary & SOS',
+    p_free_4: 'No ads, no sign-up',
+    p_prem_tag: 'Soon',
+    p_prem_1: 'More than 4 phones per trip (large groups & tours)',
+    p_prem_2: 'Advanced tools for tour guides & organizers',
+    p_prem_3: 'Extended PDF photobook & offline map features',
+    bcta_title: 'Ready for a trip without connection headaches?',
+    bcta_sub: 'Install Roamly Rest before your flight or charter — setup takes under a minute.',
+    bcta_btn: 'Download Roamly Rest Free',
+    sticky_sub: 'Offline group travel • Free',
+    sticky_btn: 'Download',
+    modal_title: 'Download started!',
+    m_and_1_t: 'Open the downloaded roamly.apk file',
+    m_and_1_d: ' — check your notification shade or Downloads folder.',
+    m_and_2_t: 'Allow installation',
+    m_and_2_d: ' from your browser if Android prompts you, then tap Install.',
+    m_and_3_t: 'Create a trip in 5 seconds',
+    m_and_3_d: ' and show the QR code to your travel companions.',
+    m_ios_1_t: 'Downloading test build (.ipa)',
+    m_ios_1_d: ' — official App Store release is coming very soon.',
+    m_ios_2_t: 'Install via Sideloadly',
+    m_ios_2_d: ' on your computer (connect your iPhone via cable and drop the file into Sideloadly).',
+    m_ios_3_t: 'Trust the developer certificate',
+    m_ios_3_d: ' in Settings → General → VPN & Device Management.',
+    m_desk_intro: 'Roamly Rest is a smartphone app (Android & iPhone). Download a package here or open roamly.rest directly on your phone.',
+    m_retry: 'Download file again'
+  }
+};
+
+const mockViews = {
+  ru: {
+    chat: `
+      <div class="msg pinned"><b>📌 Важное • Капитан</b>Выходим из бухты в 08:30. Проверьте спасательные жилеты.</div>
+      <div class="msg"><b>Ольга</b>Закупили воду и фрукты на рынок, чек добавила в траты 🍋</div>
+      <div class="msg mine"><b>Вы</b>Мы у пирса! Всё дошло по Wi‑Fi без интернета 👌</div>
+    `,
+    split: `
+      <div class="stat-row"><span>⛵ Стоянка в марине</span><strong>€120.00</strong></div>
+      <div class="stat-row"><span>🍽️ Ужин (2 детей −50%)</span><strong>₺4,200</strong></div>
+      <div class="msg pinned"><b>Итог по курсу ЕЦБ</b>Алексей → Ольге: <b>€42.50</b><br>Минимум переводов рассчитан</div>
+    `,
+    map: `
+      <div class="radar-box">
+        <div style="font-size:32px;margin-bottom:4px">🧭</div>
+        <strong>Точка сбора: Пирс B</strong>
+        <p style="margin:3px 0 8px;color:var(--mut);font-size:12px">140 м на северо-восток • Офлайн-карта</p>
+        <span class="app-mesh">✓ 5 из 6 «Я на месте»</span>
+      </div>
+      <div class="stat-row"><span>Максим (компас)</span><strong>85 м ↗</strong></div>
+    `,
+    docs: `
+      <div class="stat-row"><span>🛂 Паспорт РФ / Загран</span><strong>Годен до 2031</strong></div>
+      <div class="msg pinned"><b>Отправлено гиду</b>Доступ активен до конца поездки (23 мая). Копирование данных — в 1 тап.</div>
+      <div class="stat-row"><span>🆘 Экстренный номер (TR)</span><strong>112</strong></div>
+    `
+  },
+  en: {
+    chat: `
+      <div class="msg pinned"><b>📌 Important • Skipper</b>Leaving the bay at 08:30. Please check life vests.</div>
+      <div class="msg"><b>Olga</b>Grabbed water and fruit at the market, added receipt to Split 🍋</div>
+      <div class="msg mine"><b>You</b>We’re at the pier! Synced over Wi‑Fi with zero signal 👌</div>
+    `,
+    split: `
+      <div class="stat-row"><span>⛵ Marina berth fee</span><strong>€120.00</strong></div>
+      <div class="stat-row"><span>🍽️ Dinner (2 kids −50%)</span><strong>₺4,200</strong></div>
+      <div class="msg pinned"><b>ECB Rate Settlement</b>Alex → Olga: <b>€42.50</b><br>Minimum transfers calculated</div>
+    `,
+    map: `
+      <div class="radar-box">
+        <div style="font-size:32px;margin-bottom:4px">🧭</div>
+        <strong>Meetup Point: Pier B</strong>
+        <p style="margin:3px 0 8px;color:var(--mut);font-size:12px">140 m Northeast • Offline Map</p>
+        <span class="app-mesh">✓ 5 of 6 “I’m here”</span>
+      </div>
+      <div class="stat-row"><span>Max (compass)</span><strong>85 m ↗</strong></div>
+    `,
+    docs: `
+      <div class="stat-row"><span>🛂 Passport • Recognized</span><strong>Valid thru 2031</strong></div>
+      <div class="msg pinned"><b>Shared with Guide</b>Auto-expires when trip ends (May 23). One-tap field copy.</div>
+      <div class="stat-row"><span>🆘 Local Emergency (TR)</span><strong>112</strong></div>
+    `
+  }
+};
+
+function renderMock() {
+  document.querySelectorAll('.app-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === currentTab));
+  document.getElementById('mock-screen').innerHTML = mockViews[currentLang][currentTab];
+}
+
+function openInstallModal(platform) {
+  const modal = document.getElementById('install-modal');
+  document.getElementById('modal-body-android').style.display = platform === 'android' ? 'block' : 'none';
+  document.getElementById('modal-body-ios').style.display = platform === 'ios' ? 'block' : 'none';
+  document.getElementById('modal-body-desktop').style.display = (platform !== 'android' && platform !== 'ios') ? 'block' : 'none';
+  modal.classList.add('open');
+}
+
+function applyOSLinks() {
+  const t = i18n[currentLang];
+  const pBtn = document.getElementById('primary-dl-btn');
+  const pLbl = document.getElementById('primary-dl-label');
+  const pNote = document.getElementById('primary-dl-note');
+  const sLink = document.getElementById('secondary-dl-link');
+  const bBtn = document.getElementById('bottom-dl-btn');
+  const stBtn = document.getElementById('sticky-dl-btn');
+
+  if (isIOS) {
+    pBtn.href = URL_IOS;
+    pBtn.dataset.platform = 'ios';
+    pLbl.textContent = t.dl_ios_btn;
+    pNote.textContent = t.dl_ios_note;
+    sLink.href = URL_ANDROID;
+    sLink.dataset.platform = 'android';
+    sLink.textContent = t.alt_android;
+    bBtn.href = URL_IOS;
+    bBtn.dataset.platform = 'ios';
+    stBtn.href = URL_IOS;
+    stBtn.dataset.platform = 'ios';
+  } else if (isDesktopOrTV) {
+    pBtn.href = '#download';
+    pBtn.dataset.platform = 'desktop';
+    pLbl.textContent = t.dl_desk_btn;
+    pNote.textContent = t.dl_desk_note;
+    sLink.href = URL_ANDROID;
+    sLink.dataset.platform = 'android';
+    sLink.textContent = t.dl_android_btn;
+    bBtn.href = '#download';
+    bBtn.dataset.platform = 'desktop';
+    stBtn.href = URL_ANDROID;
+    stBtn.dataset.platform = 'android';
+  } else {
+    pBtn.href = URL_ANDROID;
+    pBtn.dataset.platform = 'android';
+    pLbl.textContent = t.dl_android_btn;
+    pNote.textContent = t.dl_android_note;
+    sLink.href = URL_IOS;
+    sLink.dataset.platform = 'ios';
+    sLink.textContent = t.alt_ios;
+    bBtn.href = URL_ANDROID;
+    bBtn.dataset.platform = 'android';
+    stBtn.href = URL_ANDROID;
+    stBtn.dataset.platform = 'android';
+  }
+}
+
+function setLang(lang) {
+  currentLang = lang;
+  document.documentElement.lang = lang;
+  document.querySelectorAll('.lang-btn').forEach(b => b.classList.toggle('active', b.dataset.lang === lang));
+  const t = i18n[lang];
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const key = el.dataset.i18n;
+    if (t[key]) el.textContent = t[key];
+  });
+  const segData = t.segments[segment] || t.segments.default;
+  document.getElementById('hero-badge').textContent = segData.badge;
+  document.getElementById('hero-title').textContent = segData.title;
+  document.getElementById('hero-sub').textContent = segData.sub;
+  document.getElementById('bottom-dl-label').textContent = t.bcta_btn;
+  document.title = t.meta_title;
+  const metaDesc = document.querySelector('meta[name="description"]');
+  if (metaDesc) metaDesc.setAttribute('content', t.meta_desc);
+  applyOSLinks();
+  renderMock();
+}
+
+document.querySelectorAll('.lang-btn').forEach(btn => {
+  btn.addEventListener('click', () => setLang(btn.dataset.lang));
+});
+
+document.querySelectorAll('.app-tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    currentTab = tab.dataset.tab;
+    renderMock();
+  });
+});
+
+[document.getElementById('primary-dl-btn'), document.getElementById('secondary-dl-link'), document.getElementById('bottom-dl-btn'), document.getElementById('sticky-dl-btn')].forEach(el => {
+  el.addEventListener('click', () => {
+    openInstallModal(el.dataset.platform || (isIOS ? 'ios' : (isDesktopOrTV ? 'desktop' : 'android')));
+  });
+});
+
+document.querySelectorAll('.seg-link').forEach(el => {
+  el.href = isIOS ? URL_IOS : (isDesktopOrTV ? '#download' : URL_ANDROID);
+  el.addEventListener('click', () => openInstallModal(isIOS ? 'ios' : (isDesktopOrTV ? 'desktop' : 'android')));
+});
+
+document.getElementById('modal-close').addEventListener('click', () => {
+  document.getElementById('install-modal').classList.remove('open');
+});
+document.getElementById('install-modal').addEventListener('click', (e) => {
+  if (e.target.id === 'install-modal') e.target.classList.remove('open');
+});
+
+window.addEventListener('scroll', () => {
+  const bar = document.getElementById('sticky-bar');
+  if (window.scrollY > 420) bar.classList.add('visible');
+  else bar.classList.remove('visible');
+}, { passive: true });
+
+setLang(currentLang);
+</script>
 </body>
 </html>

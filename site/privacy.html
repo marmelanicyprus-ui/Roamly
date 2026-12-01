@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Политика конфиденциальности — Roamly Rest</title>
+  <meta name="description" content="Как Roamly Rest защищает приватность: без аккаунтов, данные хранятся на телефонах, сквозное шифрование.">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <style>
+    :root {
+      --bg: #F4F7F6;
+      --fg: #10201E;
+      --mut: #495B58;
+      --card: #FFFFFF;
+      --acc: #0F766E;
+      --line: #DCE5E3;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0E1514;
+        --fg: #E6EFED;
+        --mut: #9FB0AD;
+        --card: #16211F;
+        --acc: #2BB3A3;
+        --line: #23322F;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.6;
+    }
+    .wrap {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 32px 20px 56px;
+    }
+    .top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 28px;
+    }
+    a.back {
+      color: var(--acc);
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 15px;
+    }
+    .lang-btn {
+      border: 1px solid var(--line);
+      background: var(--card);
+      color: var(--fg);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      padding: 28px 26px;
+    }
+    h1 {
+      font-size: 28px;
+      line-height: 1.2;
+      margin: 0 0 12px;
+    }
+    p.lead {
+      color: var(--mut);
+      margin: 0 0 22px;
+      font-size: 16px;
+    }
+    ul {
+      margin: 0;
+      padding-left: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    li strong { display: block; margin-bottom: 2px; }
+    li span { color: var(--mut); font-size: 15px; }
+    footer {
+      margin-top: 28px;
+      font-size: 13.5px;
+      color: var(--mut);
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <a class="back" href="index.html" id="back-link">← На главную Roamly Rest</a>
+    <button type="button" class="lang-btn" id="lang-toggle">EN</button>
+  </div>
+
+  <div class="card" id="content-ru">
+    <h1>Политика конфиденциальности</h1>
+    <p class="lead">Roamly Rest создан так, чтобы ваши поездки оставались только вашими — без регистрации, трекинга и хранения личных архивов в облаке.</p>
+    <ul>
+      <li>
+        <strong>Данные хранятся на телефонах</strong>
+        <span>Сообщения, траты, план поездки, списки вещей и фотографии сохраняются локально на устройствах участников поездки.</span>
+      </li>
+      <li>
+        <strong>Сервер — только зашифрованная «почта»</strong>
+        <span>Когда участники находятся далеко друг от друга, сервер временно хранит только зашифрованные записи до момента их доставки и не имеет ключей для их чтения.</span>
+      </li>
+      <li>
+        <strong>Аккаунтов и паролей нет</strong>
+        <span>Приложение не требует номера телефона, email или создания учётной записи. Вход в поездку происходит только по QR-коду или приглашению.</span>
+      </li>
+      <li>
+        <strong>Геопозиция — только своим и по согласию</strong>
+        <span>Ваше местоположение видят исключительно участники текущей поездки и только если вы сами разрешили показ (в любой момент можно включить режим «невидимка»).</span>
+      </li>
+      <li>
+        <strong>Документы на сервер не попадают</strong>
+        <span>Паспорта, ID и водительские права распознаются и хранятся только на вашем телефоне. Исключение — отправка документов гиду по вашей кнопке: в этом случае гиду передаётся зашифрованная копия, которая автоматически удаляется по окончании поездки.</span>
+      </li>
+      <li>
+        <strong>Никакой аналитики и сторонних трекеров</strong>
+        <span>Ни приложение, ни сайт roamly.rest не используют рекламные идентификаторы, счётчики и аналитику. Для работы приложение обращается к нескольким сервисам: уведомления — Google Firebase (в уведомлении только зашифрованная запись), звонки — LiveKit (сервер в ЕС), карты — OpenFreeMap. Сайт не загружает ничего с чужих серверов.</span>
+      </li>
+    </ul>
+  </div>
+
+  <div class="card" id="content-en" style="display:none">
+    <h1>Privacy Policy</h1>
+    <p class="lead">Roamly Rest is built so your trips belong only to you — without accounts, tracking, or permanent cloud storage.</p>
+    <ul>
+      <li>
+        <strong>Data stays on your phones</strong>
+        <span>Messages, expenses, itineraries, packing lists, and photos are stored locally on trip participants’ devices.</span>
+      </li>
+      <li>
+        <strong>The server is only an encrypted relay</strong>
+        <span>When group members are far apart, the server temporarily holds only encrypted records until delivery and cannot decrypt or read them.</span>
+      </li>
+      <li>
+        <strong>No accounts or passwords</strong>
+        <span>We do not ask for your phone number, email address, or profile registration. You join trips strictly via QR code or invite link.</span>
+      </li>
+      <li>
+        <strong>Location shared only with your group by consent</strong>
+        <span>Your coordinates are visible only to members of your active trip when you explicitly opt in (Stealth mode can be toggled at any time).</span>
+      </li>
+      <li>
+        <strong>Documents never go to the server</strong>
+        <span>Passports, IDs, and driver’s licenses are scanned and stored exclusively on your device. If you tap to share documents with your tour guide, an encrypted copy is sent to the guide and automatically deleted when the trip ends.</span>
+      </li>
+      <li>
+        <strong>Zero analytics or third-party trackers</strong>
+        <span>Neither the app nor roamly.rest uses ad identifiers, trackers, or analytics. To work, the app uses a few services: notifications — Google Firebase (a notification carries only an encrypted record), calls — LiveKit (EU server), maps — OpenFreeMap. The website loads nothing from third-party servers.</span>
+      </li>
+    </ul>
+  </div>
+
+  <footer>Roamly Rest · 2026</footer>
+</div>
+
+<script>
+const btn = document.getElementById('lang-toggle');
+const ru = document.getElementById('content-ru');
+const en = document.getElementById('content-en');
+const back = document.getElementById('back-link');
+let lang = 'ru';
+
+function updateLang(l) {
+  lang = l;
+  document.documentElement.lang = l;
+  ru.style.display = l === 'ru' ? 'block' : 'none';
+  en.style.display = l === 'en' ? 'block' : 'none';
+  btn.textContent = l === 'ru' ? 'EN' : 'RU';
+  back.textContent = l === 'ru' ? '← На главную Roamly Rest' : '← Back to Roamly Rest';
+  document.title = l === 'ru' ? 'Политика конфиденциальности — Roamly Rest' : 'Privacy Policy — Roamly Rest';
+}
+
+btn.addEventListener('click', () => updateLang(lang === 'ru' ? 'en' : 'ru'));
+if (navigator.language && navigator.language.toLowerCase().startsWith('en')) updateLang('en');
+</script>
+</body>
+</html>
