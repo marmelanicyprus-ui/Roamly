@@ -24,16 +24,7 @@ jobs:
       url: ${{ steps.d.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - name: Включить Pages и домен (если ещё не включены)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api -X POST repos/${{ github.repository }}/pages -f build_type=workflow || true
-          gh api -X PUT repos/${{ github.repository }}/pages -f cname=roamly.rest -F https_enforced=true || gh api -X PUT repos/${{ github.repository }}/pages -f cname=roamly.rest || true
-          gh api repos/${{ github.repository }}/pages || true
       - uses: actions/configure-pages@v5
-        with:
-          enablement: true
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
