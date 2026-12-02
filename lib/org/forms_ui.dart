@@ -4,6 +4,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
@@ -145,6 +146,10 @@ class FormEditScreen extends StatefulWidget {
 class _FormEditScreenState extends State<FormEditScreen> {
   late final FormDef f = FormDef.fromJson(widget.form.toJson(), id: widget.form.id);
   late final _title = TextEditingController(text: f.title);
+  late final String _was = widget.form.toJson().toString();
+  bool _leave = false;
+
+  bool get _dirty => !_leave && '${(FormDef.fromJson({...f.toJson(), 'title': _title.text.trim().isEmpty ? f.title : _title.text.trim()})).toJson()}' != _was;
 
   Future<void> _save() async {
     final s = App.read(context);
@@ -154,11 +159,14 @@ class _FormEditScreenState extends State<FormEditScreen> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Добавьте хотя бы одно поле'))));
       return;
     }
-    await s.repo.putObj(b.trip.id, kForm, f.id, f.toJson());
+    final changed = widget.isNew || f.toJson().toString() != _was;
+    if (changed) await s.repo.putObj(b.trip.id, kForm, f.id, f.toJson());
     final leaders = await s.org.leaders(b.trip.id);
-    final to = [for (final m in b.members) if (!m.isMe && f.isFor(m.id, leaders)) m.id];
+    final staff = await s.org.staffIds(b.trip.id);
+    final to = [for (final m in b.members) if (!m.isMe && f.isFor(m.id, leaders, staff: staff)) m.id];
     final me = b.me?.name ?? s.myName;
-    await s.repo.sendText(
+    if (changed) {
+      await s.repo.sendText(
       Message(
         id: newId(),
         tripId: b.trip.id,
@@ -167,12 +175,16 @@ class _FormEditScreenState extends State<FormEditScreen> {
         created: DateTime.now(),
         channel: 1,
         text: widget.isNew
-            ? '📝 $me просит заполнить «${f.title}»${f.due > 0 ? ' до ${fmtMs(f.due)}' : ''}: меню поездки ⋮ → «Анкеты»'
+            ? '📝 $me просит заполнить «${f.title}»${f.due > 0 ? ' до ${fmtMs(f.due)}' : ''}: вверху «Важного» — строка «Мне сделать»'
             : '📝 $me изменил(а) анкету «${f.title}» — проверьте, нет ли новых вопросов',
       ),
       at: s.org.devicesOf(b, to),
     );
-    if (mounted) Navigator.pop(context);
+    }
+    if (mounted) {
+      _leave = true;
+      Navigator.pop(context);
+    }
   }
 
   Future<void> _field([QField? x]) async {
@@ -193,7 +205,17 @@ class _FormEditScreenState extends State<FormEditScreen> {
   @override
   Widget build(BuildContext context) {
     final b = widget.b;
-    return Scaffold(
+    return PopScope(
+      canPop: !_dirty,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        final ok = await confirm(context, tr('Выйти без сохранения?'), text: tr('Изменения не сохранятся.'), ok: 'Выйти');
+        if (ok && mounted) {
+          setState(() => _leave = true);
+          if (mounted) Navigator.pop(context);
+        }
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: Text(widget.isNew ? tr('Новый запрос') : tr('Анкета')),
         actions: [
@@ -208,8 +230,11 @@ class _FormEditScreenState extends State<FormEditScreen> {
                 if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Сохранено в «Мои шаблоны»'))));
               } else if (v == 'del') {
                 if (!await confirm(context, tr('Удалить анкету у всех?'), text: tr('Ответы тоже пропадут.'), ok: 'Удалить')) return;
-                await s.repo.delObj(b.trip.id, kForm, f.id);
-                if (context.mounted) Navigator.pop(context);
+                await s.org.deleteForm(b.trip.id, f.id);
+                if (context.mounted) {
+                  setState(() => _leave = true);
+                  Navigator.pop(context);
+                }
               }
             },
             itemBuilder: (_) => [
@@ -252,6 +277,15 @@ class _FormEditScreenState extends State<FormEditScreen> {
             setState(() => f.to = v);
           },
         ),
+        if (f.to != 'some')
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            secondary: const Icon(Icons.person_outline),
+            title: Text(tr('И мне тоже (гид и помощники)')),
+            subtitle: Text(tr('По умолчанию гид и помощники не отвечают на свои запросы')),
+            value: f.staffToo,
+            onChanged: (v) => setState(() => f.staffToo = v),
+          ),
         ListTile(
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.event),
@@ -286,7 +320,7 @@ class _FormEditScreenState extends State<FormEditScreen> {
         ),
         OutlinedButton.icon(onPressed: () => _field(), icon: const Icon(Icons.add), label: Text(tr('Поле'))),
       ]),
-    );
+    ));
   }
 }
 
@@ -404,7 +438,8 @@ class _FormFillScreenState extends State<FormFillScreen> {
         _v[e.key] = t;
       }
     }
-    final miss = f.fields.where((x) => x.required && (_v[x.id] == null || '${_v[x.id]}'.isEmpty)).toList();
+    bool empty(Object? v) => v == null || (v is Iterable && v.isEmpty) || (v is Map && v.isEmpty) || '$v'.isEmpty;
+    final miss = f.fields.where((x) => x.required && empty(_v[x.id])).toList();
     if (miss.isNotEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(trf('Заполните: {0}', [miss.map((x) => x.label).join(', ')]))));
       return;
@@ -701,7 +736,7 @@ Future<String?> editLeg(BuildContext context, Leg l, {required bool arrive}) {
 
 /// Отрезок из своей брони (рейс, поезд): «Это мой прилёт».
 Future<Leg?> legFromBooking(BuildContext context, TripBundle b, {required bool arrive}) async {
-  final list = (await App.read(context).repo.bookings(b.trip.id)).where((x) => x.start != null).toList();
+  final list = (await App.read(context).repo.bookings(b.trip.id)).where((x) => x.start != null && x.kind != BookingKind.hotel).toList();
   if (!context.mounted) return null;
   if (list.isEmpty) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Броней пока нет — загрузите билет в «Брони и билеты»'))));
@@ -721,7 +756,7 @@ Future<Leg?> legFromBooking(BuildContext context, TripBundle b, {required bool a
   final route = RegExp(r'\b([A-Z]{3})\s*[-–→>]\s*([A-Z]{3})\b').firstMatch(x.place);
   return Leg(
     how: bookingKindNames[x.kind] ?? '',
-    no: x.code.isNotEmpty ? x.title : x.title,
+    no: x.title,
     from: route?.group(1) ?? x.place,
     to: route?.group(2) ?? '',
     at: (arrive ? (x.end ?? x.start)! : x.start!).millisecondsSinceEpoch,
@@ -917,11 +952,29 @@ class _ArrivalsScreenState extends State<ArrivalsScreen> with RepoListener<Arriv
   bool _hasForm = false;
   int _window = 60;
   bool _arrive = true;
+  TripTz _tz = const TripTz();
+  Set<String> _staff = {};
+
+  /// Время по поясу поездки (а не по часам телефона гида): трансфер встречают там.
+  String _fmt(int ms, {bool time = true}) {
+    if (ms <= 0) return '';
+    final d = DateTime.fromMillisecondsSinceEpoch(ms);
+    return DateFormat(time ? 'd MMM, HH:mm' : 'd MMM', lang).format(_tz.known ? _tz.tripTime(d) : d);
+  }
+
+  /// Один и тот же аэропорт: «ayt», «AYT Анталья» и «Antalya (AYT)» — одно место.
+  String _placeKey(String p) {
+    final t = p.trim();
+    final iata = RegExp(r'\b([A-Z]{3})\b').firstMatch(t);
+    return iata != null ? iata.group(1)! : t.toLowerCase();
+  }
 
   @override
   Future<void> reload() async {
     final org = App.read(context).org;
     final b = widget.b;
+    final tz = await org.tripTz(b.trip.id);
+    final staff = await org.staffIds(b.trip.id);
     final out = <(String, Leg, bool)>[];
     final filled = <String>{};
     var has = false;
@@ -944,6 +997,8 @@ class _ArrivalsScreenState extends State<ArrivalsScreen> with RepoListener<Arriv
         _legs = out;
         _filled = filled;
         _hasForm = has;
+        _tz = tz;
+        _staff = staff;
       });
     }
   }
@@ -953,10 +1008,10 @@ class _ArrivalsScreenState extends State<ArrivalsScreen> with RepoListener<Arriv
     final l = _legs.where((x) => x.$3 == _arrive && x.$2.at > 0).toList()..sort((a, b) => a.$2.at.compareTo(b.$2.at));
     final out = <List<(String, Leg, bool)>>[];
     for (final x in l) {
-      final place = (_arrive ? x.$2.to : x.$2.from).trim().toLowerCase();
+      final place = _placeKey(_arrive ? x.$2.to : x.$2.from);
       final g = out.where((g) {
         final first = g.first.$2;
-        final gp = (_arrive ? first.to : first.from).trim().toLowerCase();
+        final gp = _placeKey(_arrive ? first.to : first.from);
         return gp == place && (x.$2.at - g.last.$2.at).abs() <= _window * 60000;
       }).lastOrNull;
       if (g != null) {
@@ -973,7 +1028,7 @@ class _ArrivalsScreenState extends State<ArrivalsScreen> with RepoListener<Arriv
     return [
       '${b.trip.name} — ${_arrive ? tr('Прибытие') : tr('Отъезд')}',
       for (final g in _groups)
-        '${fmtMs(g.first.$2.at)}${g.length > 1 ? '–${fmtMs(g.last.$2.at).split(', ').last}' : ''} · ${_arrive ? g.first.$2.to : g.first.$2.from}: '
+        '${_fmt(g.first.$2.at)}${g.length > 1 ? '–${_fmt(g.last.$2.at).split(', ').last}' : ''} · ${_arrive ? g.first.$2.to : g.first.$2.from}: '
             '${g.map((x) => '${b.member(x.$1)?.name ?? ''}${x.$2.no.isNotEmpty ? ' (${x.$2.no})' : ''}').join(', ')}',
     ].join('\n');
   }
@@ -982,7 +1037,8 @@ class _ArrivalsScreenState extends State<ArrivalsScreen> with RepoListener<Arriv
   Widget build(BuildContext context) {
     final b = widget.b;
     final cs = Theme.of(context).colorScheme;
-    final missing = b.members.where((m) => !m.isChild && !_filled.contains(m.id)).toList();
+    final missing = b.members.where((m) => !m.isChild && m.device != null && !_staff.contains(m.id) && !_filled.contains(m.id)).toList();
+    final noTime = _legs.where((x) => x.$3 == _arrive && x.$2.at <= 0).toList();
     return Scaffold(
       appBar: AppBar(title: Text(tr('Прибытие и отъезд')), actions: [
         IconButton(icon: const Icon(Icons.ios_share), tooltip: tr('Выгрузить для трансфера'), onPressed: () => SharePlus.instance.share(ShareParams(text: _text()))),
@@ -1027,7 +1083,7 @@ class _ArrivalsScreenState extends State<ArrivalsScreen> with RepoListener<Arriv
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     ListTile(
                       leading: Icon(_arrive ? Icons.flight_land : Icons.flight_takeoff, color: cs.primary),
-                      title: Text('${_arrive ? g.first.$2.to : g.first.$2.from} · ${fmtMs(g.first.$2.at)}${g.length > 1 ? '–${fmtMs(g.last.$2.at).split(', ').last}' : ''}'),
+                      title: Text('${_arrive ? g.first.$2.to : g.first.$2.from} · ${_fmt(g.first.$2.at)}${g.length > 1 ? '–${_fmt(g.last.$2.at).split(', ').last}' : ''}'),
                       subtitle: Text(g.length > 1 ? trf('{0} чел. — один трансфер', [g.length]) : tr('1 чел.')),
                     ),
                     for (final x in g)
@@ -1036,7 +1092,21 @@ class _ArrivalsScreenState extends State<ArrivalsScreen> with RepoListener<Arriv
                         leading: Avatar(b.member(x.$1)?.name ?? '?', size: 28, device: b.member(x.$1)?.device),
                         title: Text(b.member(x.$1)?.name ?? '—'),
                         subtitle: Text([x.$2.how, x.$2.no, '${x.$2.from} → ${x.$2.to}', x.$2.note].where((t) => t.isNotEmpty && t != ' → ').join(' · ')),
-                        trailing: Text(fmtMs(x.$2.at).split(', ').last),
+                        trailing: Text(_fmt(x.$2.at).split(', ').last),
+                      ),
+                  ]),
+                ),
+              if (noTime.isNotEmpty)
+                Card(
+                  margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    ListTile(leading: Icon(Icons.schedule, color: cs.error), title: Text(tr('Без времени')), subtitle: Text(tr('Время не указано — в трансферы не попали'))),
+                    for (final x in noTime)
+                      ListTile(
+                        dense: true,
+                        leading: Avatar(b.member(x.$1)?.name ?? '?', size: 28, device: b.member(x.$1)?.device),
+                        title: Text(b.member(x.$1)?.name ?? '—'),
+                        subtitle: Text([x.$2.how, x.$2.no, '${x.$2.from} → ${x.$2.to}', x.$2.note].where((t) => t.isNotEmpty && t != ' → ').join(' · ')),
                       ),
                   ]),
                 ),

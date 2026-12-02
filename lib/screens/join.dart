@@ -5,6 +5,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import '../app_state.dart';
 import '../data.dart';
 import '../invite_code.dart';
+import '../plural.dart';
 import '../theme.dart';
 import 'home.dart' show dateRange;
 import 'trip.dart';
@@ -111,6 +112,9 @@ class _ScanScreenState extends State<ScanScreen> {
 class JoinScreen extends StatefulWidget {
   const JoinScreen({super.key, required this.payload});
   final InvitePayload payload;
+
+  /// Беседы, чей экран присоединения уже открыт: вторая такая же ссылка второй экран не открывает.
+  static final Set<String> open = {};
   @override
   State<JoinScreen> createState() => _JoinScreenState();
 }
@@ -122,8 +126,21 @@ class _JoinScreenState extends State<JoinScreen> {
   bool _checked = false;
   bool _ready = false;
   bool _busy = false;
+  String? _guess; // единственный свободный участник с вашим именем — только подсказка, сам не выбирается
 
   InvitePayload get p => widget.payload;
+
+  @override
+  void initState() {
+    super.initState();
+    JoinScreen.open.add(p.trip.id);
+  }
+
+  @override
+  void dispose() {
+    JoinScreen.open.remove(p.trip.id);
+    super.dispose();
+  }
 
   /// Место можно выбрать: у участника ещё нет телефона; ребёнка — только по QR «Ребёнок с телефоном».
   bool _free(Member m) => !p.withPhone.contains(m.id) && (!m.isChild || p.asChild);
@@ -139,13 +156,14 @@ class _JoinScreenState extends State<JoinScreen> {
       setState(() {
         _exists = v;
         _ready = true;
-        // если имя совпадает со свободным участником — предлагаем его
+        // Ничего не выбираем за человека (Петя/Пётр — разные люди, чужое место занять нельзя):
+        // только подсказка «Вы — один из них?» у строки с тем же именем.
         final same = p.members.where((m) => _free(m) && m.name.trim().toLowerCase() == s.myName.trim().toLowerCase()).toList();
-        _picked = same.length == 1 ? same.first.id : null;
+        _guess = same.length == 1 ? same.first.id : null;
         // личное приглашение: второй участник — это вы (имя подставится ваше)
         if (p.trip.isDirect && p.members.length == 2) _picked = p.members[1].id;
-        // в списке нет свободных мест — сразу «новый участник»
-        if (_picked == null && !p.members.any(_free)) _new = true;
+        // в списке нет свободных мест — сразу «новый участник» (если предел тарифа позволяет)
+        if (_picked == null && !p.members.any(_free) && inviteJoinBlock(p, null) == null) _new = true;
       });
     });
   }
@@ -153,8 +171,10 @@ class _JoinScreenState extends State<JoinScreen> {
   String? _blockText(String? meId) {
     final s = App.read(context);
     return switch (inviteJoinBlock(p, meId)) {
-      'taken' => tr('У этого участника уже есть телефон в Roamly. Выберите себя или «Меня нет в списке».'),
-      'limit' => trf('В этой поездке уже {0} телефонов — это предел тарифа организатора. Попросите организатора подключить Premium.', [p.phones]),
+      'taken' => p.trip.isDirect
+          ? tr('Эту ссылку уже открыл другой телефон. Попросите прислать новую.')
+          : tr('У этого участника уже есть телефон в Roamly. Выберите себя или «Меня нет в списке».'),
+      'limit' => trf('В этой беседе уже {0} — это предел тарифа организатора. Новых людей он может подключить с Premium; вы можете выбрать себя в списке, если организатор вас вписал.', [phonesLabel(p.phones)]),
       _ => s.myName.isEmpty ? tr('Сначала введите имя') : null,
     };
   }
@@ -181,8 +201,10 @@ class _JoinScreenState extends State<JoinScreen> {
       nav.pushReplacement(MaterialPageRoute(builder: (_) => TripScreen(tripId: p.trip.id)));
       if (!p.trip.isDirect) {
         messenger.showSnackBar(SnackBar(
-          duration: const Duration(seconds: 6),
-          content: Text(tr('Вы вступили. Переписка, траты и план придут, когда рядом будет кто-то из участников или появится интернет.')),
+          duration: const Duration(seconds: 8),
+          content: Text(p.trip.isGroup
+              ? tr('Вы вступили в группу. История придёт, когда рядом будет кто-то из группы или появится интернет.')
+              : tr('Вы вступили. История — переписка, траты и план — придёт, когда рядом будет кто-то из участников или появится интернет.')),
         ));
       }
     } catch (e) {
@@ -198,6 +220,7 @@ class _JoinScreenState extends State<JoinScreen> {
     if (p.trip.isDirect) return _direct(cs);
     final canJoin = _ready && !_exists && !_busy && (_new || _picked != null);
     final noPhone = p.members.where(_free).isNotEmpty;
+    final limitHit = inviteJoinBlock(p, null) == 'limit'; // «Меня нет в списке» закрыт предлогом тарифа
     return Scaffold(
       appBar: AppBar(title: Text(tr('Присоединиться'))),
       body: ListView(
@@ -209,8 +232,8 @@ class _JoinScreenState extends State<JoinScreen> {
               leading: CircleAvatar(radius: 26, backgroundColor: tripColor(p.trip.type), child: Icon(tripIcon(p.trip.type), color: Colors.white)),
               title: Text(p.trip.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 17)),
               subtitle: Text(p.trip.isGroup
-                  ? trf('группа · участников: {0}', [p.members.length])
-                  : trf('{0} · {1} · участников: {2}', [tr(p.trip.type.label), dateRange(p.trip.start, p.trip.end), p.members.length])),
+                  ? trf('группа · {0}', [membersLabel(p.members.length)])
+                  : trf('{0} · {1} · {2}', [tr(p.trip.type.label), dateRange(p.trip.start, p.trip.end), membersLabel(p.members.length)])),
             ),
           ),
           const SizedBox(height: 16),
@@ -238,7 +261,9 @@ class _JoinScreenState extends State<JoinScreen> {
             if (noPhone)
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-                child: Text(tr('Если организатор уже вписал вас — выберите себя, иначе траты разделятся на лишнего человека.'),
+                child: Text(_guess != null
+                    ? trf('Вы — {0}? Нажмите на своё имя. Если организатор уже вписал вас, выберите себя, иначе траты разделятся на лишнего человека.', [p.members.firstWhere((m) => m.id == _guess).name])
+                    : tr('Если организатор уже вписал вас — выберите себя, иначе траты разделятся на лишнего человека.'),
                     style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
               ),
             Card(
@@ -252,7 +277,9 @@ class _JoinScreenState extends State<JoinScreen> {
                         ? Text(tr('уже в Roamly'))
                         : m.isChild
                             ? Text(p.asChild ? tr('ребёнок') : tr('ребёнок · вступает по QR «Ребёнок с телефоном»'))
-                            : null,
+                            : _guess == m.id
+                                ? Text(tr('Вы — один из них?'), style: TextStyle(color: cs.primary))
+                                : null,
                     trailing: !_free(m)
                         ? null
                         : (!_new && _picked == m.id)
@@ -264,11 +291,14 @@ class _JoinScreenState extends State<JoinScreen> {
                     }),
                   ),
                 ListTile(
+                  enabled: !limitHit,
                   leading: const CircleAvatar(radius: 18, child: Icon(Icons.person_add_alt, size: 18)),
                   title: Text(trf('Меня нет в списке — добавить «{0}»', [me])),
-                  subtitle: Text(p.asChild ? tr('как ребёнка со своим телефоном') : tr('со своим кошельком')),
+                  subtitle: Text(limitHit
+                      ? trf('В беседе уже {0} — предел тарифа организатора', [phonesLabel(p.phones)])
+                      : p.asChild ? tr('как ребёнка со своим телефоном') : tr('со своим кошельком')),
                   trailing: _new ? Icon(Icons.check_circle, color: cs.primary) : const Icon(Icons.radio_button_unchecked),
-                  onTap: () => setState(() => _new = true),
+                  onTap: limitHit ? null : () => setState(() => _new = true),
                 ),
               ]),
             ),
@@ -299,7 +329,7 @@ class _JoinScreenState extends State<JoinScreen> {
 
   /// Приглашение в личный чат: без списков и дат — просто «начать чат».
   Widget _direct(ColorScheme cs) {
-    final who = p.inviterName;
+    final who = p.inviterName.isEmpty ? tr('Вас') : p.inviterName;
     return Scaffold(
       appBar: AppBar(title: Text(tr('Личный чат'))),
       body: Center(
@@ -308,7 +338,7 @@ class _JoinScreenState extends State<JoinScreen> {
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Avatar(who, size: 72),
             const SizedBox(height: 16),
-            Text(trf('{0} приглашает вас в личный чат', [who]),
+            Text(p.inviterName.isEmpty ? tr('Вас приглашают в личный чат') : trf('{0} приглашает вас в личный чат', [who]),
                 textAlign: TextAlign.center, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
             const SizedBox(height: 8),
             Text(tr('Сообщения и звонки. Рядом работает даже без интернета.'),
@@ -320,7 +350,7 @@ class _JoinScreenState extends State<JoinScreen> {
               FilledButton(
                 style: FilledButton.styleFrom(minimumSize: const Size(240, 50)),
                 onPressed: _busy ? null : (_exists ? () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => TripScreen(tripId: p.trip.id))) : _join),
-                child: Text(_exists ? tr('Открыть чат') : tr('Начать чат')),
+                child: Text(_exists ? tr('Открыть чат') : (p.inviterName.isEmpty ? tr('Начать чат') : trf('Начать чат с {0}', [p.inviterName]))),
               ),
           ]),
         ),

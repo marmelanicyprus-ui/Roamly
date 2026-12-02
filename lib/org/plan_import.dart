@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
 
 import '../app_state.dart';
+import '../bookings/pdf_text.dart';
 import '../data.dart';
 import '../docs/docs_screens.dart' show pickDocFile;
 import '../i18n.dart';
@@ -32,7 +33,8 @@ class DraftDay {
   final List<DraftItem> items = [];
   final List<String> note = [];
   bool unsure; // дата угадана по «День N» или без года
-  DraftDay(this.day, this.title, {this.unsure = false});
+  bool outside; // дата вне дат поездки — в план не попадёт, пока гид не выберет день
+  DraftDay(this.day, this.title, {this.unsure = false, this.outside = false});
 }
 
 const _months = {
@@ -77,16 +79,23 @@ List<DraftDay> parseRoute(String text, DateTime tripStart, DateTime tripEnd) {
     } else if (dn != null) {
       nd = DraftDay(start.add(Duration(days: int.parse(dn.group(1)!) - 1)), dn.group(2)!.trim(), unsure: true);
     }
-    if (nd != null && !nd.day.isBefore(start.subtract(const Duration(days: 1))) && !nd.day.isAfter(tripEnd.add(const Duration(days: 1)))) {
-      final same = out.where((x) => DateUtils.isSameDay(x.day, nd!.day)).firstOrNull;
-      if (same != null) {
-        if (same.title.isEmpty) same.title = nd.title;
-        out.remove(same);
-        out.add(same);
-      } else {
-        out.add(nd);
+    if (nd != null) {
+      final inRange = !nd.day.isBefore(start.subtract(const Duration(days: 1))) && !nd.day.isAfter(tripEnd.add(const Duration(days: 1)));
+      final tm = time.firstMatch(line);
+      // «09.10 трансфер» внутри дня, когда 9 октября — не дата поездки, — это время 09:10
+      final asTime = !inRange && a != null && out.isNotEmpty && tm != null && int.parse(tm.group(1)!) < 24 && int.parse(tm.group(2)!) < 60;
+      if (!asTime) {
+        if (!inRange) nd.outside = true;
+        final same = out.where((x) => DateUtils.isSameDay(x.day, nd!.day) && x.outside == nd.outside).firstOrNull;
+        if (same != null) {
+          if (same.title.isEmpty) same.title = nd.title;
+          out.remove(same);
+          out.add(same);
+        } else {
+          out.add(nd);
+        }
+        continue;
       }
-      continue;
     }
     if (out.isEmpty) continue; // до первой даты — вступление, пропускаем
     final t = time.firstMatch(line);
@@ -120,6 +129,11 @@ Future<String> routeText(String path, {void Function(int page)? onPage}) async {
   final low = path.toLowerCase();
   if (low.endsWith('.docx')) return docxText(await File(path).readAsBytes());
   if (low.endsWith('.txt') || low.endsWith('.md')) return File(path).readAsString();
+  if (low.endsWith('.pdf')) {
+    // сначала текстовый слой: читает и кириллицу (у ML Kit на телефоне только латиница)
+    final layer = pdfTextLayer(await File(path).readAsBytes());
+    if (RegExp(r'[A-Za-zА-Яа-яЁё]').allMatches(layer).length >= 30) return layer;
+  }
   final rec = TextRecognizer(script: TextRecognitionScript.latin);
   final tmp = <File>[];
   try {
@@ -214,6 +228,8 @@ class _RouteImportScreenState extends State<RouteImportScreen> {
   String _status = '';
   String? _path;
   bool _saving = false;
+  bool _attach = false;
+  bool _failed = false;
 
   @override
   void initState() {
@@ -229,6 +245,7 @@ class _RouteImportScreenState extends State<RouteImportScreen> {
     }
     setState(() {
       _path = path;
+      _failed = false;
       _status = tr('Читаю маршрут…');
     });
     try {
@@ -238,34 +255,56 @@ class _RouteImportScreenState extends State<RouteImportScreen> {
       final days = parseRoute(text, widget.b.trip.start, widget.b.trip.end);
       if (mounted) setState(() => _days = days);
     } catch (e) {
-      if (mounted) setState(() => _status = '$e');
+      if (mounted) {
+        setState(() {
+          _failed = true;
+          _status = trf('Не удалось прочитать файл: {0}', ['$e']);
+        });
+      }
     }
+  }
+
+  bool _inTrip(DateTime d) {
+    final t = widget.b.trip;
+    final x = DateTime(d.year, d.month, d.day);
+    return !x.isBefore(DateTime(t.start.year, t.start.month, t.start.day)) && !x.isAfter(DateTime(t.end.year, t.end.month, t.end.day));
   }
 
   Future<void> _apply() async {
     final s = App.read(context);
     final b = widget.b;
     setState(() => _saving = true);
-    var n = 0;
+    var n = 0, skipped = 0;
+    final tz = await s.org.tripTz(b.trip.id);
+    final have = {for (final i in await s.repo.plan(b.trip.id)) '${dayKey(tz.dayOf(i.when))}|${i.hm}|${i.title.toLowerCase()}'};
     for (final d in _days!) {
+      if (d.outside) {
+        skipped++;
+        continue;
+      }
       final key = dayKey(d.day);
       final old = (await s.repo.obj('day:${b.trip.id}:$key'))?.data ?? const {};
+      final oldNote = '${old['note'] ?? ''}';
+      final newNote = d.note.join('\n');
       await s.repo.putObj(b.trip.id, kDay, 'day:${b.trip.id}:$key', {
         ...old,
         if (d.title.isNotEmpty) 'title': d.title,
-        if (d.note.isNotEmpty) 'note': [if ('${old['note'] ?? ''}'.isNotEmpty) old['note'], d.note.join('\n')].join('\n'),
+        if (newNote.isNotEmpty && !oldNote.contains(newNote)) 'note': [if (oldNote.isNotEmpty) oldNote, newNote].join('\n'),
       });
       for (final it in d.items) {
-        await s.repo.addPlanItem(PlanItem(id: newId(), tripId: b.trip.id, day: d.day, time: it.hm, title: it.title, at: planAt(d.day, it.hm)));
+        // один и тот же пункт при повторном импорте не дублируется
+        if (have.contains('${dayKey(d.day)}|${it.hm}|${it.title.toLowerCase()}')) continue;
+        await s.repo.addPlanItem(PlanItem(id: newId(), tripId: b.trip.id, day: d.day, time: it.hm, title: it.title, at: tripMoment(tz, d.day, it.hm)));
         n++;
       }
     }
-    // исходный файл — в поездку (у всех в «Важном»)
-    if (_path != null) {
+    // исходный файл — всем в «Важное», только если гид отметил
+    if (_path != null && _attach) {
       await s.media.addFile(b, _path!, p.basename(_path!), mime: _path!.toLowerCase().endsWith('.pdf') ? 'application/pdf' : null, channel: 1);
     }
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(trf('В плане: дней {0}, пунктов {1}', [_days!.length, n]))));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(trf('В плане: дней {0}, пунктов {1}', [_days!.length - skipped, n]) + (skipped > 0 ? ' · ${trf('вне дат поездки пропущено: {0}', [skipped])}' : ''))));
     Navigator.pop(context);
   }
 
@@ -278,7 +317,20 @@ class _RouteImportScreenState extends State<RouteImportScreen> {
         if (days != null && days.isNotEmpty) TextButton(onPressed: _saving ? null : _apply, child: Text(tr('Добавить в план'))),
       ]),
       body: days == null
-          ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [const CircularProgressIndicator(), const SizedBox(height: 12), Text(_status)]))
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  if (!_failed) const CircularProgressIndicator() else Icon(Icons.error_outline, color: cs.error, size: 40),
+                  const SizedBox(height: 12),
+                  Text(_status, textAlign: TextAlign.center),
+                  if (_failed) ...[
+                    const SizedBox(height: 12),
+                    FilledButton(onPressed: _pick, child: Text(tr('Выбрать другой файл'))),
+                  ],
+                ]),
+              ),
+            )
           : days.isEmpty
               ? emptyHint(context, tr('Не нашёл дат в файле. Строки маршрута должны начинаться с даты («8.01», «8 января») или «День 3».'))
               : ListView(padding: const EdgeInsets.only(bottom: 40), children: [
@@ -287,24 +339,32 @@ class _RouteImportScreenState extends State<RouteImportScreen> {
                     child: Text(tr('Проверьте: участники ничего не увидят, пока вы не нажмёте «Добавить в план». Нажмите на строку, чтобы поправить.'),
                         style: TextStyle(color: cs.onSurfaceVariant)),
                   ),
+                  if (_path != null)
+                    CheckboxListTile(
+                      value: _attach,
+                      onChanged: (v) => setState(() => _attach = v == true),
+                      title: Text(tr('Приложить исходный файл всем')),
+                      subtitle: Text(tr('Появится у всех участников в «Важном»')),
+                    ),
                   for (final d in days)
                     Card(
                       margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                      color: d.unsure ? Colors.orange.withValues(alpha: 0.12) : null,
+                      color: d.unsure || d.outside ? Colors.orange.withValues(alpha: 0.12) : null,
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                         ListTile(
                           title: Text(DateFormat('EEEE, d MMMM', lang).format(d.day), style: const TextStyle(fontWeight: FontWeight.w600)),
-                          subtitle: Text(d.title.isEmpty ? tr('без заголовка') : d.title),
+                          subtitle: Text([if (d.outside) tr('Вне дат поездки — не добавится, пока не выберете день'), d.title.isEmpty ? tr('без заголовка') : d.title].join('\n')),
                           trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                             IconButton(
                               icon: const Icon(Icons.event),
                               tooltip: tr('Другой день'),
                               onPressed: () async {
-                                final v = await showDatePicker(context: context, firstDate: widget.b.trip.start.subtract(const Duration(days: 1)), lastDate: widget.b.trip.end, initialDate: d.day);
+                                final v = await showDatePicker(context: context, firstDate: widget.b.trip.start, lastDate: widget.b.trip.end, initialDate: _inTrip(d.day) ? d.day : widget.b.trip.start);
                                 if (v != null) {
                                   setState(() {
                                     d.day = v;
                                     d.unsure = false;
+                                    d.outside = false;
                                   });
                                 }
                               },
@@ -421,9 +481,10 @@ Future<void> savePlanTemplate(BuildContext context, TripBundle b) async {
   final name = await askText(context, tr('Название шаблона'), initial: b.trip.name);
   if (name == null || name.isEmpty) return;
   final start = DateTime(b.trip.start.year, b.trip.start.month, b.trip.start.day);
+  final tz = await s.org.tripTz(b.trip.id);
   final items = [
     for (final i in await s.repo.plan(b.trip.id))
-      {'d': i.localDay.difference(start).inDays, 'hm': i.hm, 'title': i.title, 'note': i.note, 'link': i.link, if (i.lat != null) 'lat': i.lat, if (i.lng != null) 'lng': i.lng},
+      {'d': tz.dayOf(i.when).difference(start).inDays, 'hm': tripWall(tz, i.when).$2, 'title': i.title, 'note': i.note, 'link': i.link, if (i.lat != null) 'lat': i.lat, if (i.lng != null) 'lng': i.lng},
   ];
   final days = [
     for (final o in await s.repo.objs(b.trip.id, kDay))
@@ -446,12 +507,35 @@ Future<void> applyPlanTemplate(BuildContext context, TripBundle b) async {
   final t = await pickTemplate(context, mine, const [], onDelete: (n) => s.org.deleteTemplate('plan', n));
   if (t == null || t.isEmpty) return;
   final start = DateTime(b.trip.start.year, b.trip.start.month, b.trip.start.day);
+  final span = DateTime(b.trip.end.year, b.trip.end.month, b.trip.end.day).difference(start).inDays;
+  final tz = await s.org.tripTz(b.trip.id);
+  var skipped = 0;
   for (final d in (t['days'] as List? ?? const [])) {
-    final day = start.add(Duration(days: (d['d'] as num).toInt()));
-    await s.repo.putObj(b.trip.id, kDay, 'day:${b.trip.id}:${dayKey(day)}', {'title': d['title'] ?? '', 'note': d['note'] ?? '', 'stay': d['stay'] ?? ''});
+    final off = (d['d'] as num).toInt();
+    if (off < 0 || off > span) {
+      skipped++; // день шаблона длиннее этой поездки
+      continue;
+    }
+    final day = DateTime(start.year, start.month, start.day + off);
+    final id = 'day:${b.trip.id}:${dayKey(day)}';
+    final old = (await s.repo.obj(id))?.data ?? const {};
+    // вложения и то, что гид уже вписал в этот день, не теряются
+    await s.repo.putObj(b.trip.id, kDay, id, {
+      ...old,
+      if ('${d['title'] ?? ''}'.isNotEmpty) 'title': d['title'],
+      if ('${d['note'] ?? ''}'.isNotEmpty && !'${old['note'] ?? ''}'.contains('${d['note']}')) 'note': ['${old['note'] ?? ''}', '${d['note']}'].where((x) => x.isNotEmpty).join('\n'),
+      if ('${d['stay'] ?? ''}'.isNotEmpty) 'stay': d['stay'],
+    });
   }
+  final have = {for (final i in await s.repo.plan(b.trip.id)) '${dayKey(tz.dayOf(i.when))}|${tripWall(tz, i.when).$2}|${i.title.toLowerCase()}'};
   for (final i in (t['items'] as List? ?? const [])) {
-    final day = start.add(Duration(days: (i['d'] as num).toInt()));
+    final off = (i['d'] as num).toInt();
+    if (off < 0 || off > span) {
+      skipped++;
+      continue;
+    }
+    final day = DateTime(start.year, start.month, start.day + off);
+    if (have.contains('${dayKey(day)}|${i['hm']}|${'${i['title']}'.toLowerCase()}')) continue;
     await s.repo.addPlanItem(PlanItem(
       id: newId(),
       tripId: b.trip.id,
@@ -462,8 +546,11 @@ Future<void> applyPlanTemplate(BuildContext context, TripBundle b) async {
       link: '${i['link'] ?? ''}',
       lat: (i['lat'] as num?)?.toDouble(),
       lng: (i['lng'] as num?)?.toDouble(),
-      at: planAt(day, '${i['hm']}'),
+      at: tripMoment(tz, day, '${i['hm']}'),
     ));
   }
-  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('План из шаблона добавлен'))));
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(tr('План из шаблона добавлен') + (skipped > 0 ? ' · ${trf('не поместилось в даты поездки: {0}', [skipped])}' : ''))));
+  }
 }

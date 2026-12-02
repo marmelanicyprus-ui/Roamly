@@ -47,6 +47,16 @@ class RoamlyNetPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activity
             result.success(w != null)
             return
         }
+        if (call.method == "country") {
+            // страна по сети и по SIM (без разрешений) — для номеров экстренных служб
+            try {
+                val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
+                result.success(mapOf("net" to tm.networkCountryIso, "sim" to tm.simCountryIso))
+            } catch (e: Exception) {
+                result.success(mapOf<String, String>())
+            }
+            return
+        }
         if (call.method != "state") {
             result.notImplemented()
             return

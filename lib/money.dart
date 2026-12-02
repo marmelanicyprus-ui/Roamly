@@ -129,3 +129,29 @@ List<Settlement> settle(Map<String, int> bal) {
   }
   return out;
 }
+
+/// Доли траты без выбывшего, по тому, как трату делили ([Expense.mode]):
+/// «по правилам» — доля кошелька уменьшается на вес человека (дети — по проценту поездки),
+/// «поровну» — на одну долю из числа людей кошелька, «вручную» — только если в кошельке больше
+/// никого не остаётся (иначе null: правит гид в самой трате). [alreadyLeft] — выбывшие раньше:
+/// их в кошельке уже не считаем, чтобы не резать долю повторно.
+Map<String, int>? recalcWithout(TripBundle b, Expense e, Member m, {Set<String> alreadyLeft = const {}}) {
+  final wallet = b.membersOf(m.walletId).where((x) => !alreadyLeft.contains(x.id) || x.id == m.id).toList();
+  final cp = b.trip.childPercent;
+  double w(Member x) => e.mode == SplitMode.equal ? 1.0 : weightOf(x, cp);
+  final double keep;
+  if (e.mode == SplitMode.manual) {
+    if (wallet.any((x) => x.id != m.id)) return null;
+    keep = 0;
+  } else {
+    final total = wallet.fold<double>(0, (a, x) => a + w(x));
+    if (total <= 0) return null;
+    keep = 1 - w(m) / total;
+  }
+  final weights = {
+    for (final p in e.parts.entries)
+      if (p.key == m.walletId) p.key: p.value * keep else p.key: p.value.toDouble(),
+  }..removeWhere((k, v) => v <= 0);
+  if (weights.isEmpty) return null;
+  return splitByWeights(e.tripCents, weights);
+}

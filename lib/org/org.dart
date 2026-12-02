@@ -280,6 +280,55 @@ class Alloc {
         units: [for (final u in (j['units'] as List? ?? const [])) Unit.fromJson(u as Map)],
       );
   Unit? unitOf(String memberId) => units.where((u) => u.members.contains(memberId) || u.leader == memberId).firstOrNull;
+
+  /// Записи до 1.2 хранили единицы внутри распределения — при следующем сохранении они станут отдельными объектами.
+  bool legacy = false;
+
+  /// Шапка распределения без единиц: единицы — отдельные объекты `unit:<распределение>:<единица>`,
+  /// чтобы два человека, правящие разные машины/номера, не затирали друг друга.
+  Map<String, dynamic> toHeadJson() => toJson()..remove('units');
+
+  static String unitObjId(String allocId, String unitId) => 'unit:$allocId:$unitId';
+  static bool isUnitObj(Obj o) => o.id.startsWith('unit:');
+
+  /// Данные объекта-единицы: порядок `o` нужен, чтобы единицы шли как их расставил гид.
+  static Map<String, dynamic> unitObjData(String allocId, Unit u, int order) => {'alloc': allocId, 'o': order, ...u.toJson()};
+
+  /// Собрать распределения из объектов: шапки + отдельные единицы (поверх старых встроенных).
+  static List<Alloc> assemble(Iterable<Obj> objs) {
+    final heads = <String, Alloc>{};
+    final byAlloc = <String, List<(int, Unit)>>{};
+    for (final o in objs) {
+      if (isUnitObj(o)) {
+        byAlloc.putIfAbsent('${o.data['alloc']}', () => []).add(((o.data['o'] as num?)?.toInt() ?? 0, Unit.fromJson(o.data)));
+      } else {
+        final a = fromObj(o);
+        a.legacy = a.units.isNotEmpty;
+        heads[o.id] = a;
+      }
+    }
+    for (final e in heads.entries) {
+      final l = byAlloc[e.key];
+      if (l == null) continue;
+      l.sort((x, y) => x.$1.compareTo(y.$1));
+      for (final (_, u) in l) {
+        final i = e.value.units.indexWhere((x) => x.id == u.id);
+        if (i >= 0) {
+          e.value.units[i] = u;
+        } else {
+          e.value.units.add(u);
+        }
+      }
+    }
+    return heads.values.toList();
+  }
+
+  /// Копия (для сравнения «до» и «после» правки).
+  Alloc copy() {
+    final a = Alloc.fromJson(toJson(), id: id);
+    a.legacy = legacy;
+    return a;
+  }
 }
 
 /// Подсказки (не ограничения): типы распределений, виды единиц и подписи старшего.
@@ -1097,7 +1146,52 @@ class OrgService extends ChangeNotifier {
 
   // ---------- распределение ----------
 
-  Future<List<Alloc>> allocs(String tripId) async => [for (final o in await repo.objs(tripId, kAlloc)) Alloc.fromObj(o)];
+  Future<List<Alloc>> allocs(String tripId) async => Alloc.assemble(await repo.objs(tripId, kAlloc));
+
+  /// Единицы, которые за время правки изменил кто-то другой, а я тоже менял: «Изменено другим».
+  Future<List<String>> allocConflicts(String tripId, Alloc before, Alloc mine) async {
+    final now = (await allocs(tripId)).where((x) => x.id == before.id).firstOrNull;
+    if (now == null) return const [];
+    String j(Unit? u) => u == null ? '' : jsonEncode(u.toJson());
+    final out = <String>[];
+    for (final u in mine.units) {
+      final was = before.units.where((x) => x.id == u.id).firstOrNull;
+      final cur = now.units.where((x) => x.id == u.id).firstOrNull;
+      if (j(was) != j(u) && j(cur) != j(was)) out.add(u.name);
+    }
+    for (final u in before.units) {
+      if (!mine.units.any((x) => x.id == u.id) && j(now.units.where((x) => x.id == u.id).firstOrNull) != j(u)) out.add(u.name);
+    }
+    return out;
+  }
+
+  /// Сохранить распределение: шапка и каждая изменённая единица — отдельными объектами.
+  /// [before] — как было при открытии (null — новое). Пишутся только изменённые единицы.
+  Future<void> saveAlloc(String tripId, Alloc a, {Alloc? before}) async {
+    final headSame = before != null && !before.legacy && jsonEncode(before.toHeadJson()) == jsonEncode(a.toHeadJson());
+    if (!headSame) await repo.putObj(tripId, kAlloc, a.id, a.toHeadJson());
+    for (var i = 0; i < a.units.length; i++) {
+      final u = a.units[i];
+      final was = before == null || before.legacy ? null : before.units.where((x) => x.id == u.id).firstOrNull;
+      final wasOrder = was == null ? -1 : before!.units.indexOf(was);
+      if (was != null && wasOrder == i && jsonEncode(was.toJson()) == jsonEncode(u.toJson())) continue;
+      await repo.putObj(tripId, kAlloc, Alloc.unitObjId(a.id, u.id), Alloc.unitObjData(a.id, u, i));
+    }
+    if (before != null) {
+      for (final u in before.units) {
+        if (!a.units.any((x) => x.id == u.id)) await repo.delObj(tripId, kAlloc, Alloc.unitObjId(a.id, u.id));
+      }
+    }
+  }
+
+  /// Удалить распределение вместе с единицами.
+  Future<void> deleteAlloc(String tripId, Alloc a) async {
+    for (final u in a.units) {
+      await repo.delObj(tripId, kAlloc, Alloc.unitObjId(a.id, u.id));
+    }
+    await repo.delObj(tripId, kAlloc, a.id);
+    await repo.delObj(tripId, kForm, 'lf:${a.id}');
+  }
 
   // ---------- шаблоны гида (на телефоне, для любой поездки) ----------
 

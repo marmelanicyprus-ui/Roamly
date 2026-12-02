@@ -49,13 +49,23 @@ Future<void> showRoleMenu(BuildContext context, TripBundle b, Roles roles, Membe
   final isAsst = roles.isAssistant(m.id);
   final isGuide = roles.isGuide(m.id);
   final iAmGuide = roles.isGuide(b.me?.id);
+  // роль нужна только тому, у кого есть телефон с ключом: иначе он не получит приватные ответы и документы
+  final reachable = m.device != null && m.pub != null;
+  final canAsst = !isGuide && !isAsst && reachable;
+  final canGuide = !isGuide && iAmGuide && reachable;
+  if (!canAsst && !isAsst && !canGuide) {
+    if (context.mounted && !isGuide) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(trf('{0}: ещё нет Roamly или ключа телефона — роль можно назначить, когда человек откроет приложение', [m.name]))));
+    }
+    return;
+  }
   final v = await showModalBottomSheet<String>(
     context: context,
     showDragHandle: true,
     builder: (ctx) => SafeArea(
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         ListTile(title: Text(m.name, style: const TextStyle(fontWeight: FontWeight.w600)), subtitle: Text(tr('Роль в поездке'))),
-        if (!isGuide && !isAsst)
+        if (canAsst)
           ListTile(
             leading: const Icon(Icons.support_agent),
             title: Text(tr('Сделать помощником')),
@@ -63,7 +73,7 @@ Future<void> showRoleMenu(BuildContext context, TripBundle b, Roles roles, Membe
             onTap: () => Navigator.pop(ctx, 'assistant'),
           ),
         if (isAsst) ListTile(leading: const Icon(Icons.person_remove_outlined), title: Text(tr('Снять с помощников')), onTap: () => Navigator.pop(ctx, 'member')),
-        if (!isGuide && iAmGuide)
+        if (canGuide)
           ListTile(
             leading: const Icon(Icons.flag_outlined),
             title: Text(tr('Передать роль гида')),

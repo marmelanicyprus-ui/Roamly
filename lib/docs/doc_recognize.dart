@@ -20,6 +20,7 @@ const docFieldNames = {
 
 const docTypes = {
   'passport': 'Паспорт',
+  'passport_ru': 'Паспорт РФ',
   'id': 'ID-карта',
   'visa': 'Виза',
   'license': 'Права',
@@ -151,6 +152,7 @@ void _ruPassport(String l2, DocFields f, DateTime? now) {
   }
   f['country'] = 'RUS';
   f['nationality'] = 'RUS';
+  f['type'] = 'passport_ru'; // внутренний, не загранпаспорт
 }
 
 /// Проверка контрольной цифры номера (для подсказки «проверьте номер»).
@@ -182,7 +184,8 @@ DocFields recognizeDoc(String text, {DateTime? now}) {
       ? 'license'
       // паспорт — раньше свидетельства: в каждом паспорте есть «дата / место рождения»
       : has(['passport', 'паспорт', 'reisepass', 'pasaporte', 'passaporte'])
-          ? 'passport'
+          // «ПАСПОРТ» без «PASSPORT» и не «загранпаспорт» — внутренний паспорт РФ
+          ? (has(['паспорт']) && !has(['passport', 'загран', 'заграничный']) ? 'passport_ru' : 'passport')
           : has(['birth certificate', 'свидетельство о рождении', 'geburtsurkunde', 'certificado de nacimiento', 'acta de nacimiento', 'certidão de nascimento'])
               ? 'birth'
               : has(['visa', 'виза'])
@@ -213,7 +216,7 @@ DocFields recognizeDoc(String text, {DateTime? now}) {
       if (n.length >= 5) f['number'] = n;
     }
   }
-  if (!f.containsKey('expiry')) {
+  if (!f.containsKey('expiry') && f['type'] != 'passport_ru') {
     // подписи нет — берём самую позднюю будущую дату и помечаем «угадано, проверьте»
     final future = [for (final m in _dateRe.allMatches(text)) parseDmy(m[0]!)].whereType<DateTime>().where((d) => d.isAfter(now!)).toList()..sort();
     if (future.isNotEmpty) {

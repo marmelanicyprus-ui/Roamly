@@ -43,7 +43,7 @@ String buildInviteLink(TripBundle b, {bool asChild = false, String? organizer, i
     'c': asChild ? 1 : 0,
     't': [t.id, t.name, t.type.index, t.start.millisecondsSinceEpoch, t.end.millisecondsSinceEpoch, t.currency, t.childPercent],
     'w': [for (final w in b.wallets) [w.id, w.name]],
-    'm': [for (final m in b.members) [m.id, m.name, m.isChild ? 1 : 0, walletIdx[m.walletId] ?? 0, if (m.device != null) 1]],
+    'm': [for (final m in b.members) [m.id, m.name, m.isChild ? 1 : 0, walletIdx[m.walletId] ?? 0, if (m.device != null || m.isMe) 1]],
     if (t.meetingText != null) 'p': [t.meetingText, t.meetingTime, t.meetingLat, t.meetingLng, t.meetingUntil],
     if (t.kind != 0) 'k': t.kind,
     if (organizer != null && organizer.isNotEmpty) 'o': organizer,
@@ -139,6 +139,9 @@ InvitePayload? parseInvite(String raw) {
 /// Приглашение, найденное до ввода имени (вставили на первом экране) — main.dart откроет его после онбординга.
 final pendingInvite = ValueNotifier<InvitePayload?>(null);
 
+/// Приглашение, пришедшее ссылкой до ввода имени: первый экран показывает карточку «Вас приглашают…».
+final waitingInvite = ValueNotifier<InvitePayload?>(null);
+
 /// Приглашение из буфера обмена (скопировали ссылку из мессенджера). null — нет.
 Future<InvitePayload?> inviteFromClipboard() async {
   try {
@@ -200,6 +203,8 @@ Future<void> joinInvite(Repo repo, InvitePayload p,
 /// Место участника, у которого уже есть телефон, занять нельзя; новый телефон сверх лимита — тоже.
 String? inviteJoinBlock(InvitePayload p, String? meId) {
   if (meId != null && p.withPhone.contains(meId)) return 'taken';
-  if (p.limit > 0 && !p.trip.isDirect && p.phones + 1 > p.limit) return 'limit';
+  // Предел тарифа закрывает только «Меня нет в списке» (новый телефон). Тот, кого организатор уже вписал
+  // (взрослый без телефона, ребёнок с телефоном), вступает всегда — иначе список «по имени» нельзя было бы позвать.
+  if (meId == null && p.limit > 0 && !p.trip.isDirect && p.phones + 1 > p.limit) return 'limit';
   return null;
 }

@@ -103,15 +103,40 @@ class LocationService extends ChangeNotifier {
   Future<void> setSharing(String tripId, bool on) => setMode(tripId, on ? 'always' : 'off');
 
   /// Ответ на «Где ты?»: отправить своё место в эту беседу один раз (даже в режиме «по запросу»).
-  Future<void> sendOnce(String tripId) async {
-    final p = me;
+  /// Нет сохранённого места — запрашивает его сейчас (до 15 с). false — места получить не удалось
+  /// (нет разрешения, GPS выключен): об этом надо сказать человеку, а не молчать.
+  Future<bool> sendOnce(String tripId, {String? toName}) async {
+    var p = me;
+    if (p == null || DateTime.now().difference(p.timestamp) > const Duration(minutes: 5)) {
+      try {
+        if (await Geolocator.isLocationServiceEnabled()) {
+          var perm = await Geolocator.checkPermission();
+          if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
+          if (perm == LocationPermission.always || perm == LocationPermission.whileInUse) {
+            p = await Geolocator.getCurrentPosition(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high))
+                .timeout(const Duration(seconds: 15));
+            me = p;
+            notifyListeners();
+          }
+        }
+      } catch (_) {}
+    }
     final b = await repo.bundle(tripId);
-    if (p == null || b.me == null) return;
+    if (p == null || b.me == null) return false;
     final pos = MemberPos(p.latitude, p.longitude, p.accuracy, DateTime.now().millisecondsSinceEpoch, _battery);
     (_pos[tripId] ??= {})[b.me!.id] = pos;
     final data = {'m': b.me!.id, ...pos.toJson()};
     sendNearby?.call(tripId, data);
     sendServer?.call(tripId, data);
+    await repo.emitEvent(tripId, 'loc.ans', {'name': b.me!.name, 'ok': true});
+    return true;
+  }
+
+  /// Отказался показывать место на «Где ты?» — спросивший увидит строку в чате.
+  Future<void> refuseOnce(String tripId) async {
+    final b = await repo.bundle(tripId);
+    if (b.me == null) return;
+    await repo.emitEvent(tripId, 'loc.ans', {'name': b.me!.name, 'ok': false});
   }
 
   /// Пришёл вопрос «Где ты?» для меня: беседа и кто спрашивает (показывает main.dart).

@@ -2109,6 +2109,7 @@ class Repo extends ChangeNotifier {
         await _sysLine(tx, 'm-${e.id}', e, '🆘 ${d['name'] ?? ''}: SOS!${d['lat'] != null ? ' · на карте' : ''}',
             channel: 1, author: d['member'] as String?, ref: 'sos:${d['id']}');
         await _replay(tx, e.tripId, 'sos.end', (x) => x['id'] == d['id']);
+        await _replay(tx, e.tripId, 'sos.loc', (x) => x['id'] == d['id']);
       case 'sos.end':
         final n = await tx.update('sos', {'ended': e.ts}, where: 'id = ? AND (ended IS NULL OR ended = 0)', whereArgs: [d['id']]);
         if (n > 0) await _sysLine(tx, 'm-${e.id}', e, '✅ ${d['name'] ?? ''}: тревога снята — всё в порядке', channel: 1);
@@ -2160,7 +2161,7 @@ class Repo extends ChangeNotifier {
               : d['missed'] == true
                   ? '📞 Пропущенный ${video ? 'видеозвонок' : 'звонок'}${name.isEmpty ? '' : ' от $name'}'
                   : '📞 ${video ? 'Видеозвонок' : 'Звонок'} завершён';
-          await tx.update('messages', {'ref_id': 'callx:$room:${video ? 1 : 0}', 'text': text}, where: 'id = ?', whereArgs: [r['id']]);
+          await tx.update('messages', {'ref_id': 'callx:$room:${video ? 1 : 0}${d['missed'] == true ? ':missed' : ''}', 'text': text}, where: 'id = ?', whereArgs: [r['id']]);
         }
       case 'pack.add':
         if (await _isDeleted(tx, d['id'] as String)) return ok;
@@ -2323,6 +2324,17 @@ class Repo extends ChangeNotifier {
         }
       case 'role':
         break; // роли считаются из журнала (roles()), чтобы чужая запись не перебила права гида
+      case 'loc.ans':
+        // ответ на «Где ты?»: показал или отказался — видно в чате
+        await _sysLine(tx, 'm-${e.id}', e, d['ok'] == true ? '📍 ${d['name'] ?? ''} показал(а) своё место' : '📍 ${d['name'] ?? ''} не стал(а) показывать место', channel: 1);
+      case 'sos.loc':
+        // место того, кто поднял тревогу без GPS, пришло позже (или обновилось) — только от него самого
+        final sr = await tx.query('sos', columns: ['device', 'ts'], where: 'id = ?', whereArgs: [d['id']]);
+        if (sr.isEmpty) break; // тревога ещё не пришла — повторится вместе с ней (_replay)
+        if (sr.first['device'] == e.device && d['lat'] is num && d['lng'] is num) {
+          await tx.update('sos', {'lat': d['lat'], 'lng': d['lng'], 'acc': d['acc'], if (d['battery'] != null) 'battery': d['battery']},
+              where: 'id = ?', whereArgs: [d['id']]);
+        }
       default:
         debugPrint('sync: неизвестный тип записи ${e.type} — применится после обновления приложения');
         return EvSt.unknown;
@@ -3177,6 +3189,10 @@ class Repo extends ChangeNotifier {
   }
 
   Future<void> endSos(String tripId, String id, String name) => _one(tripId, 'sos.end', {'id': id, 'name': name});
+
+  /// Тревога поднята без GPS или место уточнилось — досылаем его всем (запись sos.loc).
+  Future<void> updateSosLoc(String tripId, String id, {required double lat, required double lng, double? acc, int? battery}) =>
+      _one(tripId, 'sos.loc', {'id': id, 'lat': lat, 'lng': lng, 'acc': acc, 'battery': battery});
 
   /// Действующие тревоги (не снятые, за последние сутки).
   Future<List<Map<String, Object?>>> activeSos({String? tripId}) async {

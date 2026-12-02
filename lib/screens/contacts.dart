@@ -26,7 +26,8 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
 
   @override
   Future<void> reload() async {
-    final list = await repo.contacts();
+    // люди без телефона (дети, добавленные по имени) — не контакты: им нельзя ни написать, ни позвонить
+    final list = [for (final c in await repo.contacts()) if (c.device != null || c.directTripId != null) c];
     final blocked = await repo.blockedDevices();
     final pending = await repo.pendingInvites2();
     if (mounted) {
@@ -45,9 +46,10 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
   Widget _pendingTile(String tripId, Map v, ColorScheme cs) {
     final ts = (v['ts'] as num?)?.toInt() ?? 0;
     final left = 7 - (DateTime.now().millisecondsSinceEpoch - ts) ~/ 86400000;
+    final to = parseInvite('${v['link']}')?.members.skip(1).firstOrNull?.name ?? '';
     return ListTile(
       leading: CircleAvatar(backgroundColor: cs.surfaceContainerHighest, child: const Icon(Icons.hourglass_top)),
-      title: Text(tr('Приглашение отправлено · ждём')),
+      title: Text(to.isEmpty || to == 'Новый контакт' ? tr('Приглашение отправлено · ждём') : trf('Приглашение для {0} · ждём', [to])),
       subtitle: Text(trf('Исчезнет само через {0} дн., если не откроют', [left < 1 ? 1 : left])),
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
         IconButton(
@@ -113,7 +115,7 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
     if (c.pub == null) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         duration: const Duration(seconds: 6),
-        content: Text(trf('Ключ телефона {0} ещё не пришёл. Пусть {1} обновит Roamly до 0.5.1, откроет его рядом с вами или в интернете и нажмёт ⟳ в Контактах.', [c.name, c.name])),
+        content: Text(trf('Ключ телефона {0} ещё не пришёл. Он придёт сам, когда {0} откроет Roamly рядом с вами или в интернете.', [c.name])),
       ));
       return;
     }
@@ -124,10 +126,31 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
   /// Имя придёт само, когда человек откроет ссылку.
   Future<void> _invite() async {
     final s = App.read(context);
-    final link = webLinkFor(await s.direct.inviteLink(tr('Новый контакт'), 'EUR'));
-    final text = _inviteText(link);
+    // необязательная подпись «кому» — чтобы в списке ожидающих было видно, кто это
+    final nameC = TextEditingController();
+    final label = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr('Кого приглашаете?')),
+        content: TextField(
+          controller: nameC,
+          autofocus: true,
+          textCapitalization: TextCapitalization.words,
+          decoration: InputDecoration(labelText: tr('Имя (необязательно)'), helperText: tr('Только для вас: чтобы потом узнать приглашение')),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, nameC.text.trim()), child: Text(tr('Дальше'))),
+        ],
+      ),
+    );
+    if (label == null || !mounted) return; // отменили — ничего не создаём
+    final roamlyLink = await s.direct.inviteLink(label.isEmpty ? 'Новый контакт' : label, 'EUR'); // в данных — по-русски
+    final text = _inviteText(webLinkFor(roamlyLink));
     if (!mounted) return;
-    await shareInvite(context, text, hint: tr('Ссылка личная: кто её откроет, попадёт в личный чат с вами. Отправьте её одному человеку.'));
+    final sent = await shareInvite(context, text, hint: tr('Ссылка личная: кто её откроет, попадёт в личный чат с вами. Отправьте её одному человеку.'));
+    // закрыли «Поделиться», ничего не отправив, — «ждём» не создаём
+    if (!sent) await s.direct.cancelInviteLink(roamlyLink);
   }
 
   Future<void> _refresh() async {
@@ -136,22 +159,21 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
     try {
       final n = await s.direct.ensureIdent(force: true);
       s.server.poke();
-      messenger.showSnackBar(SnackBar(content: Text(trf('Ключ отправлен в беседы: {0}. Остальные увидят вас, когда будут на связи.', [n]))));
-    } catch (e) {
-      messenger.showSnackBar(SnackBar(duration: const Duration(seconds: 8), content: Text(trf('Ошибка ключа: {0}', [e]))));
+      messenger.showSnackBar(SnackBar(content: Text(trf('Готово: ваши данные для связи отправлены в беседах: {0}. Остальные увидят вас, когда будут на связи.', [n]))));
+    } catch (_) {
+      messenger.showSnackBar(SnackBar(duration: const Duration(seconds: 8), content: Text(s.direct.lastError ?? tr('Не получилось. Проверьте интернет и попробуйте ещё раз.'))));
     }
     reload();
   }
 
 
+  /// Служебная строка только когда что-то не так, понятным текстом (раньше здесь всегда писали про ключ).
   Widget _diag(ColorScheme cs) {
     final err = App.read(context).direct.lastError;
+    if (err == null) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-      child: Text(
-        err == null ? tr('Ключ этого телефона в порядке') : trf('Ошибка ключа: {0}', [err]),
-        style: TextStyle(fontSize: 12, color: err == null ? cs.onSurfaceVariant : cs.error),
-      ),
+      child: Text(err, style: TextStyle(fontSize: 12, color: cs.error)),
     );
   }
 
@@ -205,9 +227,7 @@ class _ContactsScreenState extends State<ContactsScreen> with RepoListener<Conta
                           ? tr('личный чат')
                           : c.pub != null
                               ? tr('из общей поездки · можно писать')
-                              : c.device != null
-                                  ? tr('ждём ключ с его телефона')
-                                  : tr('телефон пока не на связи')),
+                              : tr('ждём ключ с его телефона')),
                       onTap: () => _open(c),
                       trailing: IconButton(icon: const Icon(Icons.call_outlined), tooltip: tr('Позвонить'), onPressed: () => _open(c, call: true)),
                     );

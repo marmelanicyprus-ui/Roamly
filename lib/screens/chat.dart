@@ -28,7 +28,7 @@ import 'add_expense.dart';
 import 'meeting.dart';
 import 'pick_chat.dart';
 import 'sos.dart' show SosAlertScreen;
-import 'trip.dart' show RepoListener, startTripCall;
+import 'trip.dart' show RepoListener, startTripCall, openDirect;
 
 const _reactionSet = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '👌'];
 
@@ -45,10 +45,17 @@ class ChatTab extends StatefulWidget {
   State<ChatTab> createState() => _ChatTabState();
 }
 
-class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
+class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab>, AutomaticKeepAliveClientMixin<ChatTab> {
+  // вкладка не пересобирается при перелистывании: недописанное, цитата и запись голосового не пропадают
+  @override
+  bool get wantKeepAlive => true;
+
   List<Message> _msgs = [];
   Map<String, Message> _byId = {};
   Map<String, Expense> _expenses = {};
+  Map<String, String> _expAuthors = {}; // трата → телефон, который её записал
+  Set<String> _excludedDevs = {}; // выбывшие участники: в «прочитано всеми» не считаются
+  bool _staff = true; // гид или помощник (в группе и личном — да)
   List<Receipt> _rcpt = [];
   int? _unsentSince;
   Map<String, Media> _media = {};
@@ -62,6 +69,14 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
   Roles? _roles; // гид и помощники — значок у имени
   final _text = TextEditingController();
   final _scroll = ScrollController();
+
+  // поиск по переписке: найденные сообщения и текущее
+  List<String> _hits = [];
+  int _hit = -1;
+  final Map<String, GlobalKey> _keys = {};
+  List<Object> _rows = []; // что показано (сверху вниз — с конца): сообщения и плашки дат
+  int _newCount = 0; // пришло, пока читали старое
+  String? _lastId;
 
   Message? _replyTo;
   Message? _editing;
@@ -83,10 +98,55 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
       _onTyping();
     });
     widget.search?.addListener(_onSearch);
+    _scroll.addListener(() {
+      if (_newCount > 0 && _scroll.hasClients && _scroll.offset < 60 && mounted) setState(() => _newCount = 0);
+    });
   }
 
   void _onSearch() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final q = _query;
+    final hits = q.isEmpty ? <String>[] : [for (final m in _visible()) if (m.text.toLowerCase().contains(q)) m.id];
+    setState(() {
+      _hits = hits;
+      _hit = hits.isEmpty ? -1 : hits.length - 1; // с самого нового
+    });
+    if (_hit >= 0) _scrollTo(_hits[_hit]);
+  }
+
+  /// Сообщения без заблокированных и без скрытых фото.
+  List<Message> _visible() {
+    final blockedIds = {for (final m in widget.b.members) if (m.device != null && _blocked.contains(m.device)) m.id};
+    final visibleMsgs = blockedIds.isEmpty ? _msgs : _msgs.where((m) => !blockedIds.contains(m.authorId)).toList();
+    return _hideMedia
+        ? visibleMsgs.where((m) {
+            final md = _mediaOf(m);
+            return md == null || md.kind == MediaKind.voice || md.kind == MediaKind.file;
+          }).toList()
+        : visibleMsgs;
+  }
+
+  void _stepHit(int d) {
+    if (_hits.isEmpty) return;
+    final n = _hits.length;
+    setState(() => _hit = ((_hit + d) % n + n) % n);
+    _scrollTo(_hits[_hit]);
+  }
+
+  /// Прокрутить к сообщению: если его ещё не построили — сначала грубо по номеру, потом точно.
+  void _scrollTo(String id, [int tries = 0]) {
+    final key = _keys[id];
+    final ctx = key?.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(ctx, alignment: 0.5, duration: const Duration(milliseconds: 250));
+      return;
+    }
+    if (tries > 6 || !_scroll.hasClients) return;
+    final i = _rows.indexWhere((r) => r is Message && r.id == id);
+    if (i < 0) return;
+    final target = (i * 70.0).clamp(0.0, _scroll.position.maxScrollExtent);
+    _scroll.jumpTo(target);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollTo(id, tries + 1));
   }
 
   @override
@@ -105,10 +165,28 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
     final hide = await repo.hideMedia(id);
     final blocked = await repo.blockedDevices();
     final request = widget.b.trip.isDirect && await repo.isRequest(id);
+    final authors = await repo.expenseAuthors(id);
+    final left = await repo.leftMembers(id);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final excluded = <String>{
+      for (final x in widget.b.members)
+        if (x.device != null && left[x.id] != null && left[x.id]! <= nowMs) x.device!,
+    };
+    final staff = !widget.b.trip.isTrip || await repo.isPrivileged(id);
     if (!mounted) return;
     final roles = widget.b.trip.isTrip || widget.b.trip.isGroup ? await App.read(context).org.roles(id) : null;
     if (!mounted) return;
     setState(() {
+      // пока читали старое — считаем чужие новые, чтобы показать «↓ N новых»
+      if (_lastId != null && msgs.isNotEmpty && msgs.last.id != _lastId && _scroll.hasClients && _scroll.offset > 250) {
+        final at = msgs.indexWhere((m) => m.id == _lastId);
+        final fresh = (at < 0 ? msgs : msgs.sublist(at + 1)).where((m) => m.authorId != widget.b.me?.id).length;
+        _newCount += fresh;
+      }
+      _lastId = msgs.isEmpty ? null : msgs.last.id;
+      _expAuthors = authors;
+      _excludedDevs = excluded;
+      _staff = staff;
       _msgs = msgs;
       _byId = {for (final m in all) m.id: m};
       _expenses = {for (final e in ex) e.id: e};
@@ -137,6 +215,8 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
   void dispose() {
     widget.search?.removeListener(_onSearch);
     _recTick?.cancel();
+    // недописанное сохраняем сразу, даже если не прошло 0,7 с
+    if (_draftLoaded && _editing == null && _text.text.trim().isNotEmpty) repo.setSetting(_draftKey, _text.text);
     _draftTimer?.cancel();
     _rec.dispose();
     _text.dispose();
@@ -147,13 +227,14 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
   // ---------------- отправка ----------------
 
   /// Упомянутые в тексте участники (@Имя) → их телефоны.
-  List<String> _mentionedDevices(String text) {
-    final lower = text.toLowerCase();
-    return [
-      for (final m in widget.b.members)
-        if (!m.isMe && m.device != null && lower.contains('@${m.name.toLowerCase()}')) m.device!,
-    ];
-  }
+  List<String> _mentionedDevices(String text) => [
+        for (final m in widget.b.members)
+          if (!m.isMe && m.device != null && _mentions(text, m.name)) m.device!,
+      ];
+
+  /// «@Имя» по границе слова: «@Ann» не считается упоминанием Anna.
+  static bool _mentions(String text, String name) =>
+      RegExp('@${RegExp.escape(name)}(?![\\p{L}\\p{N}_])', caseSensitive: false, unicode: true).hasMatch(text);
 
   // ---------------- черновик и «печатает…» ----------------
 
@@ -188,7 +269,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
       tripId: widget.b.trip.id,
       authorId: widget.b.me?.id,
       kind: MsgKind.text,
-      text: tr('📍 Моё место'),
+      text: '📍 Моё место', // уходит другим — по-русски; в пузыре подпись берётся из refId
       refId: 'loc:${p.latitude.toStringAsFixed(6)},${p.longitude.toStringAsFixed(6)}',
       created: DateTime.now(),
       channel: widget.channel,
@@ -198,6 +279,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
   Future<void> _send() async {
     final t = _text.text.trim();
     if (t.isEmpty) return;
+    if (widget.channel == 1 && _editing == null && !App.read(context).features.check(context, 'chat.important')) return;
     _text.clear();
     _draftTimer?.cancel();
     repo.setSetting(_draftKey, '');
@@ -284,7 +366,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
       if (!direct)
         ListTile(
           leading: const Icon(Icons.flag_outlined),
-          title: Text(tr('Точка сбора')),
+          title: Text(_staff ? tr('Точка сбора') : tr('Предложить место сбора гиду')),
           onTap: () {
             Navigator.pop(context);
             _setMeeting();
@@ -374,7 +456,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
         if (!x.isMe && x.device != null && x.device != myDev) x.device!,
       for (final r in _rcpt)
         if (r.device != myDev) r.device,
-    };
+    }..removeAll(_excludedDevs)..removeAll(_blocked); // выбывшие и заблокированные «прочитано всеми» не мешают
     final got = _rcpt.where((r) => r.device != myDev && r.delivered >= t).map((r) => r.device).toSet();
     final read = _rcpt.where((r) => r.device != myDev && r.read >= t).map((r) => r.device).toSet();
     if (others.isNotEmpty && others.every(read.contains)) return 3;
@@ -400,7 +482,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
     final t = m.created.millisecondsSinceEpoch;
     final fmt = DateFormat('d MMM HH:mm', lang);
     final byDevice = {for (final r in _rcpt) r.device: r};
-    final people = widget.b.members.where((x) => !x.isMe).toList();
+    final people = widget.b.members.where((x) => !x.isMe && !_excludedDevs.contains(x.device) && !_blocked.contains(x.device)).toList();
     showModalBottomSheet(
       context: context,
       showDragHandle: true,
@@ -480,6 +562,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
                 title: Text(tr('Переслать в «Важное»')),
                 onTap: () async {
                   Navigator.pop(ctx);
+                  if (!App.read(context).features.check(context, 'chat.important')) return;
                   final author = widget.b.member(m.authorId);
                   await repo.addMessage(Message(
                     id: newId(),
@@ -616,7 +699,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text(trf('{0} хочет переписываться с вами. Пока вы не примете, звонки от него не звонят.', [peer?.name ?? 'Человек']),
+          Text(trf('{0} хочет переписываться с вами. Пока вы не примете, звонки от него не звонят.', [peer?.name ?? tr('Человек')]),
               style: TextStyle(color: cs.onPrimaryContainer)),
           const SizedBox(height: 6),
           Wrap(spacing: 8, alignment: WrapAlignment.end, children: [
@@ -734,32 +817,55 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
 
   String _snippet(Message m) {
     final media = _mediaOf(m);
-    if (media != null) return media.label;
+    if (media != null) {
+      return switch (media.kind) {
+        MediaKind.photo => tr('📷 Фото'),
+        MediaKind.video => tr('🎬 Видео'),
+        MediaKind.note => tr('⏺ Видеосообщение'),
+        MediaKind.voice => tr('🎤 Голосовое'),
+        MediaKind.file => '📎 ${media.name ?? tr('Файл')}',
+      };
+    }
     if (m.refId != null && m.refId!.startsWith('poll:')) return m.text;
     return m.text.replaceAll('\n', ' ');
   }
 
+  /// Плашка даты между сообщениями: «Сегодня», «Вчера», «3 декабря».
+  String _dayLabel(DateTime d) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(d.year, d.month, d.day);
+    final diff = today.difference(day).inDays;
+    if (diff == 0) return tr('Сегодня');
+    if (diff == 1) return tr('Вчера');
+    return DateFormat(d.year == now.year ? 'd MMMM' : 'd MMMM yyyy', lang).format(d);
+  }
+
   @override
   Widget build(BuildContext context) {
+    super.build(context); // keepAlive
     final cs = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
     final t = widget.b.trip;
     final q = _query;
-    final blockedIds = {for (final m in widget.b.members) if (m.device != null && _blocked.contains(m.device)) m.id};
-    final visibleMsgs = blockedIds.isEmpty ? _msgs : _msgs.where((m) => !blockedIds.contains(m.authorId)).toList();
-    final base = _hideMedia
-        ? visibleMsgs.where((m) {
-            final md = _mediaOf(m);
-            return md == null || md.kind == MediaKind.voice || md.kind == MediaKind.file;
-          }).toList()
-        : visibleMsgs;
-    final shown = q.isEmpty ? base : base.where((m) => m.text.toLowerCase().contains(q)).toList();
-    final items = shown.reversed.toList();
+    // при поиске показываем всю переписку, найденное подсвечено и листается стрелками
+    final shown = _visible();
+    final rows = <Object>[];
+    DateTime? prevDay;
+    for (final m in shown) {
+      final d = DateTime(m.created.year, m.created.month, m.created.day);
+      if (prevDay != d) rows.add(d);
+      rows.add(m);
+      prevDay = d;
+    }
+    final items = rows.reversed.toList();
+    _rows = items;
     final suggestions = _recording ? <Member>[] : _mentionSuggestions;
     return Container(
       color: dark ? const Color(0xFF0D1412) : const Color(0xFFEEF2F0),
       child: Column(children: [
-        if (t.meetingText != null && q.isEmpty)
+        // точка сбора — в одном месте: только во «Важном» (в «Чате» её нет, чтобы не занимать место)
+        if (t.meetingText != null && q.isEmpty && widget.channel == 1)
           Material(
             color: cs.surface,
             child: ListTile(
@@ -776,7 +882,11 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
                     tooltip: tr('Маршрут'),
                     onPressed: () => showOpenIn(context, t.meetingLat!, t.meetingLng!, t.meetingText!),
                   ),
-                IconButton(icon: const Icon(Icons.edit_outlined), tooltip: tr('Изменить'), onPressed: _setMeeting),
+                IconButton(
+                  icon: Icon(_staff ? Icons.edit_outlined : Icons.lightbulb_outline),
+                  tooltip: _staff ? tr('Изменить') : tr('Предложить место сбора гиду'),
+                  onPressed: _setMeeting,
+                ),
               ]),
             ),
           ),
@@ -805,18 +915,57 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
               child: Row(children: [
                 Icon(Icons.search, size: 18, color: cs.onSurfaceVariant),
                 const SizedBox(width: 8),
-                Expanded(child: Text(trf('Найдено: {0}', [shown.length]), style: TextStyle(color: cs.onSurfaceVariant))),
+                Expanded(
+                  child: Text(_hits.isEmpty ? tr('Ничего не найдено') : trf('{0} из {1}', [_hit + 1, _hits.length]), style: TextStyle(color: cs.onSurfaceVariant)),
+                ),
+                IconButton(visualDensity: VisualDensity.compact, icon: const Icon(Icons.keyboard_arrow_up), tooltip: tr('Раньше'), onPressed: _hits.length > 1 ? () => _stepHit(-1) : null),
+                IconButton(visualDensity: VisualDensity.compact, icon: const Icon(Icons.keyboard_arrow_down), tooltip: tr('Позже'), onPressed: _hits.length > 1 ? () => _stepHit(1) : null),
               ]),
             ),
           ),
         Expanded(
-          child: ListView.builder(
-            controller: _scroll,
-            reverse: true,
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-            itemCount: items.length,
-            itemBuilder: (_, i) => _bubble(items[i]),
-          ),
+          child: Stack(children: [
+            ListView.builder(
+              controller: _scroll,
+              reverse: true,
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+              itemCount: items.length,
+              itemBuilder: (_, i) {
+                final r = items[i];
+                if (r is DateTime) {
+                  return Center(
+                    child: Container(
+                      margin: const EdgeInsets.symmetric(vertical: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      decoration: BoxDecoration(color: cs.surface.withValues(alpha: 0.9), borderRadius: BorderRadius.circular(12)),
+                      child: Text(_dayLabel(r), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
+                    ),
+                  );
+                }
+                final m = r as Message;
+                final hit = q.isNotEmpty && _hit >= 0 && _hit < _hits.length && _hits[_hit] == m.id;
+                return Container(
+                  key: _keys.putIfAbsent(m.id, () => GlobalKey()),
+                  decoration: hit ? BoxDecoration(color: cs.tertiaryContainer.withValues(alpha: 0.5), borderRadius: BorderRadius.circular(12)) : null,
+                  child: _bubble(m),
+                );
+              },
+            ),
+            if (_newCount > 0)
+              Positioned(
+                right: 12,
+                bottom: 8,
+                child: FloatingActionButton.extended(
+                  heroTag: null,
+                  onPressed: () {
+                    setState(() => _newCount = 0);
+                    _scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+                  },
+                  icon: const Icon(Icons.arrow_downward),
+                  label: Text(trf('{0} новых', [_newCount])),
+                ),
+              ),
+          ]),
         ),
         if (suggestions.isNotEmpty)
           Material(
@@ -942,14 +1091,14 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
   /// Текст с выделенными @упоминаниями и найденным словом.
   Widget _richText(String text, ColorScheme cs) {
     final q = _query;
-    final names = [for (final m in widget.b.members) '@${m.name}'];
+    final names = [for (final m in widget.b.members) '@${m.name}']..sort((a, b) => b.length.compareTo(a.length));
     final spans = <TextSpan>[];
     var i = 0;
     final lower = text.toLowerCase();
     while (i < text.length) {
       String? hit;
       for (final n in names) {
-        if (lower.startsWith(n.toLowerCase(), i)) {
+        if (lower.startsWith(n.toLowerCase(), i) && (i + n.length >= text.length || !RegExp(r'[\p{L}\p{N}_]', unicode: true).hasMatch(text[i + n.length]))) {
           hit = text.substring(i, i + n.length);
           break;
         }
@@ -973,19 +1122,22 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
   Widget _quote(Message m, ColorScheme cs) {
     final orig = _byId[m.replyTo];
     final author = orig == null ? '' : (widget.b.member(orig.authorId)?.name ?? '');
-    return Container(
-      margin: const EdgeInsets.only(bottom: 4),
-      padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
-      decoration: BoxDecoration(
-        color: cs.primary.withValues(alpha: 0.08),
-        border: Border(left: BorderSide(color: cs.primary, width: 3)),
-        borderRadius: BorderRadius.circular(4),
+    return GestureDetector(
+      onTap: orig == null ? null : () => _scrollTo(orig.id), // к исходному сообщению
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 4),
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+        decoration: BoxDecoration(
+          color: cs.primary.withValues(alpha: 0.08),
+          border: Border(left: BorderSide(color: cs.primary, width: 3)),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (author.isNotEmpty) Text(author, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.primary)),
+          Text(orig == null ? tr('Сообщение удалено') : _snippet(orig),
+              maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+        ]),
       ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        if (author.isNotEmpty) Text(author, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.primary)),
-        Text(orig == null ? tr('Сообщение удалено') : _snippet(orig),
-            maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
-      ]),
     );
   }
 
@@ -1151,15 +1303,23 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
     }
     // звонок закончился: «Пропущенный звонок · перезвонить»
     final ended = m.refId != null && m.refId!.startsWith('callx:') ? m.refId!.split(':') : null;
-    if (m.kind == MsgKind.system && ended != null && ended.length == 3) {
-      final missed = m.text.contains('Пропущенный');
+    if (m.kind == MsgKind.system && ended != null && ended.length >= 3) {
+      final missed = ended.length > 3 ? ended[3] == 'missed' : m.text.contains('Пропущенный'); // признак — в refId, текст запасной
       return Center(
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: ActionChip(
             avatar: Icon(missed ? Icons.phone_missed : (ended[2] == '1' ? Icons.videocam_off_outlined : Icons.call_end), color: missed ? cs.error : cs.onSurfaceVariant),
             label: Text(trf('{0} · {1} · перезвонить', [m.text.replaceFirst('📞 ', ''), time])),
-            onPressed: () => startTripCall(context, widget.b, video: ended[2] == '1'),
+            onPressed: () {
+              // в общем чате «перезвонить» — тому, кто звонил, а не всей группе
+              final caller = widget.b.member(m.authorId);
+              if (!widget.b.trip.isDirect && caller != null && !caller.isMe) {
+                openDirect(context, viaTripId: widget.b.trip.id, memberId: caller.id, call: true);
+              } else {
+                startTripCall(context, widget.b, video: ended[2] == '1');
+              }
+            },
           ),
         ),
       );
@@ -1177,7 +1337,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
     final author = widget.b.member(m.authorId);
     final mine = author?.isMe ?? false;
     final me = widget.b.me;
-    final mentionsMe = !mine && me != null && m.text.toLowerCase().contains('@${me.name.toLowerCase()}');
+    final mentionsMe = !mine && me != null && _mentions(m.text, me.name);
     final bg = mine ? (dark ? const Color(0xFF14544C) : const Color(0xFFD7EEE9)) : cs.surface;
     final media = _mediaOf(m);
     final poll = m.refId != null && m.refId!.startsWith('poll:') ? _polls[m.refId!.substring(5)] : null;
@@ -1187,10 +1347,16 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
       if (e == null) return const SizedBox.shrink();
       final myWallet = widget.b.me?.walletId;
       final myPart = myWallet == null ? 0 : (e.parts[myWallet] ?? 0);
+      // записал не плательщик — «Иван записал: платил Борис»
+      final recorder = _expAuthors[e.id] == null ? null : widget.b.members.where((x) => x.device == _expAuthors[e.id]).firstOrNull;
       body = SizedBox(
         width: 260,
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(trf('{0} · трата', [author?.name ?? '—']), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: avatarColor(author?.name ?? ''))),
+          Text(
+              recorder != null && recorder.id != author?.id
+                  ? trf('{0} записал(а): платил(а) {1}', [recorder.name, author?.name ?? '—'])
+                  : trf('{0} · трата', [author?.name ?? '—']),
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: avatarColor(author?.name ?? ''))),
           const SizedBox(height: 4),
           Row(children: [
             Expanded(child: Text(e.title, style: const TextStyle(fontWeight: FontWeight.w500))),
@@ -1199,7 +1365,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
           if (e.currency != widget.b.trip.currency)
             Text(trf('оплачено {0}', [money(e.amountCents, e.currency)]), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           const Divider(height: 14),
-          Text(trf('Доля вашего кошелька {0}', [money(myPart, widget.b.trip.currency)]), style: const TextStyle(fontSize: 13)),
+          Text(myPart == 0 ? tr('Вас не касается') : trf('Доля вашего кошелька {0}', [money(myPart, widget.b.trip.currency)]), style: const TextStyle(fontSize: 13)),
         ]),
       );
     } else if (m.kind == MsgKind.meeting) {
@@ -1269,7 +1435,6 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
     final showAvatar = !mine && !widget.b.trip.isDirect && !widget.b.trip.isNotes;
     final bubble = GestureDetector(
         onLongPress: () => _messageMenu(m, mine),
-        onTap: mine && poll == null && !widget.b.trip.isNotes ? () => _showStatus(m) : null,
         child: Container(
           constraints: const BoxConstraints(maxWidth: 290),
           margin: const EdgeInsets.symmetric(vertical: 3),

@@ -7,7 +7,16 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
 
+import 'pdf_text.dart';
+
 Future<String> recognizeText(String path) async {
+  if (path.toLowerCase().endsWith('.pdf')) {
+    try {
+      final layer = pdfTextLayer(await File(path).readAsBytes(), maxPages: 6);
+      // достаточно букв — это настоящий текст, а не пустые страницы-картинки
+      if (RegExp(r'[A-Za-zА-Яа-яЁё]').allMatches(layer).length >= 30) return layer;
+    } catch (_) {}
+  }
   final rec = TextRecognizer(script: TextRecognitionScript.latin);
   final tmp = <File>[];
   try {

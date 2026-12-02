@@ -23,6 +23,8 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
 
 import '../app_state.dart' show TrafficMeter;
 import '../bookings/recognize.dart';
@@ -196,6 +198,44 @@ class DocShareResult {
   const DocShareResult(this.sent, this.waiting, this.reason);
 }
 
+/// Ошибка документов: код (`notMember`, `finished`, `net`, `big`, `srv…`); текст — [docsErrorText].
+class DocsError implements Exception {
+  const DocsError(this.code);
+  final String code;
+  @override
+  String toString() => 'DocsError($code)';
+}
+
+/// Понятный текст ошибки (с переводом).
+String docsErrorText(Object e) {
+  final c = e is DocsError ? e.code : '$e';
+  if (c == 'notMember') return tr('Вы не участник этой поездки');
+  if (c == 'finished') return tr('Поездка уже завершена — документы больше не отправляются');
+  if (c == 'big') return tr('Файл слишком большой для отправки — сожмите фото или возьмите PDF поменьше');
+  if (c == 'net' || e is TimeoutException || e is SocketException || e is http.ClientException) return tr('Нет связи с сервером — документ отправится сам, когда появится интернет');
+  if (c.startsWith('srv')) return tr('Сервер не принял документ — попробуем ещё раз позже');
+  return tr('Не получилось отправить документ');
+}
+
+/// Поля документа с понятными подписями: «Фамилия» → «ERIKSSON», «Тип» → «Паспорт», «Действует до» → «15.04.2032».
+/// Для «Заполнить из паспорта» в анкете гида. Подписи — русские, как в [docFieldNames] (применять tr при показе).
+Map<String, String> docFieldsFor(MyDoc d) {
+  final out = <String, String>{};
+  for (final e in docFieldNames.entries) {
+    var v = d.fields[e.key] ?? '';
+    if (e.key == 'type') v = docTypes[v.isEmpty ? 'other' : v] ?? v;
+    if (e.key == 'expiry' && v.isEmpty && d.expires > 0) {
+      final t = DateTime.fromMillisecondsSinceEpoch(d.expires);
+      v = '${t.day.toString().padLeft(2, '0')}.${t.month.toString().padLeft(2, '0')}.${t.year}';
+    }
+    if (v.isNotEmpty) out[e.value] = v;
+  }
+  return out;
+}
+
+/// То же по ключам полей ([docFieldNames]): `surname`, `given`, `number`, `birth`, `expiry`… (без служебных).
+Map<String, String> docFieldsByKey(MyDoc d) => {for (final e in d.publicFields.entries) if (e.value.isNotEmpty) e.key: e.value};
+
 /// Запись журнала «открыли документ»: название, время, кто открыл (null — неизвестно, старые версии).
 typedef DocSeen = ({String name, DateTime at, String? who});
 
@@ -216,6 +256,7 @@ class DocsService extends ChangeNotifier {
         _baseDir = baseDir ?? getApplicationDocumentsDirectory,
         _notify = notify ?? ((t, title, body) => showTripNotice(tripId: t, title: title, body: body)) {
     repo.ingestListeners.add(_onIngested);
+    repo.memberKeyListeners.add(_onKey);
     if (timers) {
       _timer = Timer.periodic(const Duration(minutes: 10), (_) => maintain());
       // очередь: пока есть что досылать — проверяем раз в минуту (связь могла появиться)
@@ -303,13 +344,32 @@ class DocsService extends ChangeNotifier {
     return d;
   }
 
+  /// Несколько снимков (страницы) — один документ: PDF из страниц; одна страница — обычное фото.
+  Future<MyDoc> addPages(List<String> pages) async {
+    if (pages.length == 1) return add(pages.first);
+    final doc = pw.Document();
+    for (final path in pages) {
+      final img = pw.MemoryImage(await File(path).readAsBytes());
+      doc.addPage(pw.Page(pageFormat: PdfPageFormat.a4, margin: const pw.EdgeInsets.all(12), build: (_) => pw.Center(child: pw.Image(img, fit: pw.BoxFit.contain))));
+    }
+    final tmp = p.join((await _dir('tmp')).path, '${newId()}.pdf');
+    await File(tmp).writeAsBytes(await doc.save());
+    try {
+      return await add(tmp);
+    } finally {
+      try {
+        await File(tmp).delete();
+      } catch (_) {}
+    }
+  }
+
   /// Распознать документ на телефоне: тип, ФИО, номер, даты, срок действия (ТЗ 6.13).
   /// Название «Документ N» заменяется на «Паспорт — Anna», срок действия подставляется сам.
   /// [again] — «Распознать ещё раз»: новые данные заменяют распознанные раньше, но не исправленные вручную.
   /// Возвращает true, если что-то распознано.
-  Future<bool> recognize(MyDoc d, {bool again = false}) async {
+  Future<bool> recognize(MyDoc d, {bool again = false, List<String> sources = const []}) async {
     try {
-      final text = await recognizeText(d.path);
+      final text = (await Future.wait([for (final s in (sources.isEmpty ? [d.path] : sources)) recognizeText(s)])).join('\n');
       if (text.trim().isEmpty) return false;
       applyRecognized(d, recognizeDoc(text), again: again, others: [for (final x in await list()) if (x.id != d.id) x]);
       await update(d);
@@ -472,8 +532,8 @@ class DocsService extends ChangeNotifier {
   /// Уже отправленный документ отправляется заново (старые копии отзываются).
   Future<DocShareResult> share(TripBundle b, List<MyDoc> docs, {String? forMemberId}) async {
     final me = b.me;
-    if (me == null) throw tr('Вы не участник этой поездки');
-    if (await repo.isFinished(b.trip.id)) throw tr('Поездка уже завершена — документы гиду больше не отправляются');
+    if (me == null) throw const DocsError('notMember');
+    if (await repo.isFinished(b.trip.id)) throw const DocsError('finished');
     final forM = b.member(forMemberId) ?? me;
     final shared = await sharedIn(b.trip.id);
     for (final d in docs) {
@@ -770,6 +830,19 @@ class DocsService extends ChangeNotifier {
 
   Future<List<GuideDoc>> guideDocs(String tripId) async => [for (final j in (await repo.getJson('guide_docs:$tripId') as List? ?? const [])) GuideDoc.fromJson(j as Map)];
 
+  /// Кого не хватает: взрослые участники (не сотрудники), от которых у меня нет документов.
+  /// [noApp] — у кого нет своего телефона в поездке (им не написать — гид добавляет документы сам или просит лично).
+  Future<({List<Member> missing, List<Member> noApp})> missingDocs(TripBundle b) async {
+    final r = await repo.roles(b.trip.id);
+    final got = await receivedBy(b.trip.id);
+    final missing = <Member>[], noApp = <Member>[];
+    for (final m in b.members) {
+      if (m.isMe || m.isChild || r.privileged(m.id) || (got[m.id] ?? 0) > 0) continue;
+      (m.device == null ? noApp : missing).add(m);
+    }
+    return (missing: missing, noApp: noApp);
+  }
+
   /// Сколько документов у меня от каждого участника (участник → число).
   Future<Map<String, int>> receivedBy(String tripId) async {
     final out = <String, int>{};
@@ -809,6 +882,12 @@ class DocsService extends ChangeNotifier {
     for (final t in pumpTrips) {
       unawaited(pump(t));
     }
+  }
+
+  /// У участника появился ключ телефона — досылаем то, что ждало его (гиду или помощнику).
+  void _onKey(String tripId, String memberId) {
+    _hasQueue = true;
+    unawaited(pump(tripId));
   }
 
   Future<String?> _myId(String tripId) async => (await repo.bundle(tripId)).me?.id;
@@ -978,8 +1057,8 @@ class DocsService extends ChangeNotifier {
         tripId: b.trip.id,
         authorId: b.me?.id,
         kind: MsgKind.text,
-        text: '📄 Пожалуйста, пришлите документы для поездки${names.isEmpty ? '' : ' — $names'}: вкладка «Гид» → «Документы для гида» '
-            '(или меню поездки ⋮ → «Документы для гида»). Их увидят только гид и помощники, только в приложении и только до конца поездки.',
+        text: '📄 Пожалуйста, пришлите документы для поездки${names.isEmpty ? '' : ' — $names'}: '
+            '(меню поездки ⋮ → «Документы»). Их увидят только гид и помощники, только в приложении и только до конца поездки.',
         created: DateTime.now(),
         channel: 1,
       ),
@@ -1037,6 +1116,7 @@ class DocsService extends ChangeNotifier {
     _timer?.cancel();
     _queueTimer?.cancel();
     repo.ingestListeners.remove(_onIngested);
+    repo.memberKeyListeners.remove(_onKey);
     super.dispose();
   }
 }

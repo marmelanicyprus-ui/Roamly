@@ -29,6 +29,16 @@ class RoamlyNet {
     }
   }
 
+  /// Страна по мобильной сети и по SIM (ISO, строчными; пусто — неизвестно). iPhone и без SIM — пусто.
+  static Future<({String net, String sim})> countries() async {
+    try {
+      final m = await _ch.invokeMapMethod<String, Object?>('country');
+      return (net: '${m?['net'] ?? ''}'.toUpperCase(), sim: '${m?['sim'] ?? ''}'.toUpperCase());
+    } catch (_) {
+      return (net: '', sim: '');
+    }
+  }
+
   /// Запретить скриншоты экрана (FLAG_SECURE), пока открыт документ.
   static Future<void> secure(bool on) async {
     try {

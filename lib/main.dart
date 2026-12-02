@@ -91,6 +91,7 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
       final p = parseInvite(uri.toString());
       if (p == null) return;
       _pending = p;
+      if (App.read(context).myName.isEmpty) waitingInvite.value = p; // первый экран покажет карточку «Вас приглашают»
       _openPending();
     });
   }
@@ -113,6 +114,8 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
     final s = App.read(context);
     if (s.myName.isEmpty) return; // откроем после онбординга
     _pending = null;
+    waitingInvite.value = null;
+    if (JoinScreen.open.contains(p.trip.id)) return; // этот экран уже открыт — второй не нужен
     WidgetsBinding.instance.addPostFrameCallback((_) {
       navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => JoinScreen(payload: p)));
     });
@@ -155,15 +158,23 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
     final ok = await showDialog<bool>(
       context: ctx,
       builder: (c) => AlertDialog(
-        title: Text('${v.$2} спрашивает, где вы'),
-        content: const Text('Показать ваше место один раз? Его увидят только участники этой беседы.'),
+        title: Text(trf('{0} спрашивает, где вы', [v.$2])),
+        content: Text(tr('Показать ваше место один раз? Его увидят только участники этой беседы.')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Нет')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Показать')),
+          TextButton(onPressed: () => Navigator.pop(c, false), child: Text(tr('Нет'))),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: Text(tr('Показать'))),
         ],
       ),
     );
-    if (ok == true) await s.location.sendOnce(v.$1);
+    if (ok == true) {
+      final sent = await s.location.sendOnce(v.$1);
+      final c2 = navigatorKey.currentContext;
+      if (!sent && c2 != null && c2.mounted) {
+        ScaffoldMessenger.of(c2).showSnackBar(SnackBar(content: Text(tr('Не удалось определить место: включите геопозицию и разрешите её Roamly'))));
+      }
+    } else if (ok == false) {
+      await s.location.refuseOnce(v.$1);
+    }
   }
 
   String? _shownSos;
@@ -204,7 +215,7 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
     try {
       final b = await s.repo.bundle(tripId);
       direct = b.trip.isDirect;
-      tripName = direct ? 'личный звонок' : b.trip.name;
+      tripName = direct ? tr('личный звонок') : b.trip.name;
     } catch (_) {}
     if (answer) {
       s.calls.stopRinging(tripId);
@@ -287,15 +298,15 @@ class _UpdateRequired extends StatelessWidget {
               return Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                 Icon(Icons.system_update, size: 64, color: cs.primary),
                 const SizedBox(height: 16),
-                const Text('Нужно обновить Roamly', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700), textAlign: TextAlign.center),
+                Text(tr('Нужно обновить Roamly'), style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700), textAlign: TextAlign.center),
                 const SizedBox(height: 8),
-                Text('Эта версия больше не поддерживается. Данные на телефоне сохранятся.',
+                Text(tr('Эта версия больше не поддерживается. Данные на телефоне сохранятся.'),
                     textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
                 const SizedBox(height: 24),
                 if (p != null) ...[
                   LinearProgressIndicator(value: p == 0 ? null : p),
                   const SizedBox(height: 8),
-                  Text('Скачивается ${(p * 100).round()}%'),
+                  Text(trf('Скачивается {0}%', [(p * 100).round()])),
                 ] else
                   FilledButton.icon(
                     style: FilledButton.styleFrom(minimumSize: const Size(240, 50)),
@@ -303,7 +314,7 @@ class _UpdateRequired extends StatelessWidget {
                       if (await u.check(force: true)) u.install();
                     },
                     icon: const Icon(Icons.download),
-                    label: const Text('Обновить'),
+                    label: Text(tr('Обновить')),
                   ),
                 if (u.error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(u.error!, style: TextStyle(color: cs.error))),
               ]);

@@ -7,6 +7,8 @@ import 'package:intl/intl.dart';
 
 import '../app_state.dart';
 import '../data.dart';
+import '../invite_code.dart';
+import '../plural.dart';
 import '../sync/sync_badge.dart';
 import '../update/updater.dart';
 import 'contacts.dart';
@@ -68,7 +70,23 @@ class _HomeScreenState extends State<HomeScreen> {
       _repoRef = App.read(context).repo;
       _repo.addListener(_load);
       _load();
+      WidgetsBinding.instance.addPostFrameCallback((_) => _checkClipboard());
     }
+  }
+
+  /// Скопировали ссылку-приглашение в мессенджере и открыли Roamly: предложить вступить (раз на ссылку).
+  Future<void> _checkClipboard() async {
+    final p = await inviteFromClipboard();
+    if (p == null || !mounted) return;
+    if (JoinScreen.open.contains(p.trip.id) || await _repo.hasTrip(p.trip.id) || await _repo.getSetting('clip_invite') == p.trip.id) return;
+    await _repo.setSetting('clip_invite', p.trip.id);
+    if (!mounted) return;
+    final m = ScaffoldMessenger.of(context);
+    m.showSnackBar(SnackBar(
+      duration: const Duration(seconds: 12),
+      content: Text(trf('В буфере обмена приглашение в «{0}»', [p.trip.name])),
+      action: SnackBarAction(label: tr('Открыть'), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => JoinScreen(payload: p)))),
+    ));
   }
 
   @override
@@ -564,11 +582,13 @@ class _HomeScreenState extends State<HomeScreen> {
           ListTile(
             leading: Icon(e.value['kind'] == 2 ? Icons.groups_2_outlined : Icons.luggage_outlined, color: cs.onPrimaryContainer),
             title: Text(
-                '${e.value['from'] ?? ''}'.isEmpty
-                    ? trf('Вас приглашают в «{0}»', [e.value['name'] ?? ''])
-                    : trf('{0} приглашает в «{1}»', [e.value['from'], e.value['name'] ?? '']),
+                '${e.value['name'] ?? ''}'.isEmpty
+                    ? tr('Вас приглашают')
+                    : '${e.value['from'] ?? ''}'.isEmpty
+                        ? trf('Вас приглашают в «{0}»', [e.value['name']])
+                        : trf('{0} приглашает в «{1}»', [e.value['from'], e.value['name']]),
                 style: TextStyle(color: cs.onPrimaryContainer, fontWeight: FontWeight.w600)),
-            subtitle: Text(trf('{0} · участников: {1}', [e.value['kind'] == 2 ? tr('группа') : tr('поездка'), e.value['count'] ?? '?']),
+            subtitle: Text(trf('{0} · {1}', [e.value['kind'] == 2 ? tr('группа') : tr('поездка'), (e.value['count'] is num) ? membersLabel((e.value['count'] as num).toInt()) : '?']),
                 style: TextStyle(color: cs.onPrimaryContainer)),
             trailing: Wrap(spacing: 2, children: [
               IconButton(
@@ -578,8 +598,10 @@ class _HomeScreenState extends State<HomeScreen> {
                   final ok = await showDialog<bool>(
                     context: context,
                     builder: (ctx) => AlertDialog(
-                      title: Text(trf('Отклонить приглашение в «{0}»?', [e.value['name'] ?? ''])),
-                      content: Text(tr('Пригласивший увидит, что вы отказались.')),
+                      title: Text('${e.value['name'] ?? ''}'.isEmpty ? tr('Отклонить приглашение?') : trf('Отклонить приглашение в «{0}»?', [e.value['name']])),
+                      content: Text('${e.value['from'] ?? ''}'.isEmpty
+                          ? tr('Пригласивший узнает, что вы отказались.')
+                          : trf('{0} узнает, что вы отказались.', [e.value['from']])),
                       actions: [
                         TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
                         FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Отклонить'))),
@@ -661,7 +683,21 @@ class _HomeScreenState extends State<HomeScreen> {
                 onChanged: (v) => setState(() => _search = v),
               ),
             ),
-          if (_invites.isNotEmpty && _search == null && (_tab == 'all' || _tab == 'requests')) _invitesCard(cs),
+          if (_invites.isNotEmpty && _search == null && _tab == 'requests') _invitesCard(cs),
+          // приглашения лежат в одном месте — во вкладке «Запросы»; на «Все» — только напоминание
+          if (_invites.isNotEmpty && _search == null && _tab == 'all')
+            Card(
+              margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              color: cs.primaryContainer,
+              child: ListTile(
+                dense: true,
+                leading: Icon(Icons.mail_outline, color: cs.onPrimaryContainer),
+                title: Text(trf('Приглашения: {0}', [_invites.length]), style: TextStyle(color: cs.onPrimaryContainer, fontWeight: FontWeight.w600)),
+                subtitle: Text(tr('Откройте вкладку «Запросы», чтобы принять или отклонить'), style: TextStyle(color: cs.onPrimaryContainer)),
+                trailing: Icon(Icons.chevron_right, color: cs.onPrimaryContainer),
+                onTap: () => setState(() => _tab = 'requests'),
+              ),
+            ),
           if (s.traffic == TrafficMode.normal && (s.net.roaming || s.net.hotspot) && !_netHintClosed)
             Material(
               color: cs.secondaryContainer,

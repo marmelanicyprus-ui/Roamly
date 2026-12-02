@@ -15,6 +15,7 @@ import 'sync/server_sync.dart' show serverHost;
 const featureKeys = {
   'chat.hide_photos': 'Чат: скрыть фото в ленте',
   'chat.forward': 'Чат: переслать / поделиться',
+  'chat.important': 'Чат: писать во «Важное»',
   'chat.polls': 'Чат: опросы',
   'chat.voice': 'Чат: голосовые',
   'media.video': 'Видео и кружки',

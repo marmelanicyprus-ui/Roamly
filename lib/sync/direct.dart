@@ -105,7 +105,7 @@ class DirectService {
       }
       lastError = null;
     } catch (e) {
-      lastError = '$e';
+      lastError = tr('Не получилось обновить ключ телефона. Проверьте интернет и попробуйте ещё раз.'); // человеку — без технических подробностей
       debugPrint('direct: ключ: $e');
       rethrow;
     }
@@ -305,12 +305,22 @@ class DirectService {
   }
 
   /// Личный чат с человеком, которого ещё нет в Roamly: ссылка-приглашение для SMS/мессенджера.
+  /// [name] — как подписан приглашённый (в данных по-русски: «Новый контакт»). Беседа уходит в «ждём»,
+  /// пока приглашение не примут; отменить — [cancelInviteLink].
   Future<String> inviteLink(String name, String currency) async {
     await _ensureKeys();
     final (dm, _) = await _createDirect(name: name, currency: currency);
     final link = buildInviteLink(dm, organizer: repo.deviceId);
     await repo.addPendingDm(dm.trip.id, link); // пока никто не вступил — чата на главной нет
     return link;
+  }
+
+  /// Приглашение так и не отправили (закрыли «Поделиться») — убрать «ждём» и пустую беседу.
+  Future<void> cancelInviteLink(String link) async {
+    final id = parseInvite(link)?.trip.id;
+    if (id == null) return;
+    await repo.dropPendingDm(id);
+    if (await repo.hasTrip(id)) await repo.deleteTrip(id);
   }
 
   Future<(TripBundle, String)> _createDirect({required String name, required String currency, String? peerDevice, String? peerPub}) async {

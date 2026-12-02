@@ -21,19 +21,28 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     super.initState();
     // Пришли по ссылке-приглашению и сначала установили приложение: ссылка часто ещё в буфере обмена
     inviteFromClipboard().then((p) {
-      if (p != null && mounted) setState(() => _invite = p);
+      if (p != null && mounted && _invite == null) setState(() => _invite = p);
     });
+    // ссылка пришла прямо в приложение (нажали на неё в мессенджере) до ввода имени — main откроет её сам после имени
+    _fromLink = waitingInvite.value;
+    waitingInvite.addListener(_onLink);
+  }
+
+  InvitePayload? _fromLink;
+  void _onLink() {
+    if (mounted) setState(() => _fromLink = waitingInvite.value);
   }
 
   @override
   void dispose() {
+    waitingInvite.removeListener(_onLink);
     _name.dispose();
     super.dispose();
   }
 
   void _go() {
     if (_name.text.trim().isEmpty) return;
-    if (_invite != null) pendingInvite.value = _invite;
+    if (_invite != null && _invite!.trip.id != _fromLink?.trip.id) pendingInvite.value = _invite;
     App.read(context).setName(_name.text);
   }
 
@@ -57,13 +66,15 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               Text(tr('Поездки, общие расходы и связь с группой — даже без интернета.'),
                   textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
               const SizedBox(height: 32),
-              if (_invite != null)
+              if (_fromLink != null || _invite != null)
                 Card(
                   child: ListTile(
                     leading: const Icon(Icons.mail_outline),
-                    title: Text(trf('Приглашение в {0} «{1}»', [tr(inviteKindRu(_invite!)), _invite!.trip.name])),
-                    subtitle: Text(tr('Введите имя — и сразу вступите')),
-                    trailing: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _invite = null)),
+                    title: Text(trf('Приглашение в {0} «{1}»', [tr(inviteKindRu((_fromLink ?? _invite)!)), (_fromLink ?? _invite)!.trip.name])),
+                    subtitle: Text(tr('Введите имя — и откроется приглашение')),
+                    trailing: _fromLink != null
+                        ? null
+                        : IconButton(icon: const Icon(Icons.close), onPressed: () => setState(() => _invite = null)),
                   ),
                 ),
               TextField(
@@ -71,10 +82,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 autofocus: true,
                 textCapitalization: TextCapitalization.words,
                 decoration: InputDecoration(labelText: tr('Как вас зовут')),
+                onChanged: (_) => setState(() {}),
                 onSubmitted: (_) => _go(),
               ),
               const SizedBox(height: 16),
-              FilledButton(onPressed: _go, child: Text(tr('Начать'))),
+              FilledButton(onPressed: _name.text.trim().isEmpty ? null : _go, child: Text(_name.text.trim().isEmpty ? tr('Введите имя') : tr('Начать'))),
               const SizedBox(height: 8),
               TextButton.icon(
                 icon: const Icon(Icons.phonelink_setup),
@@ -82,7 +94,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const TransferInScreen())),
               ),
               const Spacer(),
-              Text(tr('Тестовая сборка · данные хранятся только на этом телефоне'),
+              Text(tr('Ваши данные хранятся на этом телефоне; через сервер они идут только в зашифрованном виде'),
                   textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
             ],
           ),

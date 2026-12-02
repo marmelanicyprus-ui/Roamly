@@ -133,7 +133,8 @@ Future<int?> pickDateTime(BuildContext context, {int initial = 0, DateTime? firs
   if (d == null || !context.mounted) return null;
   if (!time) return DateTime(d.year, d.month, d.day, 23, 59).millisecondsSinceEpoch;
   final t = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(init));
-  return DateTime(d.year, d.month, d.day, t?.hour ?? 12, t?.minute ?? 0).millisecondsSinceEpoch;
+  if (t == null) return null; // отмена времени — это отмена, а не «12:00»
+  return DateTime(d.year, d.month, d.day, t.hour, t.minute).millisecondsSinceEpoch;
 }
 
 String fmtMs(int ms, {bool time = true}) => ms <= 0 ? '' : DateFormat(time ? 'd MMM, HH:mm' : 'd MMM', lang).format(DateTime.fromMillisecondsSinceEpoch(ms));
@@ -190,6 +191,7 @@ Future<Map<String, dynamic>?> pickTemplate(BuildContext context, List<Map<String
                 trailing: IconButton(
                   icon: const Icon(Icons.delete_outline),
                   onPressed: () async {
+                    if (!await confirm(ctx, trf('Удалить шаблон «{0}»?', ['${t['name']}']), ok: 'Удалить')) return;
                     await onDelete('${t['name']}');
                     setS(() => mine.remove(t));
                   },

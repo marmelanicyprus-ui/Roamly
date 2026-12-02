@@ -157,7 +157,25 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
 
   Future<void> _create() async {
     if (_busy) return;
+    // предел телефонов по тарифу: я + те, кому приглашение уйдёт само (люди «по имени» не считаются)
+    final s0 = App.read(context);
+    final phones = 1 + _members.where((m) => m.person?.canInvite == true).length;
+    if (phones > s0.features.phoneLimit) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(limitText(s0, s0.features.phoneLimit, phones))));
+      return;
+    }
     setState(() => _busy = true);
+    try {
+      await _doCreate();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _busy = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(trf('Не получилось создать: {0}', [e]))));
+      }
+    }
+  }
+
+  Future<void> _doCreate() async {
     final name = _name.text.trim().isEmpty ? '${_type.label}: ${dateRange(_dates.start, _dates.end)}' : _name.text.trim();
     final repo = App.read(context).repo;
     final tripId = newId();
@@ -199,7 +217,6 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
     final messenger = ScaffoldMessenger.of(context);
     final nav = Navigator.of(context);
     await repo.createTrip(trip, wallets.values.toList(), members);
-    final want = added.values.where((p) => p.canInvite).length;
     final n = await invitePeople(s, tripId, added);
     if (added.isNotEmpty) {
       messenger.showSnackBar(SnackBar(
@@ -209,7 +226,6 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
             : trf('Приглашения ушли: {0} из {1}. Остальных позовите по QR или ссылкой', [n, added.length])),
       ));
     }
-    if (want != n) debugPrint('create: приглашений $n из $want');
     nav.pushReplacement(MaterialPageRoute(builder: (_) => InviteScreen(tripId: tripId, afterCreate: true)));
   }
 
@@ -319,7 +335,10 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
             ]),
           ),
           const SizedBox(height: 8),
-          Text(trf('Остальных можно пригласить по QR или ссылкой после создания. Нажмите на участника, чтобы исправить. Бесплатно — до {0} телефонов в поездке; люди без телефона (дети, бабушка) не считаются.', [App.of(context).features.phoneLimit]),
+          Text(
+              App.of(context).features.mePremium
+                  ? trf('Остальных можно пригласить по QR или ссылкой после создания. Нажмите на участника, чтобы исправить. В Premium — до {0} телефонов в поездке; люди без телефона (дети, бабушка) не считаются.', [App.of(context).features.phoneLimit])
+                  : trf('Остальных можно пригласить по QR или ссылкой после создания. Нажмите на участника, чтобы исправить. Бесплатно — до {0} телефонов в поездке; люди без телефона (дети, бабушка) не считаются.', [App.of(context).features.phoneLimit]),
               style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           const SizedBox(height: 88),
         ],

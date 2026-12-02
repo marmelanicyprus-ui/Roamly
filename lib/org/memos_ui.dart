@@ -43,9 +43,9 @@ class _MemosScreenState extends State<MemosScreen> with RepoListener<MemosScreen
       final mine = await s.org.templates(kMemo);
       if (!mounted) return;
       final t = await pickTemplate(context, mine, [
-        ('Одежда', {'title': tr('Одежда'), 'text': ''}),
-        ('Деньги и связь', {'title': tr('Деньги и связь'), 'text': ''}),
-        ('Правила в парке', {'title': tr('Правила в парке'), 'text': ''}),
+        ('Одежда', {'title': tr('Одежда'), 'text': tr('• Одевайтесь слоями: тёплый слой, ветровка или дождевик.\n• Удобная закрытая обувь, в которой уже ходили.\n• Головной убор, очки и солнцезащитный крем.\n• Смена одежды в рюкзак на случай дождя.')}),
+        ('Деньги и связь', {'title': tr('Деньги и связь'), 'text': tr('• Валюта и наличные: возьмите немного наличными, карты принимают не везде.\n• Связь: проверьте роуминг или купите местную SIM заранее.\n• Roamly работает без интернета: сообщения и места дойдут, когда телефоны окажутся рядом.\n• Если потерялись — SOS в приложении, номера служб — по стране.')}),
+        ('Правила в парке', {'title': tr('Правила в парке'), 'text': tr('• Держитесь тропы и не оставляйте мусор.\n• Не кормите и не трогайте животных.\n• Огонь — только в разрешённых местах.\n• Слушайтесь гида и не отходите от группы без предупреждения.')}),
       ], onDelete: (n) => s.org.deleteTemplate(kMemo, n), emptyTitle: tr('Пустая памятка'));
       if (t == null || !mounted) return;
       title = '${t['title'] ?? ''}';
@@ -76,6 +76,7 @@ class _MemosScreenState extends State<MemosScreen> with RepoListener<MemosScreen
     if (v == null) return;
     final b = widget.b;
     if (v == 'del') {
+      if (!await confirm(context, tr('Удалить памятку у всех?'), ok: 'Удалить')) return;
       await s.repo.delObj(b.trip.id, kMemo, o!.id);
       return;
     }
@@ -85,10 +86,12 @@ class _MemosScreenState extends State<MemosScreen> with RepoListener<MemosScreen
       return;
     }
     final t = tc.text.trim().isEmpty ? tr('Памятка') : tc.text.trim();
+    if (o != null && '${o.data['title']}' == t && '${o.data['text']}' == xc.text.trim()) return; // ничего не менялось
     await s.repo.putObj(b.trip.id, kMemo, o?.id ?? newId(), {'title': t, 'text': xc.text.trim()});
+    final me = b.me?.name ?? s.myName;
     await s.repo.addMessage(Message(
         id: newId(), tripId: b.trip.id, kind: MsgKind.system, created: DateTime.now(), channel: 1,
-        text: o == null ? '📌 Новая памятка «$t»' : '📌 Гид обновил памятку «$t»'));
+        text: o == null ? '📌 Новая памятка «$t»' : '📌 $me обновил(а) памятку «$t»'));
   }
 
   @override
@@ -121,7 +124,12 @@ class _MemosScreenState extends State<MemosScreen> with RepoListener<MemosScreen
             trailing: IconButton(
               icon: const Icon(Icons.refresh),
               onPressed: () async {
-                await App.read(context).org.refreshWeather(widget.b, force: true);
+                final org = App.read(context).org;
+                final messenger = ScaffoldMessenger.of(context);
+                final before = ((await org.weather(widget.b.trip.id))['at'] as num?)?.toInt() ?? 0;
+                await org.refreshWeather(widget.b, force: true);
+                final after = ((await org.weather(widget.b.trip.id))['at'] as num?)?.toInt() ?? 0;
+                if (after == before) messenger.showSnackBar(SnackBar(content: Text(tr('Не удалось обновить погоду: нужен интернет'))));
                 reload();
               },
             )),

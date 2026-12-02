@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 import '../app_state.dart';
 import '../data.dart';
 import '../invite_code.dart';
+import '../plural.dart';
 import 'trip.dart';
 
 /// QR приглашения: ссылка https://roamly.rest/j#… с данными поездки (камера без Roamly откроет страницу установки).
@@ -68,6 +69,7 @@ class _InviteScreenState extends State<InviteScreen> {
   String? _block;
   String? _organizer;
   int _limit = 0;
+  bool _canInvite = true; // в поездке приглашает организатор или гид
 
   @override
   void didChangeDependencies() {
@@ -78,8 +80,10 @@ class _InviteScreenState extends State<InviteScreen> {
       final block = await phoneLimitBlock(s, b);
       final org = b.trip.organizer ?? await s.repo.organizerDevice(b.trip.id);
       final limit = await inviteLimit(s, b);
+      final canInvite = !b.trip.isTrip || await s.repo.isPrivileged(b.trip.id);
       if (mounted) {
         setState(() {
+          _canInvite = canInvite;
           _b = b;
           _block = block;
           _organizer = org;
@@ -112,8 +116,21 @@ class _InviteScreenState extends State<InviteScreen> {
           : ListView(
               padding: const EdgeInsets.all(24),
               children: [
-                Text(trf('{0} · участников: {1}', [b.trip.name, b.members.length]),
+                Text(trf('{0} · {1}', [b.trip.name, membersLabel(b.members.length)]),
                     textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
+                if (!_canInvite) ...[
+                  const SizedBox(height: 24),
+                  Icon(Icons.lock_outline, size: 48, color: cs.onSurfaceVariant),
+                  const SizedBox(height: 12),
+                  Text(tr('В поездку приглашает организатор или гид — от этого зависит предел телефонов по тарифу. Попросите его показать код или прислать ссылку.'),
+                      textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant, height: 1.4)),
+                  const SizedBox(height: 20),
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(46)),
+                    onPressed: _done,
+                    child: Text(tr('Готово')),
+                  ),
+                ] else ...[
                 if (_block != null) ...[
                   const SizedBox(height: 12),
                   Card(
@@ -196,6 +213,7 @@ class _InviteScreenState extends State<InviteScreen> {
                   onPressed: _done,
                   child: Text(widget.afterCreate ? (group ? tr('Открыть группу') : tr('Открыть поездку')) : tr('Готово')),
                 ),
+                ],
               ],
             ),
     );

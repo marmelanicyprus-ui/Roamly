@@ -9,12 +9,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
+import 'package:roamly_net/roamly_net.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
 import '../data.dart';
+import '../geo/find_screen.dart';
 import '../geo/open_in.dart';
+import '../org/org.dart' show TripTz, planTimeLabels;
 import 'home.dart' show dateRange;
+import 'trip.dart' show openDirect;
 
 /// Экстренные номера (без интернета): страна → (общий, полиция, скорая, пожарные, на море).
 const emergencyNumbers = <String, (String, String, String, String, String?)>{
@@ -50,6 +54,48 @@ final countryNames = {
   'ID': tr('Индонезия'), 'US': tr('США'), 'MX': tr('Мексика'),
 };
 
+/// Грубые рамки стран (мин. широта, макс. широта, мин. долгота, макс. долгота) — страна по координатам без интернета.
+/// Маленькие страны — раньше больших.
+const _countryBoxes = <String, (double, double, double, double)>{
+  'CY': (34.4, 35.8, 32.2, 34.7),
+  'ME': (41.8, 43.6, 18.4, 20.4),
+  'AM': (38.8, 41.4, 43.4, 46.7),
+  'GE': (41.0, 43.7, 40.0, 46.8),
+  'CH': (45.8, 47.9, 5.9, 10.6),
+  'AT': (46.3, 49.1, 9.5, 17.2),
+  'HR': (42.3, 46.6, 13.4, 19.5),
+  'GR': (34.7, 41.8, 19.3, 28.3),
+  'PT': (36.9, 42.2, -9.6, -6.1),
+  'IT': (35.4, 47.1, 6.6, 18.6),
+  'ES': (35.9, 43.9, -9.4, 3.4),
+  'FR': (42.3, 51.1, -5.2, 8.3),
+  'DE': (47.2, 55.1, 5.8, 15.1),
+  'TR': (35.8, 42.2, 25.6, 44.9),
+  'EG': (22.0, 31.7, 24.6, 36.9),
+  'AE': (22.5, 26.1, 51.5, 56.4),
+  'TH': (5.6, 20.5, 97.3, 105.7),
+  'ID': (-11.1, 6.1, 95.0, 141.1),
+  'GB': (49.9, 60.9, -8.2, 1.8),
+  'MX': (14.5, 32.8, -118.5, -86.7),
+  'US': (24.4, 49.5, -125.0, -66.9),
+  'RU': (41.2, 77.7, 27.0, 180.0),
+};
+
+/// Страна для экстренных номеров: по мобильной сети, затем по координатам, SIM, языку телефона; иначе общеевропейский 112.
+Future<String> detectSosCountry({double? lat, double? lng}) async {
+  final c = await RoamlyNet.countries();
+  if (emergencyNumbers.containsKey(c.net)) return c.net;
+  if (lat != null && lng != null) {
+    for (final e in _countryBoxes.entries) {
+      final b = e.value;
+      if (lat >= b.$1 && lat <= b.$2 && lng >= b.$3 && lng <= b.$4) return e.key;
+    }
+  }
+  if (emergencyNumbers.containsKey(c.sim)) return c.sim;
+  final loc = WidgetsBinding.instance.platformDispatcher.locale.countryCode;
+  return emergencyNumbers.containsKey(loc) ? loc! : 'EU';
+}
+
 class SosScreen extends StatefulWidget {
   const SosScreen({super.key, required this.tripId});
   final String tripId;
@@ -65,6 +111,15 @@ class _SosScreenState extends State<SosScreen> {
   int? _battery;
   String? _sosId; // своя тревога поднята
   bool _sending = false;
+  TripTz _tz = const TripTz();
+  Timer? _follow;
+  Position? _sentPos; // место, которое уже ушло в тревоге
+
+  @override
+  void dispose() {
+    _follow?.cancel();
+    super.dispose();
+  }
 
   @override
   void didChangeDependencies() {
@@ -73,24 +128,35 @@ class _SosScreenState extends State<SosScreen> {
     final s = App.read(context);
     s.repo.bundle(widget.tripId).then((b) async {
       final plan = await s.repo.plan(widget.tripId);
-      final saved = await s.repo.getSetting('sos_country');
+      // страна выбирается на поездку: своя у каждой (в одной — Греция, в другой — Таиланд)
+      final saved = await s.repo.getSetting('sos_country:${widget.tripId}');
+      final tz = await s.org.tripTz(widget.tripId);
       final mine = (await s.repo.activeSos(tripId: widget.tripId)).where((x) => x['device'] == s.repo.deviceId).firstOrNull;
-      final loc = WidgetsBinding.instance.platformDispatcher.locale.countryCode;
+      final auto = saved == null ? await detectSosCountry(lat: s.location.me?.latitude, lng: s.location.me?.longitude) : null;
       if (!mounted) return;
       setState(() {
         _b = b;
         _plan = plan;
-        _country = saved ?? (emergencyNumbers.containsKey(loc) ? loc! : 'EU');
+        _tz = tz;
+        _country = saved ?? auto!;
         _sosId = mine?['id'] as String?;
         _pos = s.location.me;
       });
+      if (_sosId != null) _startFollow();
     });
     Battery().batteryLevel.then((v) {
       if (mounted) setState(() => _battery = v);
     }).catchError((_) {});
     Geolocator.getCurrentPosition(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 20)))
-        .then((p) {
-      if (mounted) setState(() => _pos = p);
+        .then((p) async {
+      if (!mounted) return;
+      setState(() => _pos = p);
+      // страну определяем ещё раз по настоящим координатам, если её не выбирали руками
+      final s = App.read(context);
+      if (await s.repo.getSetting('sos_country:${widget.tripId}') == null) {
+        final c = await detectSosCountry(lat: p.latitude, lng: p.longitude);
+        if (mounted) setState(() => _country = c);
+      }
     }).catchError((_) {});
   }
 
@@ -109,14 +175,46 @@ class _SosScreenState extends State<SosScreen> {
     final id = await s.repo.raiseSos(widget.tripId,
         memberId: b.me?.id, name: b.me?.name ?? s.myName, lat: _pos?.latitude, lng: _pos?.longitude, acc: _pos?.accuracy, battery: _battery);
     s.server.poke();
-    if (mounted) setState(() {
-      _sosId = id;
-      _sending = false;
-    });
+    _sentPos = _pos;
+    if (mounted) {
+      setState(() {
+        _sosId = id;
+        _sending = false;
+      });
+    }
+    _startFollow();
+  }
+
+  /// Пока тревога поднята, место досылается всем: нашлось после тревоги (GPS искал) или сдвинулось.
+  void _startFollow() {
+    _follow?.cancel();
+    Future<void> tick() async {
+      final id = _sosId;
+      if (id == null || !mounted) return;
+      try {
+        final p = await Geolocator.getCurrentPosition(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high))
+            .timeout(const Duration(seconds: 20));
+        if (mounted) setState(() => _pos = p);
+        final old = _sentPos;
+        if (old == null || Geolocator.distanceBetween(old.latitude, old.longitude, p.latitude, p.longitude) > 30) {
+          _sentPos = p;
+          int? bat;
+          try {
+            bat = await Battery().batteryLevel;
+          } catch (_) {}
+          await App.read(context).repo.updateSosLoc(widget.tripId, id, lat: p.latitude, lng: p.longitude, acc: p.accuracy, battery: bat);
+          App.read(context).server.poke();
+        }
+      } catch (_) {}
+    }
+
+    tick();
+    _follow = Timer.periodic(const Duration(seconds: 30), (_) => tick());
   }
 
   Future<void> _cancel() async {
     final s = App.read(context);
+    _follow?.cancel();
     if (_sosId != null) await s.repo.endSos(widget.tripId, _sosId!, _b?.me?.name ?? s.myName);
     if (mounted) Navigator.pop(context);
   }
@@ -144,10 +242,14 @@ class _SosScreenState extends State<SosScreen> {
       buf.writeln('  • ${m.name}${extra.isEmpty ? '' : ' (${extra.join(', ')})'}');
     }
     if (b.trip.meetingText != null) buf.writeln(trf('Точка сбора: {0} {1}', [b.trip.meetingText, b.trip.meetingTime ?? '']));
-    if (_plan.isNotEmpty) {
+    // пункты плана с сегодняшнего дня; время — как в плане (пояс поездки)
+    final now = DateTime.now();
+    final upcoming = _plan.where((p) => p.when.isAfter(DateTime(now.year, now.month, now.day))).take(12).toList();
+    if (upcoming.isNotEmpty) {
       buf.writeln(tr('План маршрута:'));
-      for (final p in _plan.take(12)) {
-        buf.writeln('  ${DateFormat('d MMM', lang).format(p.day)} ${p.time} — ${p.title}');
+      for (final p in upcoming) {
+        final (big, small) = planTimeLabels(p.when, _tz);
+        buf.writeln('  ${DateFormat('d MMM', lang).format(_tz.dayOf(p.when))} $big${small.isEmpty ? '' : ' ($small)'} — ${p.title}');
       }
     }
     return buf.toString();
@@ -276,7 +378,7 @@ class _SosScreenState extends State<SosScreen> {
               trailing: Text(emergencyNumbers[e.key]!.$1),
               selected: e.key == _country,
               onTap: () {
-                App.read(context).repo.setSetting('sos_country', e.key);
+                App.read(context).repo.setSetting('sos_country:${widget.tripId}', e.key);
                 setState(() => _country = e.key);
                 Navigator.pop(ctx);
               },
@@ -287,22 +389,67 @@ class _SosScreenState extends State<SosScreen> {
   }
 }
 
-/// Экран чужой тревоги: кто, где, маршрут, позвонить, снять (если всё выяснили).
-class SosAlertScreen extends StatelessWidget {
+/// Экран чужой тревоги: кто, где (место обновляется, если человек поднял тревогу без GPS), маршрут, позвонить, найти.
+class SosAlertScreen extends StatefulWidget {
   const SosAlertScreen({super.key, required this.tripId, required this.sos});
   final String tripId;
   final Map<String, Object?> sos;
 
   @override
+  State<SosAlertScreen> createState() => _SosAlertScreenState();
+}
+
+class _SosAlertScreenState extends State<SosAlertScreen> {
+  late Map<String, Object?> _sos = widget.sos;
+  Timer? _t;
+  String _country = 'EU';
+
+  @override
+  void initState() {
+    super.initState();
+    _t = Timer.periodic(const Duration(seconds: 5), (_) => _refresh());
+    _refresh();
+  }
+
+  @override
+  void dispose() {
+    _t?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    final s = App.read(context);
+    final rows = await s.repo.activeSos(tripId: widget.tripId);
+    final row = rows.where((x) => x['id'] == _sos['id']).firstOrNull;
+    if (!mounted) return;
+    final lat = ((row ?? _sos)['lat'] as num?)?.toDouble(), lng = ((row ?? _sos)['lng'] as num?)?.toDouble();
+    final c = await detectSosCountry(lat: lat ?? s.location.me?.latitude, lng: lng ?? s.location.me?.longitude);
+    if (!mounted) return;
+    setState(() {
+      if (row != null) _sos = {..._sos, ...row};
+      _country = c;
+    });
+  }
+
+  Future<void> _callPerson() async {
+    final memberId = _sos['member_id'] as String? ?? _sos['member'] as String?;
+    if (memberId == null) return;
+    await openDirect(context, viaTripId: widget.tripId, memberId: memberId, call: true);
+  }
+
+  @override
   Widget build(BuildContext context) {
     const red = Color(0xFFB91C1C);
     final s = App.read(context);
+    final sos = _sos;
     final lat = (sos['lat'] as num?)?.toDouble();
     final lng = (sos['lng'] as num?)?.toDouble();
     final name = sos['name'] as String? ?? '';
+    final memberId = sos['member_id'] as String? ?? sos['member'] as String?;
     final ts = DateTime.fromMillisecondsSinceEpoch((sos['ts'] as num?)?.toInt() ?? 0);
     final me = s.location.me;
     final dist = (me == null || lat == null) ? null : Geolocator.distanceBetween(me.latitude, me.longitude, lat, lng!);
+    final num = (emergencyNumbers[_country] ?? emergencyNumbers['EU']!).$1;
     return Scaffold(
       backgroundColor: red,
       body: SafeArea(
@@ -317,7 +464,7 @@ class SosAlertScreen extends StatelessWidget {
             const SizedBox(height: 10),
             Text(
               [
-                if (lat == null) tr('место неизвестно') else if (dist != null) trf('от вас {0}', [dist < 1000 ? '${dist.round()} м' : '${(dist / 1000).toStringAsFixed(1)} км']),
+                if (lat == null) tr('место неизвестно — ищу, обновится само') else if (dist != null) trf('от вас {0}', [dist < 1000 ? '${dist.round()} м' : '${(dist / 1000).toStringAsFixed(1)} км']),
                 if (sos['battery'] != null) trf('батарея {0}%', [sos['battery']]),
               ].join(' · '),
               textAlign: TextAlign.center,
@@ -331,15 +478,38 @@ class SosAlertScreen extends StatelessWidget {
                 label: Text(tr('Маршрут к нему')),
                 onPressed: () => showOpenIn(context, lat, lng!, 'SOS: $name'),
               ),
+            if (memberId != null) ...[
+              const SizedBox(height: 10),
+              Row(children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white), minimumSize: const Size.fromHeight(50)),
+                    icon: const Icon(Icons.call),
+                    label: Text(trf('Позвонить {0}', [name]), overflow: TextOverflow.ellipsis),
+                    onPressed: _callPerson,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white), minimumSize: const Size.fromHeight(50)),
+                    icon: const Icon(Icons.explore_outlined),
+                    label: Text(tr('Найти')),
+                    onPressed: () => Navigator.push(
+                        context, MaterialPageRoute(builder: (_) => FindScreen(tripId: widget.tripId, memberId: memberId, name: name))),
+                  ),
+                ),
+              ]),
+            ],
             const SizedBox(height: 10),
             OutlinedButton.icon(
               style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white), minimumSize: const Size.fromHeight(50)),
-              icon: const Icon(Icons.call),
-              label: Text(trf('Позвонить {0}', [emergencyNumbers['EU']!.$1])),
-              onPressed: () => launchUrl(Uri(scheme: 'tel', path: '112')),
+              icon: const Icon(Icons.local_hospital_outlined),
+              label: Text(trf('Экстренные службы {0}', [num])),
+              onPressed: () => launchUrl(Uri(scheme: 'tel', path: num)),
             ),
             const SizedBox(height: 10),
-            TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Закрыть'), style: TextStyle(color: Colors.white70))),
+            TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Закрыть'), style: const TextStyle(color: Colors.white70))),
           ]),
         ),
       ),

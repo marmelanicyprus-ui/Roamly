@@ -30,9 +30,11 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
     final t = widget.b.trip.id;
     final ex = await repo.expenses(t);
     final trs = await repo.transfers(t);
-    final done = await repo.isFinished(t);
+    final fin = await repo.finishState(widget.b.trip);
     final authors = await repo.expenseAuthors(t);
     final staff = await repo.isPrivileged(t);
+    // поездка завершилась сама (никто не нажал «Завершить») — гиду и помощникам правка трат остаётся: могли остаться долги
+    final done = fin.finished && !(fin.auto && staff);
     if (mounted) {
       setState(() {
         _ex = ex;
@@ -131,6 +133,16 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
     ));
   }
 
+  /// Доли по людям внутри кошелька: «Аня 20 €, Борис 10 €» (по правилам — дети по проценту поездки, поровну — одинаково).
+  String _peopleLine(TripBundle b, Expense e, Wallet w) {
+    final ms = b.membersOf(w.id);
+    final part = e.parts[w.id] ?? 0;
+    if (ms.length < 2 || part == 0 || e.mode == SplitMode.manual) return ms.map((m) => m.name).join(', ');
+    final byId = splitByWeights(part, {for (final m in ms) m.id: e.mode == SplitMode.equal ? 1.0 : weightOf(m, b.trip.childPercent)});
+    if (byId.isEmpty) return ms.map((m) => m.name).join(', ');
+    return ms.map((m) => '${m.name} ${money(byId[m.id] ?? 0, _cur())}').join(', ');
+  }
+
   /// Подробно: кто платил, кто записал, доли по кошелькам; править и удалить.
   void _details(Expense e) {
     final b = widget.b;
@@ -166,7 +178,7 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
               dense: true,
               contentPadding: EdgeInsets.zero,
               title: Text(w.name),
-              subtitle: Text(b.membersOf(w.id).map((m) => m.name).join(', ')),
+              subtitle: Text(_peopleLine(b, e, w)),
               trailing: Text((e.parts[w.id] ?? 0) == 0 ? tr('не участвует') : money(e.parts[w.id]!, cur),
                   style: TextStyle(fontWeight: (e.parts[w.id] ?? 0) == 0 ? null : FontWeight.w600)),
             ),

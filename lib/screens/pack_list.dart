@@ -71,13 +71,16 @@ Future<int> pastePackList(BuildContext context, TripBundle b, [String? initial])
 }
 
 /// Готовые наборы — добавить одним нажатием.
-final packTemplates = {
+Map<String, List<String>> get packTemplates => {
   tr('Документы'): [tr('Паспорт'), tr('Виза'), tr('Страховка'), tr('Билеты'), tr('Права'), tr('Банковская карта'), tr('Наличные')],
   tr('Техника'): [tr('Зарядка'), tr('Пауэрбанк'), tr('Переходник для розетки'), tr('Наушники')],
   tr('Одежда'): [tr('Куртка'), tr('Обувь удобная'), tr('Носки'), tr('Бельё'), tr('Купальник'), tr('Головной убор')],
   tr('Гигиена'): [tr('Зубная щётка'), tr('Солнцезащитный крем'), tr('Средство от комаров')],
   tr('На группу'): [tr('Аптечка'), tr('Удлинитель'), tr('Нож'), tr('Термос'), tr('Игры')],
 };
+
+/// Набор «на группу» — по нему видно, какие вещи брать одной на всех.
+String get packGroupName => tr('На группу');
 
 class PackListScreen extends StatefulWidget {
   const PackListScreen({super.key, required this.b});
@@ -91,9 +94,11 @@ class _PackListScreenState extends State<PackListScreen> with RepoListener<PackL
   Set<String> _packed = {};
   List<Map<String, dynamic>> _own = [];
   bool _staff = false;
+  bool _done = false; // поездка завершена — только чтение
 
   @override
   Future<void> reload() async {
+    _done = await repo.isFinished(widget.b.trip.id);
     final l = await repo.packItems(widget.b.trip.id);
     final packed = await myPacked(repo, widget.b.trip.id);
     final own = await myOwnPack(repo, widget.b.trip.id);
@@ -173,7 +178,7 @@ class _PackListScreenState extends State<PackListScreen> with RepoListener<PackL
         builder: (ctx, set) => AlertDialog(
           title: Text(tr('Вещь')),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
-            TextField(controller: c, autofocus: true, textCapitalization: TextCapitalization.sentences, decoration: InputDecoration(hintText: tr('Например, «Зарядка»'))),
+            TextField(controller: c, autofocus: true, minLines: 1, maxLines: 4, textCapitalization: TextCapitalization.sentences, decoration: InputDecoration(hintText: tr('Например, «Зарядка». Одна вещь — одна строка'))),
             const SizedBox(height: 12),
             SegmentedButton<int>(
               segments: [
@@ -196,13 +201,13 @@ class _PackListScreenState extends State<PackListScreen> with RepoListener<PackL
     );
     if (r == null || r.$1.trim().isEmpty) return;
     if (r.$2 == 2) {
-      for (final t in r.$1.split(',')) {
+      for (final t in r.$1.split('\n')) {
         if (t.trim().isNotEmpty) _own.add({'t': t.trim(), 'd': false});
       }
       await _saveOwn();
       return;
     }
-    await repo.addPackItems(widget.b.trip.id, r.$1.split(',').toList(), each: r.$2 == 1, authorId: _me);
+    await repo.addPackItems(widget.b.trip.id, r.$1.split('\n').toList(), each: r.$2 == 1, authorId: _me);
   }
 
   Future<void> _templates() async {
@@ -249,9 +254,29 @@ class _PackListScreenState extends State<PackListScreen> with RepoListener<PackL
     if (ok != true) return;
     for (final e in pick.entries) {
       if (e.value.isEmpty) continue;
-      await repo.addPackItems(widget.b.trip.id, e.value.toList(), each: e.key != tr('На группу'), authorId: _me);
+      await repo.addPackItems(widget.b.trip.id, e.value.toList(), each: e.key != packGroupName, authorId: _me);
     }
   }
+
+  Widget _held(PackItem i, Widget w) => !_canDel(i)
+      ? w
+      : GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onLongPress: () async {
+            final v = await showModalBottomSheet<bool>(
+              context: context,
+              showDragHandle: true,
+              builder: (ctx) => SafeArea(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  ListTile(title: Text(i.text, style: const TextStyle(fontWeight: FontWeight.w600))),
+                  ListTile(leading: const Icon(Icons.delete_outline), title: Text(tr('Убрать из списка у всех')), onTap: () => Navigator.pop(ctx, true)),
+                ]),
+              ),
+            );
+            if (v == true) await _remove(i);
+          },
+          child: w,
+        );
 
   String _names(List<String> ids) => ids.map((id) => widget.b.member(id)?.name ?? '?').join(', ');
 
@@ -270,7 +295,6 @@ class _PackListScreenState extends State<PackListScreen> with RepoListener<PackL
           onChanged: (v) => setMyPacked(repo, widget.b.trip.id, i.id, v == true),
           controlAffinity: ListTileControlAffinity.leading,
           title: Text(i.text, style: TextStyle(decoration: done ? TextDecoration.lineThrough : null)),
-          secondary: _del(i),
         );
       }
       final takers = i.takers;
@@ -281,16 +305,15 @@ class _PackListScreenState extends State<PackListScreen> with RepoListener<PackL
         subtitle: Text(takers.isEmpty ? tr('никто не берёт') : trf('берёт: {0}', [_names(takers)])),
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
           TextButton(
-            onPressed: me == null ? null : () => repo.checkPack(widget.b.trip.id, i.id, me, !iTake),
+            onPressed: me == null || _done ? null : () => repo.checkPack(widget.b.trip.id, i.id, me, !iTake),
             child: Text(iTake ? tr('Не беру') : tr('Я возьму')),
           ),
-          _del(i),
         ]),
       );
     }
 
     return Scaffold(
-      appBar: AppBar(title: Text(tr('Список вещей')), actions: [
+      appBar: AppBar(title: Text(tr('Список вещей')), actions: _done ? const [] : [
         IconButton(
           icon: const Icon(Icons.content_paste),
           tooltip: tr('Вставить списком'),
@@ -303,7 +326,7 @@ class _PackListScreenState extends State<PackListScreen> with RepoListener<PackL
         IconButton(icon: const Icon(Icons.playlist_add), tooltip: tr('Готовые наборы'), onPressed: _templates),
         if (_staff) IconButton(icon: const Icon(Icons.bookmarks_outlined), tooltip: tr('Мои шаблоны'), onPressed: _guideTemplates),
       ]),
-      floatingActionButton: FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.add), label: Text(tr('Вещь'))),
+      floatingActionButton: _done ? null : FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.add), label: Text(tr('Вещь'))),
       body: _items.isEmpty && _own.isEmpty
           ? Center(
               child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -320,7 +343,7 @@ class _PackListScreenState extends State<PackListScreen> with RepoListener<PackL
                   title: Text(trf('Каждому · у меня {0} из {1}', [packed, mine.length + _own.length]), style: const TextStyle(fontWeight: FontWeight.w600)),
                   subtitle: Text(tr('Ваши галочки видите только вы')),
                 ),
-              for (final i in mine) item(i),
+              for (final i in mine) _held(i, item(i)),
               for (final x in _own)
                 CheckboxListTile(
                   value: x['d'] == true,
@@ -340,14 +363,20 @@ class _PackListScreenState extends State<PackListScreen> with RepoListener<PackL
                   ),
                 ),
               if (group.isNotEmpty) ListTile(dense: true, title: Text(tr('На группу'), style: TextStyle(fontWeight: FontWeight.w600))),
-              for (final i in group) item(i),
+              for (final i in group) _held(i, item(i)),
             ]),
     );
   }
 
-  Widget _del(PackItem i) => IconButton(
-        icon: const Icon(Icons.close, size: 18),
-        tooltip: tr('Убрать из списка'),
-        onPressed: () => repo.deletePack(widget.b.trip.id, i.id),
-      );
+  /// Убрать вещь могут автор, гид и помощники; можно отменить.
+  bool _canDel(PackItem i) => !_done && (_staff || (i.authorId != null && i.authorId == _me));
+
+  Future<void> _remove(PackItem i) async {
+    final messenger = ScaffoldMessenger.of(context);
+    await repo.deletePack(widget.b.trip.id, i.id);
+    messenger.showSnackBar(SnackBar(
+      content: Text(trf('«{0}» убрана из списка', [i.text])),
+      action: SnackBarAction(label: tr('Отменить'), onPressed: () => repo.addPackItems(widget.b.trip.id, [i.text], each: i.each, authorId: i.authorId)),
+    ));
+  }
 }

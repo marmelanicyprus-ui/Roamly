@@ -6,7 +6,7 @@ import 'package:roamly/i18n.dart';
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
-import 'invite.dart' show inviteLimit, phonesIn, limitText;
+import 'invite.dart' show inviteLimit, phonesIn, limitText, phoneLimitBlock;
 import '../data.dart';
 import '../theme.dart';
 
@@ -168,6 +168,10 @@ Future<int> invitePeople(AppState s, String tripId, Map<String, Person> added) a
 Future<void> addPeopleTo(BuildContext context, TripBundle b) async {
   final s = App.read(context);
   final messenger = ScaffoldMessenger.of(context);
+  if (b.trip.isTrip && !await s.repo.isPrivileged(b.trip.id)) {
+    messenger.showSnackBar(SnackBar(content: Text(tr('В поездку людей добавляет организатор или гид.'))));
+    return;
+  }
   final have = {for (final m in b.members) m.device ?? 'name:${m.name.toLowerCase()}'};
   final limit = await inviteLimit(s, b);
   final phones = phonesIn(b);
@@ -178,6 +182,13 @@ Future<void> addPeopleTo(BuildContext context, TripBundle b) async {
       phonesLeft: limit > 0 ? (limit - phones).clamp(0, 1000) : null,
       limitNote: limit > 0 ? limitText(s, limit, phones) : null);
   if (people == null || people.isEmpty) return;
+  // за время выбора состав мог измениться — предел проверяем ещё раз по свежим данным
+  final fresh = await s.repo.bundle(b.trip.id);
+  final block = await phoneLimitBlock(s, fresh, adding: people.where((p) => p.canInvite).length);
+  if (block != null) {
+    messenger.showSnackBar(SnackBar(duration: const Duration(seconds: 8), content: Text(block)));
+    return;
+  }
   final members = <Member>[], wallets = <Wallet>[];
   final added = <String, Person>{};
   for (final p in people) {
@@ -189,11 +200,15 @@ Future<void> addPeopleTo(BuildContext context, TripBundle b) async {
     members.add(m);
     added[m.id] = p;
   }
-  await s.repo.publishRoster(b.trip.id, members, wallets);
-  final n = await invitePeople(s, b.trip.id, added);
-  messenger.showSnackBar(SnackBar(
-    content: Text(n == people.length ? trf('Добавлено: {0}. Приглашения ушли', [people.length]) : trf('Добавлено: {0}, приглашения ушли {1}. Остальных позовите по QR или ссылкой', [people.length, n])),
-  ));
+  try {
+    await s.repo.publishRoster(b.trip.id, members, wallets);
+    final n = await invitePeople(s, b.trip.id, added);
+    messenger.showSnackBar(SnackBar(
+      content: Text(n == people.length ? trf('Добавлено: {0}. Приглашения ушли', [people.length]) : trf('Добавлено: {0}, приглашения ушли {1}. Остальных позовите по QR или ссылкой', [people.length, n])),
+    ));
+  } catch (e) {
+    messenger.showSnackBar(SnackBar(content: Text(trf('Не получилось добавить: {0}', [e]))));
+  }
 }
 
 /// Новая постоянная группа: название и люди.
@@ -229,7 +244,24 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
   Future<void> _create() async {
     final name = _name.text.trim();
     if (name.isEmpty || _busy) return;
+    final s = App.read(context);
+    final phones = 1 + _people.where((p) => p.canInvite).length;
+    if (phones > s.features.phoneLimit) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(limitText(s, s.features.phoneLimit, phones))));
+      return;
+    }
     setState(() => _busy = true);
+    try {
+      await _doCreate(name);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _busy = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(trf('Не получилось создать: {0}', [e]))));
+      }
+    }
+  }
+
+  Future<void> _doCreate(String name) async {
     final s = App.read(context);
     final nav = Navigator.of(context);
     final id = newId();

@@ -1,5 +1,7 @@
 // Распределение людей (п. 5): машины, лодки, яхты, палатки, номера, команды — что угодно.
 // Всё свободным текстом с подсказками; гид и помощники правят, остальные смотрят «где я».
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
@@ -124,7 +126,14 @@ class AllocEditScreen extends StatefulWidget {
 }
 
 class _AllocEditScreenState extends State<AllocEditScreen> {
-  late final Alloc a = Alloc.fromJson(widget.alloc.toJson(), id: widget.alloc.id);
+  late final Alloc a = widget.alloc.copy();
+  late final Alloc? _before = widget.isNew ? null : widget.alloc.copy();
+  late final String _initial = _snapshot();
+  bool _saving = false;
+  bool _forceExit = false;
+
+  String _snapshot() => '${jsonEncode(a.toJson())}|${_name.text}|${_type.text}|${_leader.text}';
+  bool get _dirty => _snapshot() != _initial;
   late final _name = TextEditingController(text: a.name);
   late final _type = TextEditingController(text: a.type);
   late final _leader = TextEditingController(text: a.leaderLabel);
@@ -138,13 +147,35 @@ class _AllocEditScreenState extends State<AllocEditScreen> {
 
   Future<void> _save() async {
     final s = App.read(context);
+    if (_saving) return;
     a.name = _name.text.trim().isEmpty ? (_type.text.trim().isEmpty ? tr('Распределение') : _type.text.trim()) : _name.text.trim();
     a.type = _type.text.trim();
     a.leaderLabel = _leader.text.trim();
-    await s.repo.putObj(b.trip.id, kAlloc, a.id, a.toJson());
-    // документы для старших — в анкету: смена старшего = запрос новому человеку
-    final leaders = [for (final u in a.units) if (u.leader != null) u.leader!];
-    if (a.leaderDocs.isNotEmpty && leaders.isNotEmpty) {
+    if (_before != null) {
+      final clash = await s.org.allocConflicts(b.trip.id, _before, a);
+      if (clash.isNotEmpty && mounted) {
+        final go = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(tr('Изменено другим')),
+            content: Text(trf('Пока вы правили, кто-то изменил: {0}. Перезаписать вашей версией?', [clash.join(', ')])),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Перезаписать'))),
+            ],
+          ),
+        );
+        if (go != true) return;
+      }
+    }
+    _saving = true;
+    final changed = _before == null || _snapshot() != _initial;
+    await s.org.saveAlloc(b.trip.id, a, before: _before);
+    // документы для старших — в анкету: смена старшего = запрос новому человеку; нет старших — запрос снимается
+    final leaders = {for (final u in a.units) if (u.leader != null) u.leader!}.toList();
+    if (a.leaderDocs.isEmpty || leaders.isEmpty) {
+      if (await s.repo.obj('lf:${a.id}') != null) await s.org.deleteForm(b.trip.id, 'lf:${a.id}');
+    } else {
       final f = FormDef(
         id: 'lf:${a.id}',
         title: trf('Документы — {0}', [a.leaderLabel.isEmpty ? a.name : a.leaderLabel]),
@@ -152,13 +183,20 @@ class _AllocEditScreenState extends State<AllocEditScreen> {
         some: leaders,
         fields: [for (final d in a.leaderDocs) QField(id: 'd${d.hashCode.abs()}', label: d, type: FieldType.doc, required: true)],
       );
-      await s.repo.putObj(b.trip.id, kForm, f.id, f.toJson());
+      final cur = await s.repo.obj(f.id);
+      if (cur == null || jsonEncode(FormDef.fromObj(cur).toJson()) != jsonEncode(f.toJson())) await s.repo.putObj(b.trip.id, kForm, f.id, f.toJson());
     }
     final me = b.me?.name ?? s.myName;
-    await s.repo.addMessage(Message(
+    if (changed) {
+      await s.repo.addMessage(Message(
         id: newId(), tripId: b.trip.id, kind: MsgKind.system, created: DateTime.now(), channel: 1,
         text: widget.isNew ? '$me сделал(а) распределение «${a.name}»' : '$me изменил(а) распределение «${a.name}»'));
-    if (mounted) Navigator.pop(context);
+    }
+    _saving = false;
+    if (mounted) {
+      _forceExit = true;
+      Navigator.pop(context);
+    }
   }
 
   Future<void> _editUnit(Unit u) async {
@@ -221,6 +259,12 @@ class _AllocEditScreenState extends State<AllocEditScreen> {
     if (r == null) return;
     setState(() {
       u.leader = r.isEmpty ? null : r;
+      if (u.leader != null) {
+        // старший — только в одной единице распределения
+        for (final x in a.units) {
+          if (x != u && x.leader == u.leader) x.leader = null;
+        }
+      }
       if (u.leader != null && !u.members.contains(u.leader)) {
         for (final x in a.units) {
           x.members.remove(u.leader);
@@ -238,7 +282,6 @@ class _AllocEditScreenState extends State<AllocEditScreen> {
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(title: Text(tr('На всю поездку')), onTap: () => Navigator.pop(ctx, 'trip')),
           ListTile(title: Text(tr('На дни (отрезок)')), onTap: () => Navigator.pop(ctx, 'days')),
-          ListTile(title: Text(tr('На каждую ночь (номера)')), onTap: () => Navigator.pop(ctx, 'nightly')),
         ]),
       ),
     );
@@ -263,7 +306,17 @@ class _AllocEditScreenState extends State<AllocEditScreen> {
     final unlimited = a.units.any((u) => u.cap == 0);
     final people = b.members.length;
     final left = _unassigned;
-    return Scaffold(
+    return PopScope(
+      canPop: _forceExit || !_dirty,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        final ok = await confirm(context, tr('Выйти без сохранения?'), text: tr('Изменения не сохранятся.'), ok: tr('Выйти'));
+        if (ok && mounted) {
+          setState(() => _forceExit = true);
+          if (mounted) Navigator.pop(context);
+        }
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: Text(widget.isNew ? tr('Новое распределение') : tr('Распределение')),
         actions: [
@@ -285,8 +338,11 @@ class _AllocEditScreenState extends State<AllocEditScreen> {
                 if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Сохранено в «Мои шаблоны»'))));
               } else if (v == 'del') {
                 if (!await confirm(context, tr('Удалить распределение у всех?'), ok: 'Удалить')) return;
-                await s.repo.delObj(b.trip.id, kAlloc, a.id);
-                if (context.mounted) Navigator.pop(context);
+                await s.org.deleteAlloc(b.trip.id, a);
+                if (context.mounted) {
+                  _forceExit = true;
+                  Navigator.pop(context);
+                }
               }
             },
             itemBuilder: (_) => [
@@ -369,6 +425,6 @@ class _AllocEditScreenState extends State<AllocEditScreen> {
           Wrap(spacing: 6, children: [for (final m in left) Chip(label: Text(m.name))]),
         ],
       ]),
-    );
+    ));
   }
 }

@@ -36,29 +36,41 @@ class _PhotosTabState extends State<PhotosTab> with RepoListener<PhotosTab> {
     });
   }
 
+  /// «и в чат»: по умолчанию фото идут только в альбом (канал 2), с галочкой — ещё и строкой в чат.
+  bool _alsoChat = false;
+
   void _add() {
     showModalBottomSheet(
       context: context,
       showDragHandle: true,
-      builder: (ctx) {
-        Widget item(IconData i, String t, Attach a) => ListTile(
-              leading: Icon(i),
-              title: Text(t),
-              onTap: () {
-                Navigator.pop(ctx);
-                pickAndSend(context, widget.b, a);
-              },
-            );
-        return SafeArea(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            item(Icons.photo_library_outlined, tr('Фото из галереи'), Attach.gallery),
-            item(Icons.photo_camera_outlined, tr('Снять фото'), Attach.camera),
-            item(Icons.video_library_outlined, tr('Видео из галереи'), Attach.videoGallery),
-            item(Icons.videocam_outlined, tr('Снять видео'), Attach.videoCamera),
-            if (widget.b.trip.isTrip) _AutoSwitch(b: widget.b),
-          ]),
-        );
-      },
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) {
+          Widget item(IconData i, String t, Attach a) => ListTile(
+                leading: Icon(i),
+                title: Text(t),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  pickAndSend(context, widget.b, a, channel: _alsoChat ? 0 : 2);
+                },
+              );
+          return SafeArea(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              item(Icons.photo_library_outlined, tr('Фото из галереи'), Attach.gallery),
+              item(Icons.photo_camera_outlined, tr('Снять фото'), Attach.camera),
+              item(Icons.video_library_outlined, tr('Видео из галереи'), Attach.videoGallery),
+              item(Icons.videocam_outlined, tr('Снять видео'), Attach.videoCamera),
+              CheckboxListTile(
+                value: _alsoChat,
+                onChanged: (v) => setS(() => _alsoChat = v ?? false),
+                controlAffinity: ListTileControlAffinity.leading,
+                title: Text(tr('И в чат')),
+                subtitle: Text(tr('Без галочки — только в альбом, без строки в чате')),
+              ),
+              if (widget.b.trip.isTrip) _AutoSwitch(b: widget.b),
+            ]),
+          );
+        },
+      ),
     );
   }
 
