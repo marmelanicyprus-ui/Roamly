@@ -149,15 +149,17 @@
   <p id="d">Поездки, группы и чаты — сообщения, звонки, траты и карта. Рядом работает даже без интернета.</p>
 
   <div id="has-code">
-    <div class="step">Уже есть Roamly?</div>
+    <div class="step">Roamly уже установлен?</div>
     <a class="b p" id="open" href="#">Открыть приглашение</a>
   </div>
 
   <div class="step">Ещё нет приложения?</div>
-  <a class="b s" id="and" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk">Скачать для Android</a>
-  <a class="b s" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-ios-unsigned.ipa">iPhone — тестовая версия</a>
+  <a class="b s dl" id="and" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk">Скачать для Android</a>
+  <a class="b s dl" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-ios-unsigned.ipa">iPhone — тестовая версия</a>
 
-  <p class="n">После установки вернитесь на эту страницу и нажмите «Открыть приглашение». Или откройте Roamly → «Есть приглашение» — ссылка вставится сама, если вы её скопировали.</p>
+  <a class="b s" id="copy" href="#">Скопировать ссылку приглашения</a>
+  <p class="n" id="copied" style="display:none">Ссылка скопирована. Установите Roamly и откройте его — приглашение подхватится само. Если нет: Roamly → главный экран → «Присоединиться» → «Вставить ссылку-приглашение».</p>
+  <p class="n">Кнопки «Скачать» тоже копируют ссылку. После установки откройте Roamly — приглашение найдётся в буфере обмена. Если не нашлось, вернитесь на эту страницу и нажмите «Открыть приглашение».</p>
   <div class="err" id="bad">В ссылке нет кода приглашения — попросите прислать её ещё раз.</div>
 </div>
 
@@ -174,6 +176,19 @@ try {
   document.getElementById('t').textContent = (k == 2 ? 'Приглашение в группу «' : k == 1 ? 'Приглашение в чат «' : 'Приглашение в поездку «') + n + '»';
   document.title = document.getElementById('t').textContent;
 } catch (e) {}
+function copyLink() {
+  var u = location.href, ok = false;
+  try { navigator.clipboard.writeText(u); ok = true; } catch (e) {}
+  try {
+    var t = document.createElement('textarea'); t.value = u; t.style.position = 'fixed'; t.style.opacity = '0';
+    document.body.appendChild(t); t.select(); ok = document.execCommand('copy') || ok; document.body.removeChild(t);
+  } catch (e) {}
+  if (ok) document.getElementById('copied').style.display = 'block';
+  return ok;
+}
+document.getElementById('copy').addEventListener('click', function (e) { e.preventDefault(); copyLink(); });
+Array.prototype.forEach.call(document.querySelectorAll('a.dl'), function (a) { a.addEventListener('click', function () { if (d) copyLink(); }); });
+if (!d) document.getElementById('copy').style.display = 'none';
 var ua = navigator.userAgent;
 var o = document.getElementById('open');
 if (/Android/i.test(ua)) {

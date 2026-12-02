@@ -449,7 +449,7 @@ class _SosAlertScreenState extends State<SosAlertScreen> {
     final ts = DateTime.fromMillisecondsSinceEpoch((sos['ts'] as num?)?.toInt() ?? 0);
     final me = s.location.me;
     final dist = (me == null || lat == null) ? null : Geolocator.distanceBetween(me.latitude, me.longitude, lat, lng!);
-    final num = (emergencyNumbers[_country] ?? emergencyNumbers['EU']!).$1;
+    final emNum = (emergencyNumbers[_country] ?? emergencyNumbers['EU']!).$1;
     return Scaffold(
       backgroundColor: red,
       body: SafeArea(
@@ -505,8 +505,8 @@ class _SosAlertScreenState extends State<SosAlertScreen> {
             OutlinedButton.icon(
               style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white), minimumSize: const Size.fromHeight(50)),
               icon: const Icon(Icons.local_hospital_outlined),
-              label: Text(trf('Экстренные службы {0}', [num])),
-              onPressed: () => launchUrl(Uri(scheme: 'tel', path: num)),
+              label: Text(trf('Экстренные службы {0}', [emNum])),
+              onPressed: () => launchUrl(Uri(scheme: 'tel', path: emNum)),
             ),
             const SizedBox(height: 10),
             TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Закрыть'), style: const TextStyle(color: Colors.white70))),

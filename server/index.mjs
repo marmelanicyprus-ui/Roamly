@@ -747,11 +747,13 @@ a.b{display:block;text-align:center;padding:15px;border-radius:14px;margin:12px 
 .step{font-weight:600;margin-top:22px}@media(prefers-color-scheme:dark){body{background:#0e1514;color:#e6efed}p{color:#a9b8b5}.s{background:#0e1514;color:#2BB3A3;border-color:#2BB3A3}.p{background:#2BB3A3;color:#06201c}}</style></head>
 <body><div class="c"><div style="font-size:44px">⛵</div><h1 id="t">Вас приглашают в Roamly Rest</h1>
 <p id="d">Поездки, группы и чаты — сообщения, звонки, траты и карта. Рядом работает даже без интернета.</p>
-<div class="step">Уже есть Roamly?</div><a class="b p" id="open" href="#">Открыть приглашение</a>
+<div class="step">Roamly уже установлен?</div><a class="b p" id="open" href="#">Открыть приглашение</a>
 <div class="step">Ещё нет приложения?</div>
-<a class="b s" id="and" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk">Скачать для Android</a>
-<a class="b s" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-ios-unsigned.ipa">iPhone (тестовая версия)</a>
-<p class="n">После установки вернитесь на эту страницу и нажмите «Открыть приглашение». Или откройте Roamly → «Есть приглашение» — ссылка вставится сама, если вы её скопировали.</p>
+<a class="b s dl" id="and" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk">Скачать для Android</a>
+<a class="b s dl" href="https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly-ios-unsigned.ipa">iPhone (тестовая версия)</a>
+<a class="b s" id="copy" href="#">Скопировать ссылку приглашения</a>
+<p class="n" id="copied" style="display:none">Ссылка скопирована. Установите Roamly и откройте его — приглашение подхватится само. Если нет: Roamly → главный экран → «Присоединиться» → «Вставить ссылку-приглашение».</p>
+<p class="n">Кнопки «Скачать» тоже копируют ссылку. После установки откройте Roamly — приглашение найдётся в буфере обмена. Если не нашлось, вернитесь на эту страницу и нажмите «Открыть приглашение».</p>
 <p class="n" id="bad" style="display:none;color:#b42318">В ссылке нет кода приглашения — попросите прислать её ещё раз.</p></div>
 <script>
 var d=location.hash.slice(1);var app='roamly://join?d='+d;
@@ -759,6 +761,12 @@ if(!d){document.getElementById('bad').style.display='block';document.getElementB
 try{var j=JSON.parse(decodeURIComponent(escape(atob(d.replace(/-/g,'+').replace(/_/g,'/')))));var n=j.t[1],k=j.k||0;
 document.getElementById('t').textContent=(k==2?'Приглашение в группу «':k==1?'Приглашение в чат «':'Приглашение в поездку «')+n+'»';
 document.title=document.getElementById('t').textContent}catch(e){}
+function copyLink(){var u=location.href,ok=false;try{navigator.clipboard.writeText(u);ok=true}catch(e){}
+try{var t=document.createElement('textarea');t.value=u;t.style.position='fixed';t.style.opacity='0';document.body.appendChild(t);t.select();ok=document.execCommand('copy')||ok;document.body.removeChild(t)}catch(e){}
+if(ok)document.getElementById('copied').style.display='block';return ok}
+document.getElementById('copy').addEventListener('click',function(e){e.preventDefault();copyLink()});
+Array.prototype.forEach.call(document.querySelectorAll('a.dl'),function(a){a.addEventListener('click',function(){if(d)copyLink()})});
+if(!d)document.getElementById('copy').style.display='none';
 var ua=navigator.userAgent;var o=document.getElementById('open');
 if(/Android/i.test(ua)){o.href='intent://join?d='+d+'#Intent;scheme=roamly;package=com.roamlyoffline.roamly;S.browser_fallback_url='+encodeURIComponent(document.getElementById('and').href)+';end'}else{o.href=app}
 </script></body></html>`;
