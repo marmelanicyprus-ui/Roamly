@@ -646,12 +646,12 @@ class DocsService extends ChangeNotifier {
   /// Привести отправленное в порядок: досылка гиду и помощникам, которых ещё нет; отзыв у тех,
   /// кто больше не гид и не помощник. Ничего не бросает — ошибки остаются в записи (`err`).
   Future<void> pump(String tripId) {
-    final running = _pumping[tripId];
-    if (running != null) return running.then((_) => _pump(tripId));
-    final f = _pump(tripId).whenComplete(() {
-      _pumping.remove(tripId); // не возвращать значение: remove отдаёт сам Future — получится ожидание самого себя
-    });
+    // строго по очереди: хвост цепочки — последний запрошенный проход (иначе два прохода сразу пошлют документ дважды)
+    final f = (_pumping[tripId] ?? Future<void>.value()).then((_) => _pump(tripId));
     _pumping[tripId] = f;
+    unawaited(f.whenComplete(() {
+      if (identical(_pumping[tripId], f)) _pumping.remove(tripId);
+    }));
     return f;
   }
 
