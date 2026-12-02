@@ -96,11 +96,15 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
   }
 
   /// Нажали на уведомление — открыть беседу.
-  Future<void> _openByHash(String idOrHash) async {
+  Future<void> _openByHash(String payload) async {
+    // из уведомления: «беседа» или «беседа\u0001канал» (1 — «Важное»)
+    final parts = payload.split('\u0001');
+    final idOrHash = parts.first;
+    final channel = parts.length > 1 ? int.tryParse(parts[1]) : null;
     final s = App.read(context);
     final id = await s.repo.hasTrip(idOrHash) ? idOrHash : s.server.tripByHash(idOrHash);
     if (id == null) return;
-    navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => TripScreen(tripId: id)));
+    navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => TripScreen(tripId: id, channel: channel)));
   }
 
   void _openPending() {

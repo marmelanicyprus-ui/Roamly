@@ -24,7 +24,7 @@ enum ServerState { off, connecting, online, offline }
 
 /// Подпись запросов к серверу ключом телефона (1.2): сервер знает открытый ключ телефона (из hello) и проверяет,
 /// что запрос от этого телефона, — подменить чужой id (push-токен, «получено», звонок) нельзя.
-/// Заголовки: x-dev, x-ts, x-pk, x-sig = Ed25519(«roamly-http1\n<МЕТОД> <путь>\n<dev>\n<ts>»).
+/// Заголовки: x-dev, x-ts, x-pk, x-sig = Ed25519(`roamly-http1\n<МЕТОД> <путь>\n<dev>\n<ts>`).
 class ServerAuth {
   static Repo? repo;
 

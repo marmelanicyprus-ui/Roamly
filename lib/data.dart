@@ -52,7 +52,7 @@ class Trip {
   final int finishedAt;
   final String? finishedBy;
 
-  /// Аватарка чата (JPEG base64): общая от создателя или своя «только для меня» (kv my_trip_avatar:<id>).
+  /// Аватарка чата (JPEG base64): общая от создателя или своя «только для меня» (kv `my_trip_avatar:<id>`).
   String? avatar;
   final DateTime created;
 
@@ -1109,6 +1109,9 @@ class Repo extends ChangeNotifier {
   }
 
   static final _rnd = Random.secure();
+
+  /// Папка файлов приложения (в тестах подменяется).
+  static Future<Directory> Function() docsDir = getApplicationDocumentsDirectory;
 
   static Future<void> _createV17Tables(Database db) async {
     // 1.2: организатор беседы, состояние записей (отложена / неизвестна / ошибка), телефон автора у объектов
@@ -2646,6 +2649,7 @@ class Repo extends ChangeNotifier {
   Future<void> deleteTrip(String tripId) async {
     final objIds = [for (final r in await _db.query('objs', columns: ['id'], where: 'trip_id = ?', whereArgs: [tripId])) r['id'] as String];
     final forms = [for (final r in await _db.query('objs', columns: ['id'], where: "trip_id = ? AND kind = 'form'", whereArgs: [tripId])) r['id'] as String];
+    final isNotes = await getSetting('notes_trip') == tripId;
     await _db.transaction((tx) async {
       final ex = await tx.query('expenses', columns: ['id'], where: 'trip_id = ?', whereArgs: [tripId]);
       for (final e in ex) {
@@ -2674,16 +2678,16 @@ class Repo extends ChangeNotifier {
       for (final o in objIds) {
         await tx.delete('kv', where: 'k = ? OR k = ?', whereArgs: ['tkt:$o', 'tkt_src:$o']);
       }
-      if (await getSetting('notes_trip') == tripId) await tx.delete('kv', where: 'k = ?', whereArgs: ['notes_trip']);
+      if (isNotes) await tx.delete('kv', where: 'k = ?', whereArgs: ['notes_trip']);
     });
     // папки документов гида и организации (ответы-файлы, билеты)
     try {
-      final docs = await getApplicationDocumentsDirectory();
+      final docs = await docsDir();
       for (final sub in ['guide', 'org']) {
         final d = Directory(p.join(docs.path, sub, tripId));
         if (d.existsSync()) d.deleteSync(recursive: true);
       }
-    } catch (_) {} // нет path_provider (тесты)
+    } catch (_) {}
     notifyListeners();
   }
 

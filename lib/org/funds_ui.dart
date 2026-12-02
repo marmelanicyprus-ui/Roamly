@@ -380,7 +380,12 @@ Future<void> markLeave(BuildContext context, TripBundle b, String memberId) asyn
   final s = App.read(context);
   final m = b.member(memberId);
   if (m == null) return;
-  final from = await pickDateTime(context, initial: DateTime.now().millisecondsSinceEpoch, time: false, first: b.trip.start.subtract(const Duration(days: 30)), last: b.trip.end.add(const Duration(days: 1)));
+  // диапазон шире поездки (до и после), а «сегодня» не должно выходить за него
+  final now = DateTime.now();
+  final first = b.trip.start.isBefore(now) ? b.trip.start.subtract(const Duration(days: 60)) : now.subtract(const Duration(days: 60));
+  final lastRaw = b.trip.end.add(const Duration(days: 60));
+  final last = lastRaw.isAfter(now) ? lastRaw : now.add(const Duration(days: 1));
+  final from = await pickDateTime(context, initial: now.millisecondsSinceEpoch, time: false, first: first, last: last);
   if (from == null || !context.mounted) return;
   final day = DateTime.fromMillisecondsSinceEpoch(from);
   final start = DateTime(day.year, day.month, day.day).millisecondsSinceEpoch;
@@ -446,7 +451,7 @@ Future<void> markLeave(BuildContext context, TripBundle b, String memberId) asyn
   await s.repo.putObj(b.trip.id, kLeave, 'lv:${m.id}', {'member': m.id, 'from': start, if (orig.isNotEmpty) 'orig': orig});
   if (prev == null) {
     await s.repo.addMessage(Message(
-        id: newId(), tripId: b.trip.id, kind: MsgKind.system, created: DateTime.now(), channel: 1, text: '🚪 ${m.name} выбывает с ${fmtMs(from, time: false)}'));
+        id: newId(), tripId: b.trip.id, kind: MsgKind.system, created: DateTime.now(), channel: 1, text: '🚪 ${m.name} выбывает с ${fmtMs(from, time: false)}${staff ? '' : ' · гид, пересчитайте траты'}'));
   }
   if (!context.mounted) return;
   // итог выбывшего

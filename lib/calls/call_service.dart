@@ -8,6 +8,9 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:permission_handler/permission_handler.dart';
+
+import '../i18n.dart';
 
 import '../data.dart';
 import '../sync/nearby_sync.dart' show NearbySync;
@@ -144,9 +147,17 @@ class CallService extends ChangeNotifier {
     }
   }
 
-  /// Начать звонок в поездке: запись в журнал (дойдёт до всех) и id комнаты.
+  /// Начать звонок в поездке: сначала микрофон и пропуск от сервера — и только потом запись в журнал
+  /// (иначе у всех зазвонит, а у нас звонок не получится). Ошибка — строкой, её показывает вызывающий.
   Future<String> start(TripBundle b, {required bool video, required String myName}) async {
+    final mic = await Permission.microphone.request();
+    if (!mic.isGranted) throw tr('Нужно разрешение на микрофон');
     final room = newId().substring(0, 13);
+    try {
+      await token(b.trip.id, room, b.me?.name ?? myName);
+    } catch (e) {
+      throw trf('Звонок не получился: {0}', [e]);
+    }
     await repo.startCall(b.trip.id, room: room, memberId: b.me?.id, name: b.me?.name ?? myName, video: video);
     return room;
   }
@@ -160,7 +171,7 @@ class CallService extends ChangeNotifier {
           body: jsonEncode({'t': NearbySync.tripHash(tripId), 'room': room, 'id': repo.deviceId, 'name': name}),
         )
         .timeout(const Duration(seconds: 15));
-    if (r.statusCode != 200) throw 'Сервер звонков ответил ${r.statusCode}';
+    if (r.statusCode != 200) throw trf('Сервер звонков ответил {0}', [r.statusCode]);
     final j = jsonDecode(r.body) as Map<String, dynamic>;
     return (j['url'] as String, j['token'] as String);
   }

@@ -89,7 +89,7 @@ class AppDrawer extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(20, 6, 20, 6),
           child: Text(
             [
-              if (s.economyNow && s.traffic == TrafficMode.normal) trf('Сейчас экономим: {0}', [s.trafficLabel.replaceFirst('Экономный · ', '')]),
+              if (s.economyNow && s.traffic == TrafficMode.normal) trf('Сейчас экономим: {0}', [s.economyWhy]),
               trf('сегодня {0} МБ', [(TrafficMeter.today / 1048576).toStringAsFixed(1)]),
             ].join(' · '),
             style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
@@ -177,7 +177,7 @@ class SettingsScreen extends StatelessWidget {
             value: s.saveOnMetered,
             onChanged: s.setSaveOnMetered,
             title: Text(tr('Экономить в мобильной сети и на раздаче')),
-            subtitle: Text(s.economyNow ? trf('Сейчас экономим: {0}', [s.trafficLabel.replaceFirst('Экономный · ', '')]) : tr('Сейчас бесплатная сеть')),
+            subtitle: Text(s.economyNow ? trf('Сейчас экономим: {0}', [s.economyWhy]) : tr('Сейчас бесплатная сеть')),
           ),
         if (s.net.wifi && s.net.ssid != null)
           CheckboxListTile(

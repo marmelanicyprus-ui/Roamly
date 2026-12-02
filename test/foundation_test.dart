@@ -52,6 +52,7 @@ void main() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     tmp = Directory.systemTemp.createTempSync('roamly_found');
+    Repo.docsDir = () async => Directory('${tmp.path}/docs');
   });
   tearDownAll(() => tmp.deleteSync(recursive: true));
 
@@ -59,7 +60,7 @@ void main() {
     final (a, b, _, id, _, _, _) = await group();
     expect(isKeyDerivedId(a.deviceId), isTrue);
     expect(deviceIdFromKey(a.signPub), a.deviceId);
-    final evs = await a.missingFor(id, {});
+    final evs = (await a.missingFor(id, {})).where((e) => e.device == a.deviceId).toList();
     expect(evs.every((e) => e.sig != null && e.pk == a.signPub), isTrue);
     // подделка: запись от имени А, подпись не сходится
     final good = evs.first;
@@ -230,7 +231,9 @@ void main() {
     await b.setSetting('srv_cur:${tripHashOf(id)}', '55');
     await b.setSetting('seen:$id', '1');
     await b.checkPack(id, 'x', mb.id, true);
+    Directory('${tmp.path}/docs/org/$id').createSync(recursive: true);
     await b.deleteTrip(id);
+    expect(Directory('${tmp.path}/docs/org/$id').existsSync(), isFalse);
     expect(await b.getSetting('roster_ok:$id'), isNull);
     expect(await b.getSetting('srv_cur:${tripHashOf(id)}'), isNull);
     expect(await b.getSetting('seen:$id'), isNull);

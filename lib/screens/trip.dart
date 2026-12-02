@@ -54,8 +54,11 @@ mixin RepoListener<T extends StatefulWidget> on State<T> {
 }
 
 class TripScreen extends StatefulWidget {
-  TripScreen({super.key, required this.tripId});
+  TripScreen({super.key, required this.tripId, this.channel});
   final String tripId;
+
+  /// Из уведомления: 1 — открыть «Важное», 0 — «Чат» (по умолчанию «Чат»).
+  final int? channel;
   @override
   State<TripScreen> createState() => _TripScreenState();
 }
@@ -147,9 +150,11 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
     return false;
   }
 
-  Widget _callButton(TripBundle b, {String tip = 'Позвонить группе'}) => PopupMenuButton<bool>(
+  Widget _callButton(TripBundle b, {String? tip}) => App.of(context).traffic == TrafficMode.offline
+      ? const SizedBox.shrink() // без интернета звонка нет
+      : PopupMenuButton<bool>(
         icon: const Icon(Icons.call_outlined),
-        tooltip: tip,
+        tooltip: tip ?? tr('Позвонить группе'),
         onSelected: (video) => startTripCall(context, b, video: video),
         itemBuilder: (_) => [
           PopupMenuItem(value: false, child: ListTile(leading: Icon(Icons.call), title: Text(tr('Звонок')))),
@@ -196,7 +201,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
     final sos = sosColor(context);
     return DefaultTabController(
       length: 3,
-      initialIndex: 1,
+      initialIndex: widget.channel == 1 ? 0 : 1,
       child: Scaffold(
         appBar: _searching
             ? _searchBar()
@@ -363,7 +368,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
     final sos = sosColor(context);
     return DefaultTabController(
       length: 6,
-      initialIndex: 1,
+      initialIndex: widget.channel == 1 ? 0 : 1,
       child: Scaffold(
         appBar: _searching ? _searchBar() : AppBar(
           titleSpacing: 0,
@@ -561,10 +566,37 @@ Future<void> openDirect(BuildContext context, {required String viaTripId, requir
 }
 
 /// Начать звонок в поездке: запись «звонок» уходит всем, сами сразу входим в комнату.
-Future<void> startTripCall(BuildContext context, TripBundle b, {required bool video}) async {
+/// [direct] — личный звонок (без вопроса «позвонить всем»).
+Future<void> startTripCall(BuildContext context, TripBundle b, {required bool video, bool direct = false}) async {
   final s = App.read(context);
   if (!s.features.check(context, video ? 'calls.video' : 'calls.audio')) return;
-  final room = await s.calls.start(b, video: video, myName: s.myName);
+  if (s.traffic == TrafficMode.offline) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Звонок нужен интернет — выключите режим «Без интернета»'))));
+    return;
+  }
+  final others = b.members.where((m) => !m.isMe).length;
+  if (!b.trip.isDirect && !direct && others > 1) {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(trf('Позвонить всем ({0})?', [others])),
+        content: Text(tr('Зазвонят телефоны всех участников.')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(video ? tr('Видеозвонок') : tr('Позвонить'))),
+        ],
+      ),
+    );
+    if (ok != true || !context.mounted) return;
+  }
+  final messenger = ScaffoldMessenger.of(context);
+  final String room;
+  try {
+    room = await s.calls.start(b, video: video, myName: s.myName);
+  } catch (e) {
+    messenger.showSnackBar(SnackBar(content: Text('$e')));
+    return;
+  }
   if (!context.mounted) return;
   Navigator.push(context, MaterialPageRoute(builder: (_) => CallScreen(tripId: b.trip.id, room: room, video: video, title: b.trip.isDirect ? (b.members.where((m) => !m.isMe).firstOrNull?.name ?? b.trip.name) : b.trip.name, outgoing: true)));
 }

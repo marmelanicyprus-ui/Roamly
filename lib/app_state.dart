@@ -25,9 +25,9 @@ enum TrafficMode { normal, economy, offline }
 
 extension TrafficModeX on TrafficMode {
   String get label => switch (this) {
-        TrafficMode.normal => 'Обычный',
-        TrafficMode.economy => 'Экономный',
-        TrafficMode.offline => 'Без интернета',
+        TrafficMode.normal => tr('Обычный'),
+        TrafficMode.economy => tr('Экономный'),
+        TrafficMode.offline => tr('Без интернета'),
       };
 }
 
@@ -255,9 +255,11 @@ class AppState extends ChangeNotifier {
   /// Что показать рядом с режимом: «Экономный · раздача с телефона».
   String get trafficLabel {
     if (traffic != TrafficMode.normal || !economyNow) return traffic.label;
-    final why = net.roaming ? 'роуминг' : (net.wifi ? 'раздача с телефона' : 'мобильная сеть');
-    return 'Экономный · $why';
+    return '${TrafficMode.economy.label} · $economyWhy';
   }
+
+  /// Почему «Обычный» сейчас экономит: роуминг, раздача с телефона или мобильная сеть.
+  String get economyWhy => net.roaming ? tr('роуминг') : (net.wifi ? tr('раздача с телефона') : tr('мобильная сеть'));
 
   void _watchNet() {
     _netTimer ??= Timer.periodic(const Duration(seconds: 60), (_) => refreshNet());

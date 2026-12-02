@@ -222,7 +222,7 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
     final kids = myWalletMembers.where((m) => m.isChild).length;
 
     Widget settleTile(Settlement s, {bool mineRow = false}) {
-      final can = _staff || _myWallet(s.fromWallet) || _myWallet(s.toWallet);
+      final can = _myWallet(s.fromWallet) || _myWallet(s.toWallet);
       final title = !mineRow
           ? '${_wname(s.fromWallet)} → ${_wname(s.toWallet)}'
           : _myWallet(s.fromWallet)

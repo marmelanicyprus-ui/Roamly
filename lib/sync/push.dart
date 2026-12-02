@@ -17,6 +17,8 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import '../i18n.dart';
+
 /// Настройки проекта Firebase «Roamly offline» (старое название) (не секрет: они есть в любом APK).
 const firebaseOptions = FirebaseOptions(
   apiKey: 'AIzaSyCWkVcZ43CbgNozuW608Nb2kAa5nXPtehQ',

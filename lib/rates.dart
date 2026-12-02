@@ -34,6 +34,9 @@ class Rates {
     } catch (_) {}
   }
 
+  /// Коды всех валют, для которых известны курсы.
+  List<String> get codes => _eur.keys.toList()..sort();
+
   /// Сколько единиц [to] за 1 [from]; null — курса нет.
   double? rate(String from, String to) {
     if (from == to) return 1;

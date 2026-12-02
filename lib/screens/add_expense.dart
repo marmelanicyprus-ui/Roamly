@@ -21,7 +21,9 @@ IconData categoryIcon(String c) => switch (c) {
 /// Выбор валюты: частые сверху, поиск по коду.
 Future<String?> pickCurrency(BuildContext context, {required String current, String? tripCurrency}) {
   final q = ValueNotifier('');
-  final list = [if (tripCurrency != null) tripCurrency, ...currencies.where((c) => c != tripCurrency)];
+  // частые сверху, дальше — все валюты, для которых есть курс
+  final all = <String>{...currencies, ...App.read(context).rates.codes}.toList();
+  final list = [if (tripCurrency != null) tripCurrency, ...all.where((c) => c != tripCurrency)];
   return showModalBottomSheet<String>(
     context: context,
     isScrollControlled: true,
