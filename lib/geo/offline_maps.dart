@@ -79,10 +79,34 @@ class OfflineMaps extends ChangeNotifier {
 
   /// Коридор вдоль маршрута (ТЗ 6.9): ±10 км вокруг каждой точки плана и полоса между соседними точками
   /// (по прямой, расширенная на 10% длины). Полосы — до масштаба 12 (дороги и посёлки), точки — до 14.
-  Future<int> corridor(String tripId, List<(double, double)> pts) async {
-    if (!canDownload() || pts.isEmpty) return 0;
+  /// Прореживание точек: не чаще одной на [minKm] км (первая и последняя остаются), но не больше [max] штук.
+  static List<(double, double)> thin(List<(double, double)> pts, {double minKm = 10, int max = 60}) {
+    if (pts.length <= 2) return pts;
+    var gap = minKm;
+    List<(double, double)> run(double g) {
+      final out = [pts.first];
+      for (final p in pts.skip(1).take(pts.length - 2)) {
+        if (distanceM(out.last.$1, out.last.$2, p.$1, p.$2) >= g * 1000) out.add(p);
+      }
+      out.add(pts.last);
+      return out;
+    }
+
+    var out = run(gap);
+    while (out.length > max && gap < 400) {
+      gap *= 1.5;
+      out = run(gap);
+    }
+    return out;
+  }
+
+  /// [kind] — вид региона: план поездки и трек хранятся отдельно, один не стирает другой.
+  Future<int> corridor(String tripId, List<(double, double)> points, {String prefix = 'corridor'}) async {
+    if (!canDownload() || points.isEmpty) return 0;
     var n = 0;
-    final kind = 'corridor:$tripId';
+    final kind = '$prefix:$tripId';
+    // точки трека идут густо (каждые десятки метров) — оставляем по одной на ~10 км, иначе кроме первых 30 всё терялось
+    final pts = prefix == 'track' ? thin(points) : points;
     try {
       final old = (await ml.getListOfRegions()).where((r) => r.metadata['kind'] == kind);
       for (final r in old) {
@@ -107,15 +131,16 @@ class OfflineMaps extends ChangeNotifier {
       }
     }
 
-    for (final p in pts.take(30)) {
+    for (final p in pts.take(60)) {
       final dLat = _radiusKm / 111.0;
       final dLng = _radiusKm / (111.0 * max(0.1, cos(p.$1 * pi / 180)));
       await region(p.$1 - dLat, p.$2 - dLng, p.$1 + dLat, p.$2 + dLng, 14);
     }
-    for (var i = 0; i + 1 < pts.length && i < 30; i++) {
+    for (var i = 0; i + 1 < pts.length && i < 60; i++) {
       final a = pts[i], b = pts[i + 1];
       final len = distanceM(a.$1, a.$2, b.$1, b.$2) / 1000;
-      if (len < 15 || len > 600) continue; // близко — уже покрыто кругами; слишком далеко — перелёт
+      // 10 км между центрами: квадраты ±10 км уже перекрываются — полоса нужна только когда точки дальше 20 км; перелёт (>600 км) пропускаем
+      if (len < 2 * _radiusKm || len > 600) continue;
       final pad = (_radiusKm + len * 0.1) / 111.0;
       await region(min(a.$1, b.$1) - pad, min(a.$2, b.$2) - pad, max(a.$1, b.$1) + pad, max(a.$2, b.$2) + pad, 12);
     }
@@ -126,7 +151,7 @@ class OfflineMaps extends ChangeNotifier {
   Future<void> dropTrip(String tripId) async {
     try {
       for (final r in await ml.getListOfRegions()) {
-        if (r.metadata['kind'] == 'corridor:$tripId') await ml.deleteOfflineRegion(r.id);
+        if (r.metadata['kind'] == 'corridor:$tripId' || r.metadata['kind'] == 'track:$tripId') await ml.deleteOfflineRegion(r.id);
       }
     } catch (_) {}
   }

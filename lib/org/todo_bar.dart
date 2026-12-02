@@ -57,10 +57,12 @@ class _TodoBarState extends State<TodoBar> with RepoListener<TodoBar> {
     try {
       final s = App.read(context);
       if (!b.trip.isTrip || await repo.isFinished(b.trip.id)) {
-        if (mounted && (_todo.isNotEmpty || _pendingDocs > 0)) setState(() {
-          _todo = [];
-          _pendingDocs = 0;
-        });
+        if (mounted && (_todo.isNotEmpty || _pendingDocs > 0)) {
+          setState(() {
+            _todo = [];
+            _pendingDocs = 0;
+          });
+        }
         return;
       }
       final todo = await s.org.myTodo(b);

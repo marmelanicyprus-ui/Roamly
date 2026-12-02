@@ -7,10 +7,11 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:maplibre_gl/maplibre_gl.dart' as ml;
 
 import '../app_state.dart';
-import '../org/org.dart' show kTrack;
+import '../org/org.dart' show TripTz, kTrack, planTimeLabels;
 import '../data.dart';
 import '../geo/location_service.dart';
 import '../geo/offline_maps.dart';
@@ -19,7 +20,8 @@ import '../geo/find_screen.dart';
 import '../media/media_widgets.dart' show PhotoViewer;
 import '../theme.dart';
 import 'trip.dart' show openDirect;
-import 'meeting.dart' show editMeeting;
+import 'meeting.dart' show editMeeting, meetingWhenLabel;
+import 'plan_item.dart' show PlanItemScreen;
 
 String _hex(Color c) => '#${(c.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
 
@@ -42,6 +44,11 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
   List<List<ml.LatLng>> _tracks = []; // маршруты походов (GPX/KML из плана)
   List<Media> _photos = []; // фото с местом съёмки
   final Set<String> _images = {}; // аватарки, уже добавленные в стиль карты
+  TripTz _tz = const TripTz();
+  bool _staff = false; // гид или помощник
+  bool _finished = false; // поездка завершена — метки не ставим
+  bool _planToday = false; // точки плана: только сегодня / все
+  bool _centered = false; // камера уже наведена на план или трек
   LocationService? _loc;
   Repo? _repo;
 
@@ -78,6 +85,9 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     final hidden = await s.location.hiddenUntil();
     final arrived = t.meetingLat == null ? <String>{} : await s.repo.arrivals(t.id, LocationService.meetingKey(t));
     final pins = await s.repo.pins(t.id);
+    final tz = await s.org.tripTz(t.id);
+    final staff = !t.isTrip || await s.repo.isPrivileged(t.id);
+    final finished = await s.repo.isFinished(t.id);
     final planPts = (await s.repo.plan(t.id)).where((p) => p.lat != null && p.lng != null).toList();
     final tracks = [
       for (final o in await s.repo.objs(t.id, kTrack))
@@ -85,6 +95,16 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     ];
     final photos = s.features.isOn('map.photos') ? await s.repo.geoPhotos(t.id) : <Media>[];
     if (t.meetingLat != null) s.offlineMaps.around(t.meetingLat!, t.meetingLng!, kind: 'meeting');
+    // трек похода — офлайн-коридор у каждого участника (а не только у того, кто его загрузил)
+    final pts = [for (final tr in tracks) for (final q in tr) (q.latitude, q.longitude)];
+    if (pts.isNotEmpty && !s.economyNow) {
+      final sig = '${tracks.length}:${pts.length}';
+      if (await s.repo.getSetting('track_corr:${t.id}') != sig && !(await s.repo.isFinished(t.id))) {
+        s.offlineMaps.corridor(t.id, pts, prefix: 'track').then((n) {
+          if (n > 0) s.repo.setSetting('track_corr:${t.id}', sig);
+        });
+      }
+    }
     if (!mounted) return;
     setState(() {
       _sharing = sharing;
@@ -93,10 +113,38 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
       _arrived = arrived;
       _pins = pins;
       _planPts = planPts;
+      _tz = tz;
+      _staff = staff;
+      _finished = finished;
       _tracks = tracks;
       _photos = photos;
     });
     _scheduleDraw();
+    _centerOnPlan();
+  }
+
+  /// Нет ни точки сбора, ни своего места — карта открывается на плане или треке, а не «где-то на Кипре».
+  void _centerOnPlan() {
+    if (_centered || _c == null || !_styleReady) return;
+    final t = widget.b.trip;
+    if (t.meetingLat != null || _loc?.me != null) return;
+    ml.LatLng? g;
+    if (_planPts.isNotEmpty) {
+      g = ml.LatLng(_planPts.first.lat!, _planPts.first.lng!);
+    } else if (_tracks.isNotEmpty && _tracks.first.isNotEmpty) {
+      g = _tracks.first.first;
+    }
+    if (g == null) return;
+    _centered = true;
+    _c!.moveCamera(ml.CameraUpdate.newLatLngZoom(g, 11));
+  }
+
+  /// Точки плана на карте: все или только сегодняшние (по дню плана, а не телефона).
+  List<PlanItem> get _shownPlan {
+    if (!_planToday) return _planPts;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    return [for (final p in _planPts) if (DateUtils.isSameDay(_tz.dayOf(p.when), today)) p];
   }
 
   void _scheduleDraw() {
@@ -127,7 +175,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     final t = widget.b.trip;
     final pos = _loc!.positions(t.id);
     try {
-      final key = '${t.meetingLat},${t.meetingLng},${t.meetingTime}|${_pins.map((p) => '${p.id}:${p.text}').join(',')}|${_planPts.map((p) => p.id).join(',')}|${_photos.length}|${_tracks.length}';
+      final key = '${t.meetingLat},${t.meetingLng},${t.meetingTime}|${_pins.map((p) => '${p.id}:${p.text}').join(',')}|${_shownPlan.map((p) => '${p.id}:${p.at}:${p.title}').join(',')}|${_tz.name}|${_photos.length}|${_tracks.length}';
       if (key != _staticKey) {
         _staticKey = key;
         if (_staticCircles.isNotEmpty) await c.removeCircles(List.of(_staticCircles));
@@ -175,12 +223,12 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
         // точки плана — синие, с номером по порядку в своём дне: 1 → 2 → 3
         final order = <String, int>{};
         final byDay = <String, int>{};
-        for (final it in List.of(_planPts)..sort((a, b) => a.when.compareTo(b.when))) {
-          final k = '${it.localDay}';
+        for (final it in List.of(_shownPlan)..sort((a, b) => a.when.compareTo(b.when))) {
+          final k = '${_tz.dayOf(it.when)}';
           byDay[k] = (byDay[k] ?? 0) + 1;
           order[it.id] = byDay[k]!;
         }
-        for (final it in _planPts) {
+        for (final it in _shownPlan) {
           final g = ml.LatLng(it.lat!, it.lng!);
           _staticCircles.add(await c.addCircle(ml.CircleOptions(
             geometry: g,
@@ -191,7 +239,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
           ), {'plan': it.id}));
           _staticSymbols.add(await c.addSymbol(ml.SymbolOptions(
             geometry: g,
-            textField: '${order[it.id]}. ${it.hm} ${it.title}',
+            textField: '${order[it.id]}. ${planTimeLabels(it.when, _tz).$1} ${it.title}',
             textSize: 11,
             textOffset: const Offset(0, 1.4),
             textColor: '#1E3A8A',
@@ -319,10 +367,47 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
       final m = _photos.where((p) => p.id == d['photo']).firstOrNull;
       if (m != null) Navigator.push(context, MaterialPageRoute(builder: (_) => PhotoViewer(media: m, b: widget.b)));
     }
-    if (d['plan'] is String) {
-      final it = _planPts.where((p) => p.id == d['plan']).firstOrNull;
-      if (it != null) showOpenIn(context, it.lat!, it.lng!, it.title);
-    }
+    if (d['plan'] is String) _planSheet(d['plan'] as String);
+  }
+
+  /// Тап по точке плана: время, «Открыть пункт», «Маршрут».
+  void _planSheet(String id) {
+    final it = _planPts.where((p) => p.id == id).firstOrNull;
+    if (it == null) return;
+    final (big, small) = planTimeLabels(it.when, _tz);
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.event_note, color: Color(0xFF2563EB)),
+            title: Text(it.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: Text([DateFormat('EEE, d MMM', lang).format(_tz.dayOf(it.when)), big, if (small.isNotEmpty) small].join(' · ')),
+          ),
+          ListTile(
+            leading: const Icon(Icons.open_in_new),
+            title: Text(tr('Открыть пункт плана')),
+            onTap: () {
+              Navigator.pop(ctx);
+              Navigator.push(context, MaterialPageRoute(builder: (_) => PlanItemScreen(b: widget.b, itemId: it.id, readOnly: _finished || !_staff)));
+            },
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(46)),
+              icon: const Icon(Icons.directions),
+              label: Text(tr('Маршрут')),
+              onPressed: () {
+                Navigator.pop(ctx);
+                showOpenIn(context, it.lat!, it.lng!, it.title);
+              },
+            ),
+          ),
+        ]),
+      ),
+    );
   }
 
   void _onMapCreated(ml.MapLibreMapController c) {
@@ -345,12 +430,21 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
           ListTile(
             leading: const Icon(Icons.push_pin_outlined, color: Color(0xFF7C3AED)),
             title: Text(tr('Поставить метку для всех')),
-            subtitle: Text(tr('«сбор здесь», «иду сюда», «хороший винный»…')),
+            subtitle: Text(tr('«иду сюда», «хороший винный», «парковка»…')),
             onTap: () {
               Navigator.pop(ctx);
               _addPin(g);
             },
           ),
+          if (widget.b.trip.isTrip && !_finished)
+            ListTile(
+              leading: const Icon(Icons.flag_outlined, color: Color(0xFFE53935)),
+              title: Text(_staff ? tr('Сделать точкой сбора') : tr('Предложить место сбора гиду')),
+              onTap: () {
+                Navigator.pop(ctx);
+                editMeeting(context, widget.b, lat: g.latitude, lng: g.longitude);
+              },
+            ),
           ListTile(
             leading: const Icon(Icons.directions),
             title: Text(tr('Маршрут сюда в навигаторе')),
@@ -367,6 +461,10 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
   Future<void> _addPin(ml.LatLng g) async {
     final s = App.read(context);
     if (!s.features.check(context, 'map.pins')) return;
+    if (_finished) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Поездка завершена — метки больше не ставятся'))));
+      return;
+    }
     final c = TextEditingController();
     final now = DateTime.now();
     final endOfDay = DateTime(now.year, now.month, now.day, 23, 59);
@@ -401,9 +499,10 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
               for (var i = 0; i < lives.length; i++)
                 ChoiceChip(label: Text(lives[i].$1), selected: life == i, showCheckmark: false, onSelected: (_) => setD(() => life = i)),
             ]),
-            const SizedBox(height: 6),
-            Text(tr('Сбор для всех — это «Точка сбора» (в меню чата «Прикрепить»): у неё время и «кто на месте».'),
-                style: TextStyle(fontSize: 12)),
+            if (_staff && widget.b.trip.isTrip) ...[
+              const SizedBox(height: 6),
+              Text(tr('Сбор для всех — это «Точка сбора»: у неё время и «кто на месте». Поставить её можно долгим нажатием на карту.'), style: const TextStyle(fontSize: 12)),
+            ],
           ]),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
@@ -458,15 +557,30 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
               },
             ),
           ),
-          ListTile(
-            leading: const Icon(Icons.delete_outline),
-            title: Text(tr('Убрать метку у всех')),
-            subtitle: Text(tr('В «Важном» будет видно, кто убрал')),
-            onTap: () {
-              Navigator.pop(ctx);
-              s.repo.deletePin(pin, byName: widget.b.me?.name ?? s.myName);
-            },
-          ),
+          if (!_finished && (_staff || (pin.authorId != null && pin.authorId == widget.b.me?.id)))
+            ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: Text(tr('Убрать метку у всех')),
+              subtitle: Text(tr('В «Важном» будет видно, кто убрал')),
+              onTap: () async {
+                Navigator.pop(ctx);
+                final messenger = ScaffoldMessenger.of(context);
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (c2) => AlertDialog(
+                    title: Text(tr('Убрать метку?')),
+                    content: Text(trf('«{0}» пропадёт у всех участников.', [pin.text])),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(c2, false), child: Text(tr('Отмена'))),
+                      FilledButton(onPressed: () => Navigator.pop(c2, true), child: Text(tr('Убрать'))),
+                    ],
+                  ),
+                );
+                if (ok != true) return;
+                await s.repo.deletePin(pin, byName: widget.b.me?.name ?? s.myName);
+                messenger.showSnackBar(SnackBar(content: Text(tr('Метка убрана'))));
+              },
+            ),
           const SizedBox(height: 8),
         ]),
       ),
@@ -482,6 +596,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     _memberMarks.clear();
     _images.clear();
     _draw();
+    _centerOnPlan();
   }
 
   ml.CameraPosition _initial() {
@@ -489,7 +604,10 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     final me = _loc?.me;
     if (t.meetingLat != null) return ml.CameraPosition(target: ml.LatLng(t.meetingLat!, t.meetingLng!), zoom: 14);
     if (me != null) return ml.CameraPosition(target: ml.LatLng(me.latitude, me.longitude), zoom: 14);
-    return const ml.CameraPosition(target: ml.LatLng(34.9178, 33.6383), zoom: 8);
+    // ни сбора, ни своего места: на план или трек поездки, иначе — карта мира
+    if (_planPts.isNotEmpty) return ml.CameraPosition(target: ml.LatLng(_planPts.first.lat!, _planPts.first.lng!), zoom: 11);
+    if (_tracks.isNotEmpty && _tracks.first.isNotEmpty) return ml.CameraPosition(target: _tracks.first.first, zoom: 11);
+    return const ml.CameraPosition(target: ml.LatLng(30, 15), zoom: 1.5);
   }
 
   void _moveTo(double lat, double lng, [double zoom = 15]) =>
@@ -564,7 +682,6 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
   void _meetingSheet() {
     final t = widget.b.trip;
     if (t.meetingLat == null) return;
-    final s = App.read(context);
     final me = _loc!.me;
     final dist = me == null ? null : distanceM(me.latitude, me.longitude, t.meetingLat!, t.meetingLng!);
     final names = [for (final m in widget.b.members) if (_arrived.contains(m.id)) m.name];
@@ -578,31 +695,32 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             leading: const Icon(Icons.flag, color: Color(0xFFE53935)),
             title: Text(t.meetingText ?? tr('Точка сбора'), style: const TextStyle(fontWeight: FontWeight.w600)),
             subtitle: Text([
-              if (t.meetingTime != null) trf('в {0}', [t.meetingTime]),
+              if (t.meetingTime != null) trf('в {0}', [meetingWhenLabel(t)]),
               if (t.meetingUntil > 0)
                 trf('висит до {0}:{1}', [DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).hour.toString().padLeft(2, '0'), DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).minute.toString().padLeft(2, '0')]),
               if (dist != null) trf('до неё {0}', [distanceText(dist)]),
               names.isEmpty ? tr('пока никто не на месте') : trf('на месте: {0}', [names.join(', ')]),
             ].join(' · ')),
           ),
-          if (!myArrived)
+          if (!myArrived && !_finished)
             ListTile(
               leading: const Icon(Icons.where_to_vote_outlined),
               title: Text(tr('Я на месте')),
               subtitle: Text(tr('Отмечается само, когда вы в 10 м от точки')),
               onTap: () {
                 Navigator.pop(ctx);
-                s.location.markArrived(widget.b);
+                _arriveHere();
               },
             ),
-          ListTile(
-            leading: const Icon(Icons.edit_location_alt_outlined),
-            title: Text(tr('Изменить или снять точку сбора')),
-            onTap: () {
-              Navigator.pop(ctx);
-              editMeeting(context, widget.b);
-            },
-          ),
+          if (!_finished)
+            ListTile(
+              leading: const Icon(Icons.edit_location_alt_outlined),
+              title: Text(_staff ? tr('Изменить или снять точку сбора') : tr('Предложить другое место сбора гиду')),
+              onTap: () {
+                Navigator.pop(ctx);
+                editMeeting(context, widget.b);
+              },
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: FilledButton.icon(
@@ -618,6 +736,29 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
         ]),
       ),
     );
+  }
+
+  /// «Я на месте» вручную: дальше 200 м от точки — сначала спрашиваем.
+  Future<void> _arriveHere() async {
+    final t = widget.b.trip;
+    final me = _loc!.me;
+    if (t.meetingLat == null) return;
+    final d = me == null ? null : distanceM(me.latitude, me.longitude, t.meetingLat!, t.meetingLng!);
+    if (d == null || d > 200) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(tr('Отметиться всё равно?')),
+          content: Text(d == null ? tr('Ваше место неизвестно — мы не можем проверить, что вы у точки сбора.') : trf('До точки сбора около {0}. Остальные увидят, что вы на месте.', [distanceText(d)])),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Нет'))),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Отметиться'))),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    await App.read(context).location.markArrived(widget.b);
   }
 
   String _mode = 'always';
@@ -731,14 +872,16 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     final loc = s.location;
     final pos = loc.positions(t.id);
     final me = loc.me;
+    // в ленте все участники: у кого места нет (невидимка, «по запросу») — карточка «Где ты?»
     final others = [
       for (final m in widget.b.members)
-        if (!m.isMe && pos[m.id] != null) m,
+        if (!m.isMe) m,
     ];
-    if (me != null) {
-      others.sort((a, b) => distanceM(me.latitude, me.longitude, pos[a.id]!.lat, pos[a.id]!.lng)
-          .compareTo(distanceM(me.latitude, me.longitude, pos[b.id]!.lat, pos[b.id]!.lng)));
-    }
+    others.sort((a, b) {
+      final pa = pos[a.id], pb = pos[b.id];
+      if (pa == null || pb == null) return pa == null && pb == null ? 0 : (pa == null ? 1 : -1);
+      return me == null ? 0 : distanceM(me.latitude, me.longitude, pa.lat, pa.lng).compareTo(distanceM(me.latitude, me.longitude, pb.lat, pb.lng));
+    });
     final visible = _sharing && _hidden == null;
     return Stack(children: [
       ml.MapLibreMap(
@@ -764,6 +907,17 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             label: Text(visible ? tr('Вас видят свои') : (_hidden != null ? tr('Невидимка') : (_mode == 'ask' ? tr('По запросу') : tr('Вас не видно')))),
             onPressed: _visibilitySheet,
           ),
+          if (_planPts.isNotEmpty) ...[
+            const SizedBox(width: 6),
+            ActionChip(
+              avatar: const Icon(Icons.event_note, size: 18),
+              label: Text(_planToday ? tr('План: сегодня') : tr('План: все дни')),
+              onPressed: () {
+                setState(() => _planToday = !_planToday);
+                _scheduleDraw();
+              },
+            ),
+          ],
           const Spacer(),
           ListenableBuilder(
             listenable: s.offlineMaps,
@@ -837,7 +991,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
                     scrollDirection: Axis.horizontal,
                     padding: const EdgeInsets.all(10),
                     children: [
-                      for (final m in others) _memberCard(m, pos[m.id]!, cs),
+                      for (final m in others) _memberCard(m, pos[m.id], cs),
                       for (final p in _pins) _pinCard(p, cs),
                     ],
                   ),
@@ -876,8 +1030,37 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
     );
   }
 
-  Widget _memberCard(Member m, MemberPos p, ColorScheme cs) {
+  Widget _memberCard(Member m, MemberPos? p, ColorScheme cs) {
     final myLoc = _loc!.me;
+    if (p == null) {
+      return Container(
+        width: 120,
+        margin: const EdgeInsets.only(right: 8),
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(color: cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(12)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Avatar(m.name, size: 26, device: m.device),
+            const SizedBox(width: 6),
+            Expanded(child: Text(m.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
+          ]),
+          const Spacer(),
+          Text(tr('места нет'), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+          if (m.device != null)
+            InkWell(
+              onTap: () async {
+                final s = App.read(context);
+                await s.repo.askWhere(widget.b.trip.id, m.id, widget.b.me?.name ?? s.myName);
+                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(trf('Спросили {0}, где он(а). Ответ появится на карте и в чате', [m.name]))));
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Text(tr('Где ты?'), style: TextStyle(fontWeight: FontWeight.w600, color: cs.primary)),
+              ),
+            ),
+        ]),
+      );
+    }
     final dist = myLoc == null ? null : distanceM(myLoc.latitude, myLoc.longitude, p.lat, p.lng);
     return GestureDetector(
       onTap: () {

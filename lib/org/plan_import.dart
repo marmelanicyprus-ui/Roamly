@@ -210,7 +210,7 @@ Future<void> addTrack(BuildContext context, TripBundle b) async {
   }
   final name = p.basenameWithoutExtension(path);
   await s.repo.putObj(b.trip.id, kTrack, newId(), {'name': name, 'pts': pts});
-  s.offlineMaps.corridor(b.trip.id, [for (final x in pts) (x[0], x[1])]);
+  s.offlineMaps.corridor(b.trip.id, [for (final x in pts) (x[0], x[1])], prefix: 'track');
   messenger.showSnackBar(SnackBar(content: Text(trf('Маршрут «{0}» на карте поездки', [name]))));
 }
 

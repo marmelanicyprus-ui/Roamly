@@ -18,13 +18,9 @@ import 'pick_chat.dart' show chatIcon;
 import 'people.dart' show addPeopleTo;
 import 'avatar_edit.dart' show editTripAvatar;
 import '../docs/docs_screens.dart' show GuideDocsScreen, ShareDocsScreen;
-import 'bookings.dart' show BookingsScreen, bookingIcon, bookingWhen;
-import 'pack_list.dart' show PackListScreen, myPacked;
 import 'expenses_tab.dart';
 import 'plan_tab.dart';
-import '../org/main_card.dart';
-import '../org/forms_ui.dart' show FormsScreen;
-import '../org/funds_ui.dart' show FundsScreen, myTotalLine;
+import '../org/guide_tab.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../org/roles_ui.dart';
 
@@ -69,6 +65,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
   bool _muted = false;
   bool _hideMedia = false;
   bool _searching = false;
+  bool _staff = false; // гид или помощник: видит вкладку «Гид»
   final _search = ValueNotifier<String>('');
 
   @override
@@ -78,6 +75,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
       final unread = await repo.unreadImportant(widget.tripId);
       final muted = await repo.isMuted(widget.tripId);
       final hide = await repo.hideMedia(widget.tripId);
+      final staff = b.trip.isTrip && (await App.read(context).org.roles(widget.tripId)).privileged(b.me?.id);
       if (b.trip.isDirect && mounted) {
         final peer = b.members.where((m) => !m.isMe && m.device != null).firstOrNull;
         if (peer != null) App.read(context).server.askSeen([peer.device!]);
@@ -88,6 +86,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
           _unreadImp = unread;
           _muted = muted;
           _hideMedia = hide;
+          _staff = staff;
         });
       }
     } catch (_) {
@@ -131,6 +130,18 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
         PopupMenuItem(value: 'search', child: Text(tr('Поиск по переписке'))),
         if (!(_b?.trip.isNotes ?? false)) PopupMenuItem(value: 'mute', child: Text(_muted ? tr('Включить звук') : tr('Выключить звук'))),
         PopupMenuItem(value: 'hide', child: Text(_hideMedia ? tr('Показать фото в чате') : tr('Скрыть фото в чате'))),
+      ];
+
+  /// Меню поездки коротко: поиск и «фото в чате» — только на вкладках переписки.
+  List<PopupMenuEntry<String>> _tripMenuItems(TripBundle b, int tab) => [
+        if (tab <= 1) PopupMenuItem(value: 'search', child: Text(tr('Поиск по переписке'))),
+        PopupMenuItem(value: 'mute', child: Text(_muted ? tr('Включить звук') : tr('Выключить звук'))),
+        if (tab <= 1) PopupMenuItem(value: 'hide', child: Text(_hideMedia ? tr('Показать фото в чате') : tr('Скрыть фото в чате'))),
+        PopupMenuItem(value: 'members', child: Text(tr('Участники · написать лично'))),
+        PopupMenuItem(value: 'invite', child: Text(tr('Пригласить: QR или ссылка'))),
+        if (!_staff) PopupMenuItem(value: 'docs', child: Text(tr('Документы для гида'))),
+        PopupMenuItem(value: 'archive', child: Text(b.trip.archived ? tr('Вернуть из архива') : tr('В архив'))),
+        PopupMenuItem(value: 'delete', child: Text(tr('Удалить поездку'))),
       ];
 
   bool _chatMenu(String v) {
@@ -263,22 +274,6 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
       final guide = await repo.isPrivileged(b.trip.id);
       if (!mounted) return;
       Navigator.push(context, MaterialPageRoute(builder: (_) => guide ? GuideDocsScreen(b: b) : ShareDocsScreen(b: b)));
-    } else if (v == 'org') {
-      Navigator.push(context, MaterialPageRoute(builder: (_) => OrgHubScreen(b: b)));
-    } else if (v == 'forms') {
-      Navigator.push(context, MaterialPageRoute(builder: (_) => FormsScreen(b: b)));
-    } else if (v == 'funds') {
-      Navigator.push(context, MaterialPageRoute(builder: (_) => FundsScreen(b: b)));
-    } else if (v == 'pack') {
-      Navigator.push(context, MaterialPageRoute(builder: (_) => PackListScreen(b: b)));
-    } else if (v == 'bookings') {
-      Navigator.push(context, MaterialPageRoute(builder: (_) => BookingsScreen(b: b)));
-    } else if (v == 'finish') {
-      if (await repo.isFinished(b.trip.id)) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Поездка уже завершена'))));
-      } else if (mounted) {
-        confirmFinish(context, b);
-      }
     } else if (v == 'archive') {
       b.trip.archived = !b.trip.archived;
       await repo.updateTrip(b.trip);
@@ -367,7 +362,8 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
     final cs = Theme.of(context).colorScheme;
     final sos = sosColor(context);
     return DefaultTabController(
-      length: 6,
+      key: ValueKey(_staff),
+      length: _staff ? 7 : 6,
       initialIndex: widget.channel == 1 ? 0 : 1,
       child: Scaffold(
         appBar: _searching ? _searchBar() : AppBar(
@@ -396,22 +392,11 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
               onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SosScreen(tripId: b.trip.id))),
               child: const Text('SOS', style: TextStyle(fontWeight: FontWeight.w700)),
             ),
-            PopupMenuButton<String>(
-              onSelected: (v) => _tripMenu(v, b),
-              itemBuilder: (_) => [
-                ..._chatMenuItems(),
-                PopupMenuItem(value: 'members', child: Text(tr('Участники · написать лично'))),
-                PopupMenuItem(value: 'invite', child: Text(tr('Пригласить: QR или ссылка'))),
-                PopupMenuItem(value: 'org', child: Text(tr('Организация'))),
-                PopupMenuItem(value: 'forms', child: Text(tr('Анкеты'))),
-                PopupMenuItem(value: 'funds', child: Text(tr('Деньги: сборы'))),
-                PopupMenuItem(value: 'docs', child: Text(tr('Документы для гида'))),
-                PopupMenuItem(value: 'pack', child: Text(tr('Список вещей'))),
-                PopupMenuItem(value: 'bookings', child: Text(tr('Брони и билеты'))),
-                PopupMenuItem(value: 'finish', child: Text(tr('Завершить поездку'))),
-                PopupMenuItem(value: 'archive', child: Text(b.trip.archived ? tr('Вернуть из архива') : tr('В архив'))),
-                PopupMenuItem(value: 'delete', child: Text(tr('Удалить поездку'))),
-              ],
+            Builder(
+              builder: (ctx) => PopupMenuButton<String>(
+                onSelected: (v) => _tripMenu(v, b),
+                itemBuilder: (_) => _tripMenuItems(b, DefaultTabController.of(ctx).index),
+              ),
             ),
           ],
           bottom: TabBar(
@@ -432,12 +417,12 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
               Tab(text: tr('Расходы')),
               Tab(text: tr('Фото')),
               Tab(text: tr('План')),
+              if (_staff) Tab(text: tr('Гид')),
             ],
           ),
         ),
         body: Column(children: [
           TripEndBanner(b: b),
-          MainCard(b: b),
           Expanded(
             child: TabBarView(children: [
               ChatTab(b: b, channel: 1, search: _search),
@@ -446,6 +431,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
               ExpensesTab(b: b),
               PhotosTab(b: b),
               PlanTab(b: b),
+              if (_staff) GuideTab(b: b),
             ]),
           ),
         ]),

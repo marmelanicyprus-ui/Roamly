@@ -289,7 +289,7 @@ class DocsService extends ChangeNotifier {
 
   static Future<Uint8List?> _httpGet(String trip, String id) async {
     final r = await http.get(Uri.https(serverHost, '/blob/$trip/$id')).timeout(const Duration(minutes: 3));
-    if (r.statusCode == 404) throw const _Gone();
+    if (r.statusCode == 404) throw const DocGone();
     return r.statusCode == 200 ? r.bodyBytes : null;
   }
 
@@ -930,7 +930,7 @@ class DocsService extends ChangeNotifier {
       Uint8List? body;
       try {
         body = await _get(hash, d.share);
-      } on _Gone {
+      } on DocGone {
         // сервер уже не хранит (прошло 10 дней) — попросить отправителя прислать заново
         final l = await guideDocs(tripId);
         for (final x in l) {
@@ -1121,8 +1121,8 @@ class DocsService extends ChangeNotifier {
   }
 }
 
-class _Gone implements Exception {
-  const _Gone();
+class DocGone implements Exception {
+  const DocGone();
 }
 
 Future<Uint8List> _encrypt(List<Uint8List> a) async {

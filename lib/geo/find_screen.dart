@@ -85,7 +85,20 @@ class _FindScreenState extends State<FindScreen> {
     final cs = Theme.of(context).colorScheme;
     Widget body;
     if (p == null) {
-      body = Text(tr('Место участника пока неизвестно'), textAlign: TextAlign.center);
+      // места нет (невидимка, «по запросу», телефон не в сети) — можно спросить «Где ты?»
+      body = Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(tr('Место участника пока неизвестно'), textAlign: TextAlign.center),
+        const SizedBox(height: 16),
+        FilledButton.icon(
+          icon: const Icon(Icons.location_searching),
+          label: Text(tr('Где ты?')),
+          onPressed: () async {
+            final messenger = ScaffoldMessenger.of(context);
+            await s.repo.askWhere(widget.tripId, widget.memberId, (await s.repo.bundle(widget.tripId)).me?.name ?? s.myName);
+            messenger.showSnackBar(SnackBar(content: Text(trf('Спросили {0}, где он(а). Место появится здесь', [widget.name]))));
+          },
+        ),
+      ]);
     } else if (me == null) {
       body = Text(tr('Ищу ваше место… Включите геопозицию'), textAlign: TextAlign.center);
     } else {
