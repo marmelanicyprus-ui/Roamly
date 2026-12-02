@@ -1,20 +1,17 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:roamly/i18n.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:maplibre_gl/maplibre_gl.dart' as ml;
+import 'package:roamly/i18n.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
 import '../data.dart';
-import '../sync/server_sync.dart' show serverHost;
-
-// Карта: OpenStreetMap. Офлайн-регионы — в следующих сборках, сейчас тайлы грузятся из интернета.
-// Тайлы идут через наш сервер (/tiles): ключ поставщика карт хранится там, а не в приложении,
-// и поставщика можно сменить без новой версии. OSM и CARTO приложения напрямую не пускают.
-const _tiles = 'https://$serverHost/tiles/{z}/{x}/{y}.png';
-const _pkg = 'com.roamlyoffline.roamly';
-const _defaultCenter = LatLng(34.9178, 33.6383); // если нет геопозиции
+import '../geo/offline_maps.dart' show mapStyle;
+import '../share/suggest.dart' show suggestMeeting;
 
 Future<LatLng?> myLocation(BuildContext context) async {
   try {
@@ -40,36 +37,65 @@ Future<LatLng?> myLocation(BuildContext context) async {
 Future<void> openInMaps(double lat, double lng, String label) async {
   final geo = Uri.parse('geo:$lat,$lng?q=$lat,$lng(${Uri.encodeComponent(label)})');
   if (!await launchUrl(geo, mode: LaunchMode.externalApplication)) {
-    await launchUrl(Uri.parse('https://www.google.com/maps/search/?api=1&query=$lat,$lng'),
-        mode: LaunchMode.externalApplication);
+    await launchUrl(Uri.parse('https://www.google.com/maps/search/?api=1&query=$lat,$lng'), mode: LaunchMode.externalApplication);
   }
 }
 
-Widget _pin(Color c) => Icon(Icons.location_on, size: 44, color: c, shadows: const [Shadow(blurRadius: 6, color: Colors.black26)]);
+/// Когда сбор (момент): дата не хранится отдельно — её дают «висит до» и «ЧЧ:ММ» (сбор ≤ 24 ч до конца срока).
+DateTime? meetingAt(Trip t) {
+  final hm = t.meetingTime;
+  if (hm == null || !hm.contains(':') || t.meetingUntil <= 0) return null;
+  final p = hm.split(':');
+  final until = DateTime.fromMillisecondsSinceEpoch(t.meetingUntil);
+  var c = DateTime(until.year, until.month, until.day, int.tryParse(p[0]) ?? 0, int.tryParse(p[1]) ?? 0);
+  if (c.isAfter(until)) c = DateTime(c.year, c.month, c.day - 1, c.hour, c.minute);
+  return c;
+}
 
-Widget _meDot() => Container(
-      width: 20,
-      height: 20,
-      decoration: BoxDecoration(
-        color: const Color(0xFF1D4ED8),
-        shape: BoxShape.circle,
-        border: Border.all(color: Colors.white, width: 3),
-        boxShadow: const [BoxShadow(blurRadius: 6, color: Colors.black26)],
-      ),
-    );
+/// «09:00», «завтра 09:00», «чт, 12 июн 09:00» — время сбора с днём, если он не сегодня.
+String meetingWhenLabel(Trip t) {
+  final at = meetingAt(t);
+  if (at == null) return t.meetingTime ?? '';
+  return dayTimeLabel(at);
+}
 
-Widget _attribution() => const SimpleAttributionWidget(source: Text('© OpenStreetMap contributors'));
+/// «09:00» / «завтра 09:00» / «вчера 09:00» / «чт, 12 июн 09:00».
+String dayTimeLabel(DateTime at) {
+  final now = DateTime.now();
+  final d = DateTime(at.year, at.month, at.day).difference(DateTime(now.year, now.month, now.day)).inDays;
+  final hm = DateFormat('HH:mm').format(at);
+  return switch (d) {
+    0 => hm,
+    1 => trf('завтра {0}', [hm]),
+    -1 => trf('вчера {0}', [hm]),
+    _ => '${DateFormat('EEE, d MMM', lang).format(at)} $hm',
+  };
+}
 
-/// Экран выбора точки: тап по карте ставит метку.
+const _defaultCenter = LatLng(30, 15); // ни места, ни подсказки — карта мира
+
+/// Экран выбора точки: тап по карте ставит метку. Карта MapLibre — работает и без интернета
+/// там, где карта уже скачана (вокруг телефона, точки сбора, вдоль маршрута поездки).
 class MapPickerScreen extends StatefulWidget {
-  const MapPickerScreen({super.key, this.initial});
+  const MapPickerScreen({super.key, this.initial, this.title, this.hint, this.center});
   final LatLng? initial;
+
+  /// Заголовок экрана (по умолчанию — «Место на карте»).
+  final String? title;
+
+  /// Подсказка сверху, пока точка не выбрана.
+  final String? hint;
+
+  /// Где открыть карту, если нет [initial] и геопозиции (например, первая точка плана поездки).
+  final LatLng? center;
   @override
   State<MapPickerScreen> createState() => _MapPickerScreenState();
 }
 
 class _MapPickerScreenState extends State<MapPickerScreen> {
-  final _map = MapController();
+  ml.MapLibreMapController? _c;
+  bool _ready = false;
+  ml.Circle? _mark;
   LatLng? _point;
   LatLng? _me;
 
@@ -77,35 +103,69 @@ class _MapPickerScreenState extends State<MapPickerScreen> {
   void initState() {
     super.initState();
     _point = widget.initial;
+    final known = App.read(context).location.me;
+    if (known != null) _me = LatLng(known.latitude, known.longitude);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final me = await myLocation(context);
       if (!mounted || me == null) return;
       setState(() => _me = me);
-      if (widget.initial == null) _map.move(me, 16);
+      if (widget.initial == null && widget.center == null) _move(me, 15);
     });
+  }
+
+  void _move(LatLng p, double zoom) => _c?.animateCamera(ml.CameraUpdate.newLatLngZoom(ml.LatLng(p.latitude, p.longitude), zoom));
+
+  Future<void> _set(LatLng p) async {
+    setState(() => _point = p);
+    await _draw();
+  }
+
+  Future<void> _draw() async {
+    final c = _c;
+    if (c == null || !_ready) return;
+    try {
+      if (_mark != null) await c.removeCircle(_mark!);
+      _mark = null;
+      final p = _point;
+      if (p == null) return;
+      _mark = await c.addCircle(ml.CircleOptions(
+        geometry: ml.LatLng(p.latitude, p.longitude),
+        circleRadius: 11,
+        circleColor: '#E53935',
+        circleStrokeColor: '#FFFFFF',
+        circleStrokeWidth: 3,
+      ));
+    } catch (e) {
+      debugPrint('picker: $e');
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final start = widget.initial ?? widget.center ?? _me;
     return Scaffold(
-      appBar: AppBar(title: Text(tr('Точка сбора на карте'))),
+      appBar: AppBar(title: Text(widget.title ?? tr('Место на карте'))),
       body: Stack(children: [
-        FlutterMap(
-          mapController: _map,
-          options: MapOptions(
-            initialCenter: widget.initial ?? _defaultCenter,
-            initialZoom: widget.initial == null ? 12 : 16,
-            onTap: (_, p) => setState(() => _point = p),
+        ml.MapLibreMap(
+          styleString: mapStyle,
+          initialCameraPosition: ml.CameraPosition(
+            target: ml.LatLng((start ?? _defaultCenter).latitude, (start ?? _defaultCenter).longitude),
+            zoom: widget.initial != null ? 16 : (start != null ? 13 : 2),
           ),
-          children: [
-            TileLayer(urlTemplate: _tiles, userAgentPackageName: _pkg, maxNativeZoom: 17),
-            MarkerLayer(markers: [
-              if (_me != null) Marker(point: _me!, width: 24, height: 24, child: _meDot()),
-              if (_point != null) Marker(point: _point!, width: 48, height: 48, alignment: Alignment.topCenter, child: _pin(cs.primary)),
-            ]),
-            _attribution(),
-          ],
+          onMapCreated: (c) => _c = c,
+          onStyleLoadedCallback: () {
+            _ready = true;
+            _mark = null;
+            _draw();
+          },
+          onMapClick: (_, g) => _set(LatLng(g.latitude, g.longitude)),
+          myLocationEnabled: App.read(context).location.permission,
+          compassEnabled: true,
+          attributionButtonPosition: ml.AttributionButtonPosition.bottomLeft,
+          gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+            Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
+          },
         ),
         Positioned(
           left: 16,
@@ -118,7 +178,7 @@ class _MapPickerScreenState extends State<MapPickerScreen> {
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Text(
-                _point == null ? tr('Нажмите на карту, чтобы поставить точку сбора') : tr('Точка выбрана. Можно нажать в другом месте, чтобы передвинуть.'),
+                _point == null ? (widget.hint ?? tr('Нажмите на карту, чтобы отметить место')) : tr('Точка выбрана. Можно нажать в другом месте, чтобы передвинуть.'),
                 style: const TextStyle(fontSize: 14),
               ),
             ),
@@ -133,13 +193,11 @@ class _MapPickerScreenState extends State<MapPickerScreen> {
             onPressed: () async {
               final me = _me ?? await myLocation(context);
               if (me == null) {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Нет доступа к геопозиции'))));
-                }
+                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Нет доступа к геопозиции'))));
                 return;
               }
               setState(() => _me = me);
-              _map.move(me, 16);
+              _move(me, 16);
             },
             child: const Icon(Icons.my_location),
           ),
@@ -153,7 +211,10 @@ class _MapPickerScreenState extends State<MapPickerScreen> {
               Expanded(
                 child: OutlinedButton(
                   style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(50)),
-                  onPressed: () => setState(() => _point = _me),
+                  onPressed: () {
+                    _set(_me!);
+                    _move(_me!, 16);
+                  },
                   child: Text(tr('Я здесь')),
                 ),
               ),
@@ -173,185 +234,151 @@ class _MapPickerScreenState extends State<MapPickerScreen> {
   }
 }
 
-/// Диалог точки сбора: название, время, метка на карте.
-Future<void> editMeeting(BuildContext context, TripBundle b) async {
-  final repo = App.read(context).repo;
-  // точку сбора ставят гид и помощники (п. 3)
-  if (b.trip.isTrip && !await repo.isPrivileged(b.trip.id)) {
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Точку сбора ставят гид и помощники. Предложите место в чате или поставьте метку на карте.'))));
-    }
-    return;
-  }
+/// Диалог точки сбора: название, день и время, метка на карте.
+/// Гид и помощники ставят точку у всех; участник — предлагает её гиду (сообщение во «Важное»).
+/// [text], [hm], [at], [lat], [lng] — заполнить заранее (например, из предложения участника).
+Future<void> editMeeting(BuildContext context, TripBundle b, {String? text, String? hm, int? at, double? lat, double? lng}) async {
+  final s = App.read(context);
+  final repo = s.repo;
+  final staff = !b.trip.isTrip || await repo.isPrivileged(b.trip.id);
   if (!context.mounted) return;
   final t = b.trip;
-  final place = TextEditingController(text: t.meetingText ?? '');
-  TimeOfDay time = TimeOfDay.now();
-  if (t.meetingTime != null && t.meetingTime!.contains(':')) {
-    final parts = t.meetingTime!.split(':');
-    time = TimeOfDay(hour: int.tryParse(parts[0]) ?? time.hour, minute: int.tryParse(parts[1]) ?? time.minute);
+  final place = TextEditingController(text: text ?? t.meetingText ?? '');
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  // день и время: из подсказки, из текущей точки сбора или «через час»
+  DateTime when;
+  if (at != null && at > 0) {
+    when = DateTime.fromMillisecondsSinceEpoch(at);
+  } else if (hm != null && hm.contains(':')) {
+    final p = hm.split(':');
+    when = DateTime(now.year, now.month, now.day, int.tryParse(p[0]) ?? 9, int.tryParse(p[1]) ?? 0);
+    if (when.isBefore(now)) when = when.add(const Duration(days: 1));
+  } else {
+    when = (text == null ? meetingAt(t) : null) ?? DateTime(now.year, now.month, now.day, now.hour + 1);
   }
-  LatLng? point = t.meetingLat == null ? null : LatLng(t.meetingLat!, t.meetingLng!);
+  var day = DateTime(when.year, when.month, when.day);
+  var time = TimeOfDay(hour: when.hour, minute: when.minute);
+  LatLng? point = lat != null && lng != null ? LatLng(lat, lng) : (text == null && t.meetingLat != null ? LatLng(t.meetingLat!, t.meetingLng!) : null);
   var hours = 1.0; // сколько точка живёт после времени сбора [Решено: по умолчанию 1 час]
-  final s = App.read(context);
+  DateTime moment() => DateTime(day.year, day.month, day.day, time.hour, time.minute);
   final ok = await showDialog<String>(
     context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setD) => AlertDialog(
-        title: Text(tr('Точка сбора')),
-        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          TextField(controller: place, autofocus: point == null, decoration: InputDecoration(labelText: tr('Где (например, марина, причал C)'))),
-          const SizedBox(height: 12),
-          OutlinedButton.icon(
-            icon: const Icon(Icons.schedule),
-            label: Text(trf('Когда: {0}', [time.format(ctx)])),
-            onPressed: () async {
-              final v = await showTimePicker(context: ctx, initialTime: time);
-              if (v != null) setD(() => time = v);
-            },
-          ),
-          const SizedBox(height: 8),
-          const SizedBox(height: 10),
-          Text(tr('Сколько висит после времени сбора'), style: TextStyle(fontSize: 13)),
-          Wrap(spacing: 6, children: [
-            for (final (label, h) in [(tr('30 мин'), 0.5), (tr('1 час'), 1.0), (tr('2 часа'), 2.0), (tr('3 часа'), 3.0)])
-              ChoiceChip(label: Text(label), selected: hours == h, showCheckmark: false, onSelected: (_) => setD(() => hours = h)),
+    builder: (ctx) => StatefulBuilder(builder: (ctx, setD) {
+      final past = moment().isBefore(DateTime.now());
+      return AlertDialog(
+        title: Text(staff ? tr('Точка сбора') : tr('Предложить точку сбора')),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (!staff)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(tr('Точку сбора ставят гид и помощники. Ваше предложение придёт им во «Важное» — они поставят её в одно нажатие.'),
+                    style: const TextStyle(fontSize: 12)),
+              ),
+            TextField(controller: place, autofocus: point == null, decoration: InputDecoration(labelText: tr('Где (например, марина, причал C)'))),
+            const SizedBox(height: 12),
+            Wrap(spacing: 6, children: [
+              for (final (label, d) in [(tr('Сегодня'), today), (tr('Завтра'), today.add(const Duration(days: 1)))])
+                ChoiceChip(label: Text(label), selected: day == d, showCheckmark: false, onSelected: (_) => setD(() => day = d)),
+              ActionChip(
+                avatar: const Icon(Icons.event, size: 18),
+                label: Text(day == today || day == today.add(const Duration(days: 1)) ? tr('Другой день') : DateFormat('d MMM', lang).format(day)),
+                onPressed: () async {
+                  final v = await showDatePicker(context: ctx, firstDate: today, lastDate: today.add(const Duration(days: 365)), initialDate: day.isBefore(today) ? today : day);
+                  if (v != null) setD(() => day = v);
+                },
+              ),
+            ]),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.schedule),
+              label: Text(trf('Когда: {0}', [time.format(ctx)])),
+              onPressed: () async {
+                final v = await showTimePicker(context: ctx, initialTime: time);
+                if (v == null) return;
+                setD(() {
+                  time = v;
+                  // время сегодня уже прошло — значит, завтра (сбор «на рассвете», поставленный вечером)
+                  if (day == today && moment().isBefore(DateTime.now())) day = today.add(const Duration(days: 1));
+                });
+              },
+            ),
+            if (past) Text(tr('Это время уже прошло'), style: TextStyle(fontSize: 12, color: Theme.of(ctx).colorScheme.error)),
+            if (staff) ...[
+              const SizedBox(height: 10),
+              Text(tr('Сколько висит после времени сбора'), style: const TextStyle(fontSize: 13)),
+              Wrap(spacing: 6, children: [
+                for (final (label, h) in [(tr('30 мин'), 0.5), (tr('1 час'), 1.0), (tr('2 часа'), 2.0), (tr('3 часа'), 3.0)])
+                  ChoiceChip(label: Text(label), selected: hours == h, showCheckmark: false, onSelected: (_) => setD(() => hours = h)),
+              ]),
+              Text(tr('Пропадёт раньше, если все уже на месте.'), style: const TextStyle(fontSize: 12)),
+            ],
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              icon: Icon(point == null ? Icons.add_location_alt_outlined : Icons.check_circle_outline),
+              label: Text(point == null ? tr('Отметить на карте') : trf('На карте: {0}, {1}', [point!.latitude.toStringAsFixed(4), point!.longitude.toStringAsFixed(4)])),
+              onPressed: () async {
+                final p = await Navigator.push<LatLng>(
+                    ctx,
+                    MaterialPageRoute(
+                        builder: (_) => MapPickerScreen(
+                              initial: point,
+                              title: tr('Точка сбора на карте'),
+                              hint: tr('Нажмите на карту, чтобы поставить точку сбора'),
+                              center: t.meetingLat == null ? null : LatLng(t.meetingLat!, t.meetingLng!),
+                            )));
+                if (p != null) setD(() => point = p);
+              },
+            ),
           ]),
-          Text(tr('Пропадёт раньше, если все уже на месте.'), style: TextStyle(fontSize: 12)),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            icon: Icon(point == null ? Icons.add_location_alt_outlined : Icons.check_circle_outline),
-            label: Text(point == null ? tr('Отметить на карте') : trf('На карте: {0}, {1}', [point!.latitude.toStringAsFixed(4), point!.longitude.toStringAsFixed(4)])),
-            onPressed: () async {
-              final p = await Navigator.push<LatLng>(ctx, MaterialPageRoute(builder: (_) => MapPickerScreen(initial: point)));
-              if (p != null) setD(() => point = p);
-            },
-          ),
-        ]),
+        ),
         actions: [
-          if (t.meetingText != null)
+          if (staff && t.meetingText != null && text == null)
             TextButton(onPressed: () => Navigator.pop(ctx, 'clear'), child: Text(tr('Снять'), style: TextStyle(color: Theme.of(ctx).colorScheme.error))),
           TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
-          FilledButton(onPressed: () => Navigator.pop(ctx, 'ok'), child: Text(tr('Закрепить'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, 'ok'), child: Text(staff ? tr('Закрепить') : tr('Предложить'))),
         ],
-      ),
-    ),
+      );
+    }),
   );
+  if (!context.mounted) return;
   if (ok == 'clear') {
     await repo.clearMeeting(t, b.me?.id, b.me?.name ?? s.myName);
     return;
   }
   if (ok != 'ok') return;
-  var text = place.text.trim();
-  if (text.isEmpty && point == null) return;
-  if (text.isEmpty) text = tr('Точка на карте');
+  var name = place.text.trim();
+  if (name.isEmpty && point == null) return;
+  if (name.isEmpty) name = tr('Точка на карте');
   final hh = time.hour.toString().padLeft(2, '0');
   final mm = time.minute.toString().padLeft(2, '0');
-  // время сбора — сегодня; если оно уже прошло больше чем на 12 часов — значит, завтра
-  final now = DateTime.now();
-  var at = DateTime(now.year, now.month, now.day, time.hour, time.minute);
-  if (at.isBefore(now.subtract(const Duration(hours: 12)))) at = at.add(const Duration(days: 1));
-  final until = at.add(Duration(minutes: (hours * 60).round())).millisecondsSinceEpoch;
-  await repo.setMeeting(t, text, '$hh:$mm', b.me?.id, lat: point?.latitude, lng: point?.longitude, until: until);
-}
-
-/// Вкладка «Карта» поездки: точка сбора и я.
-class MapTab extends StatefulWidget {
-  const MapTab({super.key, required this.b});
-  final TripBundle b;
-  @override
-  State<MapTab> createState() => _MapTabState();
-}
-
-class _MapTabState extends State<MapTab> with AutomaticKeepAliveClientMixin {
-  final _map = MapController();
-  LatLng? _me;
-
-  @override
-  bool get wantKeepAlive => true;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      final me = await myLocation(context);
-      if (!mounted || me == null) return;
-      setState(() => _me = me);
-      if (widget.b.trip.meetingLat == null) _map.move(me, 15);
-    });
+  final m = moment();
+  if (!staff) {
+    await suggestMeeting(context, b, text: name, hm: '$hh:$mm', at: m.millisecondsSinceEpoch, lat: point?.latitude, lng: point?.longitude);
+    return;
   }
+  final until = m.add(Duration(minutes: (hours * 60).round())).millisecondsSinceEpoch;
+  await repo.setMeeting(t, name, '$hh:$mm', b.me?.id, lat: point?.latitude, lng: point?.longitude, until: until);
+}
 
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    final cs = Theme.of(context).colorScheme;
-    final t = widget.b.trip;
-    final meet = t.meetingLat == null ? null : LatLng(t.meetingLat!, t.meetingLng!);
-    return Stack(children: [
-      FlutterMap(
-        mapController: _map,
-        options: MapOptions(initialCenter: meet ?? _defaultCenter, initialZoom: meet == null ? 12 : 15),
-        children: [
-          TileLayer(urlTemplate: _tiles, userAgentPackageName: _pkg, maxNativeZoom: 17),
-          MarkerLayer(markers: [
-            if (_me != null) Marker(point: _me!, width: 24, height: 24, child: _meDot()),
-            if (meet != null) Marker(point: meet, width: 48, height: 48, alignment: Alignment.topCenter, child: _pin(cs.primary)),
-          ]),
-          _attribution(),
+/// Поставить точку сбора из готовых данных (пункт плана): с подтверждением, если точка уже стоит.
+Future<bool> setMeetingConfirmed(BuildContext context, TripBundle b, {required String text, required DateTime at, double? lat, double? lng}) async {
+  final t = b.trip;
+  if (t.meetingText != null) {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr('Заменить точку сбора?')),
+        content: Text(trf('Сейчас: {0} · {1}', [t.meetingText!, meetingWhenLabel(t)])),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Заменить'))),
         ],
       ),
-      Positioned(
-        left: 12,
-        right: 12,
-        bottom: 16,
-        child: Material(
-          color: cs.surface,
-          elevation: 3,
-          borderRadius: BorderRadius.circular(16),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
-            child: Row(children: [
-              Icon(Icons.flag_outlined, color: cs.primary),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                  Text(t.meetingText == null ? tr('Точка сбора не задана') : trf('Сбор · {0}', [t.meetingTime ?? '']),
-                      style: TextStyle(fontWeight: FontWeight.w600, color: cs.primary)),
-                  if (t.meetingText != null) Text(t.meetingText!, maxLines: 2, overflow: TextOverflow.ellipsis),
-                  if (t.meetingText != null && meet == null)
-                    Text(tr('без метки на карте'), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-                ]),
-              ),
-              if (meet != null)
-                IconButton(
-                  tooltip: tr('Маршрут'),
-                  icon: const Icon(Icons.directions),
-                  onPressed: () => openInMaps(meet.latitude, meet.longitude, t.meetingText ?? tr('Точка сбора')),
-                ),
-              IconButton(
-                tooltip: tr('Изменить точку сбора'),
-                icon: const Icon(Icons.edit_location_alt_outlined),
-                onPressed: () => editMeeting(context, widget.b),
-              ),
-            ]),
-          ),
-        ),
-      ),
-      Positioned(
-        right: 16,
-        top: 16,
-        child: FloatingActionButton.small(
-          heroTag: 'tabMyLoc',
-          tooltip: tr('Где я'),
-          onPressed: () async {
-            final me = _me ?? await myLocation(context);
-            if (me == null) return;
-            setState(() => _me = me);
-            _map.move(me, 16);
-          },
-          child: const Icon(Icons.my_location),
-        ),
-      ),
-    ]);
+    );
+    if (ok != true || !context.mounted) return false;
   }
+  final hm = DateFormat('HH:mm').format(at);
+  await App.read(context).repo.setMeeting(t, text, hm, b.me?.id, lat: lat, lng: lng, until: at.add(const Duration(hours: 1)).millisecondsSinceEpoch);
+  return true;
 }

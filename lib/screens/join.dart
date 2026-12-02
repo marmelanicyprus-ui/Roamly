@@ -116,9 +116,17 @@ class JoinScreen extends StatefulWidget {
 }
 
 class _JoinScreenState extends State<JoinScreen> {
-  String? _picked; // id участника из списка, или null — я новый
+  String? _picked; // id участника из списка
+  bool _new = false; // «меня нет в списке»
   bool _exists = false;
   bool _checked = false;
+  bool _ready = false;
+  bool _busy = false;
+
+  InvitePayload get p => widget.payload;
+
+  /// Место можно выбрать: у участника ещё нет телефона; ребёнка — только по QR «Ребёнок с телефоном».
+  bool _free(Member m) => !p.withPhone.contains(m.id) && (!m.isChild || p.asChild);
 
   @override
   void didChangeDependencies() {
@@ -126,46 +134,70 @@ class _JoinScreenState extends State<JoinScreen> {
     if (_checked) return;
     _checked = true;
     final s = App.read(context);
-    s.repo.hasTrip(widget.payload.trip.id).then((v) {
+    s.repo.hasTrip(p.trip.id).then((v) {
       if (!mounted) return;
       setState(() {
         _exists = v;
-        // если имя совпадает с участником — предлагаем его
-        final same = widget.payload.members.where((m) => m.name.toLowerCase() == s.myName.toLowerCase()).toList();
-        _picked = same.isNotEmpty ? same.first.id : null;
+        _ready = true;
+        // если имя совпадает со свободным участником — предлагаем его
+        final same = p.members.where((m) => _free(m) && m.name.trim().toLowerCase() == s.myName.trim().toLowerCase()).toList();
+        _picked = same.length == 1 ? same.first.id : null;
         // личное приглашение: второй участник — это вы (имя подставится ваше)
-        if (widget.payload.trip.isDirect && widget.payload.members.length == 2) _picked = widget.payload.members[1].id;
+        if (p.trip.isDirect && p.members.length == 2) _picked = p.members[1].id;
+        // в списке нет свободных мест — сразу «новый участник»
+        if (_picked == null && !p.members.any(_free)) _new = true;
       });
     });
   }
 
-  Future<void> _join() async {
+  String? _blockText(String? meId) {
     final s = App.read(context);
-    final p = widget.payload;
-    final members = [for (final m in p.members) Member(id: m.id, tripId: m.tripId, name: m.name, isChild: m.isChild, walletId: m.walletId)];
-    final wallets = [...p.wallets];
-    Wallet? newWallet;
-    Member? newMember;
-    if (_picked != null) {
-      final me = members.firstWhere((m) => m.id == _picked);
-      me.isMe = true;
-      if (p.trip.isDirect) me.name = s.myName;
-    } else {
-      newWallet = Wallet(id: newId(), tripId: p.trip.id, name: trf('Кошелёк: {0}', [s.myName]));
-      newMember = Member(id: newId(), tripId: p.trip.id, name: s.myName, isChild: p.asChild, walletId: newWallet.id, isMe: true);
-      wallets.add(newWallet);
-      members.add(newMember);
+    return switch (inviteJoinBlock(p, meId)) {
+      'taken' => tr('У этого участника уже есть телефон в Roamly. Выберите себя или «Меня нет в списке».'),
+      'limit' => trf('В этой поездке уже {0} телефонов — это предел тарифа организатора. Попросите организатора подключить Premium.', [p.phones]),
+      _ => s.myName.isEmpty ? tr('Сначала введите имя') : null,
+    };
+  }
+
+  Future<void> _join() async {
+    if (_busy) return;
+    final s = App.read(context);
+    final meId = _new ? null : _picked;
+    final block = _blockText(meId);
+    if (block != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(block)));
+      return;
     }
-    await s.repo.joinTrip(p.trip, wallets, members, s.myName, newWallet: newWallet, newMember: newMember);
-    if (!mounted) return;
-    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => TripScreen(tripId: p.trip.id)));
+    setState(() => _busy = true);
+    final messenger = ScaffoldMessenger.of(context);
+    final nav = Navigator.of(context);
+    try {
+      if (await s.repo.hasTrip(p.trip.id)) {
+        nav.pushReplacement(MaterialPageRoute(builder: (_) => TripScreen(tripId: p.trip.id)));
+        return;
+      }
+      await joinInvite(s.repo, p, myName: s.myName, meId: meId, announce: !p.trip.isDirect);
+      s.server.poke();
+      nav.pushReplacement(MaterialPageRoute(builder: (_) => TripScreen(tripId: p.trip.id)));
+      if (!p.trip.isDirect) {
+        messenger.showSnackBar(SnackBar(
+          duration: const Duration(seconds: 6),
+          content: Text(tr('Вы вступили. Переписка, траты и план придут, когда рядом будет кто-то из участников или появится интернет.')),
+        ));
+      }
+    } catch (e) {
+      if (mounted) setState(() => _busy = false);
+      messenger.showSnackBar(SnackBar(content: Text(trf('Не получилось вступить: {0}', [e]))));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final p = widget.payload;
     final cs = Theme.of(context).colorScheme;
     final me = App.of(context).myName;
+    if (p.trip.isDirect) return _direct(cs);
+    final canJoin = _ready && !_exists && !_busy && (_new || _picked != null);
+    final noPhone = p.members.where(_free).isNotEmpty;
     return Scaffold(
       appBar: AppBar(title: Text(tr('Присоединиться'))),
       body: ListView(
@@ -176,70 +208,123 @@ class _JoinScreenState extends State<JoinScreen> {
               contentPadding: const EdgeInsets.all(16),
               leading: CircleAvatar(radius: 26, backgroundColor: tripColor(p.trip.type), child: Icon(tripIcon(p.trip.type), color: Colors.white)),
               title: Text(p.trip.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 17)),
-              subtitle: Text(p.trip.isGroup ? trf('группа · {0} участников', [p.members.length]) : trf('{0} · {1} · {2} участников', [p.trip.type.label, dateRange(p.trip.start, p.trip.end), p.members.length])),
+              subtitle: Text(p.trip.isGroup
+                  ? trf('группа · участников: {0}', [p.members.length])
+                  : trf('{0} · {1} · участников: {2}', [tr(p.trip.type.label), dateRange(p.trip.start, p.trip.end), p.members.length])),
             ),
           ),
           const SizedBox(height: 16),
-          if (_exists)
+          if (!_ready)
+            const Center(child: CircularProgressIndicator())
+          else if (_exists)
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  Text(tr('Эта поездка уже есть на телефоне.')),
+                  Text(p.trip.isGroup ? tr('Эта группа уже есть на телефоне.') : tr('Эта поездка уже есть на телефоне.')),
                   const SizedBox(height: 12),
                   FilledButton(
                     onPressed: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => TripScreen(tripId: p.trip.id))),
-                    child: Text(tr('Открыть поездку')),
+                    child: Text(p.trip.isGroup ? tr('Открыть группу') : tr('Открыть поездку')),
                   ),
                 ]),
               ),
             )
           else ...[
             Padding(
-              padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+              padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
               child: Text(p.trip.isGroup ? tr('Кто вы в этой группе?') : tr('Кто вы в этой поездке?'), style: TextStyle(fontWeight: FontWeight.w600, color: cs.onSurface)),
             ),
+            if (noPhone)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                child: Text(tr('Если организатор уже вписал вас — выберите себя, иначе траты разделятся на лишнего человека.'),
+                    style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+              ),
             Card(
               child: Column(children: [
                 for (final m in p.members)
                   ListTile(
+                    enabled: _free(m),
                     leading: Avatar(m.name, size: 36),
                     title: Text(m.name),
-                    subtitle: m.isChild ? Text(tr('ребёнок')) : null,
-                    trailing: _picked == m.id ? Icon(Icons.check_circle, color: cs.primary) : const Icon(Icons.radio_button_unchecked),
-                    onTap: () => setState(() => _picked = m.id),
+                    subtitle: p.withPhone.contains(m.id)
+                        ? Text(tr('уже в Roamly'))
+                        : m.isChild
+                            ? Text(p.asChild ? tr('ребёнок') : tr('ребёнок · вступает по QR «Ребёнок с телефоном»'))
+                            : null,
+                    trailing: !_free(m)
+                        ? null
+                        : (!_new && _picked == m.id)
+                            ? Icon(Icons.check_circle, color: cs.primary)
+                            : const Icon(Icons.radio_button_unchecked),
+                    onTap: () => setState(() {
+                      _picked = m.id;
+                      _new = false;
+                    }),
                   ),
                 ListTile(
                   leading: const CircleAvatar(radius: 18, child: Icon(Icons.person_add_alt, size: 18)),
                   title: Text(trf('Меня нет в списке — добавить «{0}»', [me])),
                   subtitle: Text(p.asChild ? tr('как ребёнка со своим телефоном') : tr('со своим кошельком')),
-                  trailing: _picked == null ? Icon(Icons.check_circle, color: cs.primary) : const Icon(Icons.radio_button_unchecked),
-                  onTap: () => setState(() => _picked = null),
+                  trailing: _new ? Icon(Icons.check_circle, color: cs.primary) : const Icon(Icons.radio_button_unchecked),
+                  onTap: () => setState(() => _new = true),
                 ),
               ]),
             ),
             const SizedBox(height: 12),
             Text(
               p.trip.isGroup
-                  ? tr('Группа копируется на ваш телефон. Дальше чат и фото сами обмениваются с участниками — рядом или через интернет.')
-                  : tr('Поездка копируется на ваш телефон. Дальше чат, траты и план сами обмениваются с телефонами группы — рядом или через интернет.'),
+                  ? tr('Группа копируется на ваш телефон, интернет не нужен. Переписка и фото придут, когда рядом будет кто-то из группы или появится интернет.')
+                  : tr('Поездка копируется на ваш телефон, интернет не нужен. Переписка, траты и план придут, когда рядом будет кто-то из участников или появится интернет.'),
               style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
             ),
           ],
         ],
       ),
-      bottomNavigationBar: _exists
+      bottomNavigationBar: !_ready || _exists
           ? null
           : SafeArea(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
                 child: FilledButton(
                   style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
-                  onPressed: _join,
-                  child: Text(tr('Присоединиться')),
+                  onPressed: canJoin ? _join : null,
+                  child: Text(_new || _picked != null ? tr('Присоединиться') : tr('Выберите себя в списке')),
                 ),
               ),
             ),
+    );
+  }
+
+  /// Приглашение в личный чат: без списков и дат — просто «начать чат».
+  Widget _direct(ColorScheme cs) {
+    final who = p.inviterName;
+    return Scaffold(
+      appBar: AppBar(title: Text(tr('Личный чат'))),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Avatar(who, size: 72),
+            const SizedBox(height: 16),
+            Text(trf('{0} приглашает вас в личный чат', [who]),
+                textAlign: TextAlign.center, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            Text(tr('Сообщения и звонки. Рядом работает даже без интернета.'),
+                textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
+            const SizedBox(height: 24),
+            if (!_ready)
+              const CircularProgressIndicator()
+            else
+              FilledButton(
+                style: FilledButton.styleFrom(minimumSize: const Size(240, 50)),
+                onPressed: _busy ? null : (_exists ? () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => TripScreen(tripId: p.trip.id))) : _join),
+                child: Text(_exists ? tr('Открыть чат') : tr('Начать чат')),
+              ),
+          ]),
+        ),
+      ),
     );
   }
 }

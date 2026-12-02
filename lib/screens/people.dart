@@ -6,7 +6,7 @@ import 'package:roamly/i18n.dart';
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
-import 'invite.dart' show phoneLimitBlock;
+import 'invite.dart' show inviteLimit, phonesIn, limitText;
 import '../data.dart';
 import '../theme.dart';
 
@@ -28,7 +28,9 @@ class _Group {
 }
 
 /// Выбор людей: группы целиком или по одному, и контакты.
-Future<List<Person>?> pickPeople(BuildContext context, {Set<String> exclude = const {}, String title = 'Из групп и контактов'}) async {
+/// [phonesLeft] — сколько ещё телефонов можно добавить по лимиту тарифа (null — без лимита);
+/// [limitNote] — текст, если выбрали больше.
+Future<List<Person>?> pickPeople(BuildContext context, {Set<String> exclude = const {}, String? title, int? phonesLeft, String? limitNote}) async {
   final s = App.read(context);
   final repo = s.repo;
   final groups = <_Group>[];
@@ -47,12 +49,16 @@ Future<List<Person>?> pickPeople(BuildContext context, {Set<String> exclude = co
   if (!context.mounted) return null;
   return Navigator.push<List<Person>>(
     context,
-    MaterialPageRoute(builder: (_) => _PickPeopleScreen(groups: groups, contacts: contacts, exclude: exclude, title: title)),
+    MaterialPageRoute(
+        builder: (_) => _PickPeopleScreen(
+            groups: groups, contacts: contacts, exclude: exclude, title: title ?? tr('Из групп и контактов'), phonesLeft: phonesLeft, limitNote: limitNote)),
   );
 }
 
 class _PickPeopleScreen extends StatefulWidget {
-  const _PickPeopleScreen({required this.groups, required this.contacts, required this.exclude, required this.title});
+  const _PickPeopleScreen({required this.groups, required this.contacts, required this.exclude, required this.title, this.phonesLeft, this.limitNote});
+  final int? phonesLeft;
+  final String? limitNote;
   final List<_Group> groups;
   final List<Person> contacts;
   final Set<String> exclude;
@@ -73,9 +79,12 @@ class _PickPeopleScreenState extends State<_PickPeopleScreen> {
       onChanged: done ? null : (v) => _toggle(p, v ?? false),
       secondary: Avatar(p.name, size: 36, device: p.device),
       title: Text(p.name),
-      subtitle: Text(done ? tr('уже участник') : p.canInvite ? tr('получит приглашение сам') : tr('позвать по QR')),
+      subtitle: Text(done ? tr('уже участник') : p.canInvite ? tr('получит приглашение сам') : tr('позовите по QR')),
     );
   }
+
+  /// Выбрано телефонов больше, чем позволяет лимит.
+  bool get _over => widget.phonesLeft != null && _sel.values.where((p) => p.canInvite).length > widget.phonesLeft!;
 
   @override
   Widget build(BuildContext context) {
@@ -118,11 +127,19 @@ class _PickPeopleScreenState extends State<_PickPeopleScreen> {
       bottomNavigationBar: SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-          child: FilledButton(
-            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
-            onPressed: _sel.isEmpty ? null : () => Navigator.pop(context, _sel.values.toList()),
-            child: Text(_sel.isEmpty ? tr('Выберите людей') : trf('Добавить: {0}', [_sel.length])),
-          ),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (_over)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(widget.limitNote ?? trf('Можно добавить ещё телефонов: {0}', [widget.phonesLeft]),
+                    style: TextStyle(fontSize: 12, color: cs.error)),
+              ),
+            FilledButton(
+              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+              onPressed: _sel.isEmpty || _over ? null : () => Navigator.pop(context, _sel.values.toList()),
+              child: Text(_sel.isEmpty ? tr('Выберите людей') : trf('Добавить: {0}', [_sel.length])),
+            ),
+          ]),
         ),
       ),
     );
@@ -152,18 +169,22 @@ Future<void> addPeopleTo(BuildContext context, TripBundle b) async {
   final s = App.read(context);
   final messenger = ScaffoldMessenger.of(context);
   final have = {for (final m in b.members) m.device ?? 'name:${m.name.toLowerCase()}'};
-  final people = await pickPeople(context, exclude: have, title: trf('Добавить в «{0}»', [b.trip.name]));
+  final limit = await inviteLimit(s, b);
+  final phones = phonesIn(b);
+  if (!context.mounted) return;
+  final people = await pickPeople(context,
+      exclude: have,
+      title: trf('Добавить в «{0}»', [b.trip.name]),
+      phonesLeft: limit > 0 ? (limit - phones).clamp(0, 1000) : null,
+      limitNote: limit > 0 ? limitText(s, limit, phones) : null);
   if (people == null || people.isEmpty) return;
-  final block = await phoneLimitBlock(s, b, adding: people.length);
-  if (block != null) {
-    messenger.showSnackBar(SnackBar(content: Text(block)));
-    return;
-  }
   final members = <Member>[], wallets = <Wallet>[];
   final added = <String, Person>{};
   for (final p in people) {
-    final w = Wallet(id: newId(), tripId: b.trip.id, name: trf('Кошелёк: {0}', [p.name]));
-    final m = Member(id: newId(), tripId: b.trip.id, name: p.name, isChild: false, walletId: w.id, device: p.device, pub: p.pub);
+    final w = Wallet(id: newId(), tripId: b.trip.id, name: 'Кошелёк: ${p.name}'); // уходит другим — по-русски
+    // телефон записываем, только если приглашение уйдёт само; иначе человек вступит по QR и выберет себя
+    final m = Member(id: newId(), tripId: b.trip.id, name: p.name, isChild: false, walletId: w.id,
+        device: p.canInvite ? p.device : null, pub: p.canInvite ? p.pub : null);
     wallets.add(w);
     members.add(m);
     added[m.id] = p;
@@ -171,7 +192,7 @@ Future<void> addPeopleTo(BuildContext context, TripBundle b) async {
   await s.repo.publishRoster(b.trip.id, members, wallets);
   final n = await invitePeople(s, b.trip.id, added);
   messenger.showSnackBar(SnackBar(
-    content: Text(n == people.length ? trf('Добавлено: {0}. Приглашения ушли', [people.length]) : trf('Добавлено: {0}, приглашения ушли {1}. Остальных позовите по QR', [people.length, n])),
+    content: Text(n == people.length ? trf('Добавлено: {0}. Приглашения ушли', [people.length]) : trf('Добавлено: {0}, приглашения ушли {1}. Остальных позовите по QR или ссылкой', [people.length, n])),
   ));
 }
 
@@ -194,7 +215,14 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
   }
 
   Future<void> _add() async {
-    final more = await pickPeople(context, exclude: {for (final p in _people) p.key}, title: tr('Кто в группе'));
+    final s = App.read(context);
+    final limit = s.features.phoneLimit;
+    final phones = 1 + _people.where((p) => p.canInvite).length;
+    final more = await pickPeople(context,
+        exclude: {for (final p in _people) p.key},
+        title: tr('Кто в группе'),
+        phonesLeft: (limit - phones).clamp(0, 1000),
+        limitNote: limitText(s, limit, phones));
     if (more != null) setState(() => _people.addAll(more));
   }
 
@@ -206,20 +234,29 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
     final nav = Navigator.of(context);
     final id = newId();
     final now = DateTime.now();
-    final trip = Trip(id: id, name: name, type: TripType.hike, start: now, end: now.add(const Duration(days: 36500)), created: now, kind: 2);
-    final myW = Wallet(id: newId(), tripId: id, name: trf('Кошелёк: {0}', [s.myName]));
+    final trip = Trip(id: id, name: name, type: TripType.hike, start: now, end: now.add(const Duration(days: 36500)), created: now, kind: 2, organizer: s.repo.deviceId);
+    final myW = Wallet(id: newId(), tripId: id, name: 'Кошелёк: ${s.myName}');
     final me = Member(id: newId(), tripId: id, name: s.myName, isChild: false, walletId: myW.id, isMe: true, device: s.repo.deviceId);
     final wallets = [myW], members = [me];
     final added = <String, Person>{};
     for (final p in _people) {
-      final w = Wallet(id: newId(), tripId: id, name: trf('Кошелёк: {0}', [p.name]));
-      final m = Member(id: newId(), tripId: id, name: p.name, isChild: false, walletId: w.id, device: p.device, pub: p.pub);
+      final w = Wallet(id: newId(), tripId: id, name: 'Кошелёк: ${p.name}');
+      final m = Member(id: newId(), tripId: id, name: p.name, isChild: false, walletId: w.id,
+          device: p.canInvite ? p.device : null, pub: p.canInvite ? p.pub : null);
       wallets.add(w);
       members.add(m);
       added[m.id] = p;
     }
-    await s.repo.createTrip(trip, wallets, members, systemText: trf('Группа «{0}» создана', [name]));
-    await invitePeople(s, id, added);
+    final messenger = ScaffoldMessenger.of(context);
+    await s.repo.createTrip(trip, wallets, members, systemText: 'Группа «$name» создана'); // уходит другим — по-русски
+    final n = await invitePeople(s, id, added);
+    if (added.isNotEmpty) {
+      messenger.showSnackBar(SnackBar(
+        content: Text(n == added.length
+            ? trf('Приглашения ушли: {0}', [n])
+            : trf('Приглашения ушли: {0} из {1}. Остальных позовите по QR или ссылкой', [n, added.length])),
+      ));
+    }
     nav.pop(id);
   }
 
@@ -256,7 +293,7 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
           ]),
         ),
         const SizedBox(height: 8),
-        Text(tr('Остальных можно позвать по QR из меню группы.'), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+        Text(tr('Остальных можно позвать по QR или ссылкой из меню группы.'), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
       ]),
       bottomNavigationBar: SafeArea(
         child: Padding(

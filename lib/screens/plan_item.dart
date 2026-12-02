@@ -16,7 +16,7 @@ import '../data.dart';
 import '../docs/docs_screens.dart' show pickDocFile;
 import '../geo/open_in.dart';
 import '../share/maps_link.dart';
-import 'meeting.dart' show MapPickerScreen;
+import 'meeting.dart' show MapPickerScreen, setMeetingConfirmed;
 import 'trip.dart' show RepoListener;
 import '../org/org.dart';
 import '../org/signup_ui.dart';
@@ -59,9 +59,10 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
     }
   }
 
-  Future<void> _save(PlanItem i) async {
+  /// Правка только изменённых полей — параллельная правка другого поля (описание, место) не затирается.
+  Future<void> _save(PlanItem i, Map<String, Object?> fields) async {
     setState(() => _i = i);
-    await repo.editPlanItem(i);
+    await repo.editPlanFields(i.tripId, i.id, fields);
   }
 
   Future<String?> _ask(String title, String initial, {int lines = 1, String? hint}) {
@@ -79,22 +80,31 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
     );
   }
 
-  Future<void> _editWhen(PlanItem i) async {
+  /// Время: только часы (день не меняется). Ввод — в поясе, в котором время показано крупно.
+  Future<void> _editTime(PlanItem i) async {
+    final shown = _tz.shown(i.when);
+    final tm = await showTimePicker(context: context, initialTime: TimeOfDay(hour: shown.hour, minute: shown.minute));
+    if (tm == null) return;
+    await _setWhen(i, _tz.dayOf(i.when), tm);
+  }
+
+  /// Другой день — время остаётся прежним.
+  Future<void> _editDay(PlanItem i) async {
     final t = widget.b.trip;
     DateTime d0(DateTime d) => DateTime(d.year, d.month, d.day);
-    var init = i.localDay;
+    var init = _tz.dayOf(i.when);
     if (init.isBefore(d0(t.start))) init = d0(t.start);
     if (init.isAfter(d0(t.end))) init = d0(t.end);
     final d = await showDatePicker(context: context, firstDate: d0(t.start), lastDate: d0(t.end), initialDate: init);
     if (d == null || !mounted) return;
-    // время — по поясу поездки (если он известен), иначе по часам телефона
-    final shown = _tz.known ? _tz.tripTime(i.when) : i.when;
-    final tm = await showTimePicker(context: context, initialTime: TimeOfDay(hour: shown.hour, minute: shown.minute));
-    if (tm == null) return;
+    final shown = _tz.shown(i.when);
+    await _setWhen(i, d, TimeOfDay(hour: shown.hour, minute: shown.minute));
+  }
+
+  Future<void> _setWhen(PlanItem i, DateTime d, TimeOfDay tm) async {
     final hm = '${tm.hour.toString().padLeft(2, '0')}:${tm.minute.toString().padLeft(2, '0')}';
-    var at = planAt(d, hm);
-    if (_tz.known) at -= (_tz.off - DateTime.fromMillisecondsSinceEpoch(at).timeZoneOffset.inSeconds) * 1000;
-    await _save(i.copyWith(day: d, time: hm, at: at));
+    final at = tripMoment(_tz, d, hm);
+    await _save(i.copyWith(day: d, time: hm, at: at), {'day': d.millisecondsSinceEpoch, 'time': hm, 'at': at});
   }
 
   Future<void> _editPlace(PlanItem i) async {
@@ -111,8 +121,9 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
     );
     if (!mounted || v == null) return;
     if (v == 'map') {
-      final pnt = await Navigator.push<LatLng>(context, MaterialPageRoute(builder: (_) => MapPickerScreen(initial: i.lat == null ? null : LatLng(i.lat!, i.lng!))));
-      if (pnt != null) await _save(i.copyWith(lat: pnt.latitude, lng: pnt.longitude));
+      final pnt = await Navigator.push<LatLng>(
+          context, MaterialPageRoute(builder: (_) => MapPickerScreen(initial: i.lat == null ? null : LatLng(i.lat!, i.lng!), title: tr('Место пункта плана'))));
+      if (pnt != null) await _save(i.copyWith(lat: pnt.latitude, lng: pnt.longitude), {'lat': pnt.latitude, 'lng': pnt.longitude});
     } else if (v == 'paste') {
       final messenger = ScaffoldMessenger.of(context);
       final t = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
@@ -122,9 +133,10 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
         messenger.showSnackBar(SnackBar(content: Text(tr('Скопируйте ссылку на место и нажмите ещё раз (короткой ссылке нужен интернет)'))));
         return;
       }
-      await _save(i.copyWith(lat: place.lat, lng: place.lng, link: i.link.isEmpty ? link : null));
+      await _save(i.copyWith(lat: place.lat, lng: place.lng, link: i.link.isEmpty ? link : null),
+          {'lat': place.lat, 'lng': place.lng, if (i.link.isEmpty) 'link': link});
     } else {
-      await _save(i.copyWith(clearPlace: true));
+      await _save(i.copyWith(clearPlace: true), {'lat': null, 'lng': null});
     }
   }
 
@@ -135,7 +147,8 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
     final ext = p.extension(path).toLowerCase();
     // файл получат все участники (рядом — по Wi‑Fi, иначе через сервер), строки в чате нет
     final id = await s.media.addFile(widget.b, path, '${i.title}$ext', mime: ext == '.pdf' ? 'application/pdf' : 'image/jpeg', channel: mediaAlbumOnly);
-    await _save(i.copyWith(files: [...i.files, id]));
+    final files = [...i.files, id];
+    await _save(i.copyWith(files: files), {'files': files});
   }
 
   Future<void> _openFile(Media m) async {
@@ -149,9 +162,28 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
   }
 
   Future<void> _makeMeeting(PlanItem i) async {
-    final s = App.read(context);
-    await s.repo.setMeeting(widget.b.trip, i.title, i.hm, widget.b.me?.id, lat: i.lat, lng: i.lng, until: i.when.add(const Duration(hours: 1)).millisecondsSinceEpoch);
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Точка сбора поставлена — у всех на карте'))));
+    final messenger = ScaffoldMessenger.of(context);
+    if (await setMeetingConfirmed(context, widget.b, text: i.title, at: i.when, lat: i.lat, lng: i.lng)) {
+      messenger.showSnackBar(SnackBar(content: Text(tr('Точка сбора поставлена — у всех на карте'))));
+    }
+  }
+
+  Future<void> _delete(PlanItem i) async {
+    final nav = Navigator.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr('Удалить пункт плана?')),
+        content: Text(trf('«{0}» пропадёт из плана у всех участников.', [i.title])),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Удалить'))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await repo.deletePlanItem(i.id);
+    nav.pop();
   }
 
   @override
@@ -161,6 +193,7 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
     if (i == null) return Scaffold(appBar: AppBar(), body: const Center(child: CircularProgressIndicator()));
     final ro = widget.readOnly;
     final tz = DateTime.now().timeZoneName;
+    final (big, small) = planTimeLabels(i.when, _tz);
     return Scaffold(
       appBar: AppBar(
         title: Text(tr('Пункт плана')),
@@ -169,11 +202,7 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
             IconButton(
               tooltip: tr('Удалить'),
               icon: const Icon(Icons.delete_outline),
-              onPressed: () async {
-                final nav = Navigator.of(context);
-                await repo.deletePlanItem(i.id);
-                nav.pop();
-              },
+              onPressed: () => _delete(i),
             ),
         ],
       ),
@@ -185,53 +214,58 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
               ? null
               : () async {
                   final v = await _ask(tr('Что'), i.title);
-                  if (v != null && v.isNotEmpty) await _save(i.copyWith(title: v));
+                  if (v != null && v.isNotEmpty) await _save(i.copyWith(title: v), {'title': v});
                 },
         ),
         ListTile(
           leading: const Icon(Icons.schedule),
-          title: Text('${DateFormat('EEEE, d MMMM', lang).format(_tz.known ? _tz.tripTime(i.when) : i.when)} · ${planTimeLabels(i.when, _tz).$1}'),
-          subtitle: Text(_tz.differs(i.when)
-              ? [planTimeLabels(i.when, _tz).$2, trf('пояс поездки {0}', [_tz.name])].join(' · ')
-              : (_tz.known ? trf('По времени поездки ({0})', [_tz.name]) : trf('По времени телефона ({0})', [tz]))),
-          onTap: ro ? null : () => _editWhen(i),
+          title: Text('${DateFormat('EEEE, d MMMM', lang).format(_tz.shown(i.when))} · $big'),
+          subtitle: Text(small.isNotEmpty
+              ? [small, trf('пояс поездки {0}', [_tz.short])].join(' · ')
+              : (_tz.known ? trf('По времени поездки ({0})', [_tz.short]) : trf('По времени телефона ({0})', [tz]))),
+          onTap: ro ? null : () => _editTime(i),
+          trailing: ro ? null : TextButton(onPressed: () => _editDay(i), child: Text(tr('Другой день'))),
         ),
-        ListTile(
-          leading: Icon(Icons.place_outlined, color: i.lat == null ? null : cs.primary),
-          title: Text(i.lat == null ? tr('Место — не указано') : '${i.lat!.toStringAsFixed(5)}, ${i.lng!.toStringAsFixed(5)}'),
-          subtitle: i.lat == null ? Text(tr('Точка появится на карте поездки')) : null,
-          onTap: ro ? null : () => _editPlace(i),
-          trailing: i.lat == null
-              ? null
-              : IconButton(icon: const Icon(Icons.directions), tooltip: tr('Маршрут'), onPressed: () => showOpenIn(context, i.lat!, i.lng!, i.title)),
-        ),
-        ListTile(
-          leading: const Icon(Icons.notes),
-          title: Text(i.note.isEmpty ? tr('Описание — что взять, где встречаемся, сколько стоит') : i.note),
-          onTap: ro
-              ? null
-              : () async {
-                  final v = await _ask(tr('Описание'), i.note, lines: 6);
-                  if (v != null) await _save(i.copyWith(note: v));
-                },
-        ),
-        ListTile(
-          leading: const Icon(Icons.link),
-          title: Text(i.link.isEmpty ? tr('Ссылка — сайт экскурсии, бронь') : i.link, maxLines: 2, overflow: TextOverflow.ellipsis),
-          onTap: i.link.isNotEmpty
-              ? () => launchUrl(Uri.parse(i.link), mode: LaunchMode.externalApplication)
-              : (ro
-                  ? null
-                  : () async {
-                      final v = await _ask(tr('Ссылка'), '', hint: 'https://');
-                      if (v != null && v.isNotEmpty) await _save(i.copyWith(link: v.startsWith('http') ? v : 'https://$v'));
-                    }),
-          trailing: i.link.isEmpty || ro
-              ? null
-              : IconButton(icon: const Icon(Icons.close), onPressed: () => _save(i.copyWith(link: ''))),
-        ),
+        if (!ro || i.lat != null)
+          ListTile(
+            leading: Icon(Icons.place_outlined, color: i.lat == null ? null : cs.primary),
+            title: Text(i.lat == null ? tr('Место — не указано') : '${i.lat!.toStringAsFixed(5)}, ${i.lng!.toStringAsFixed(5)}'),
+            subtitle: i.lat == null ? Text(tr('Точка появится на карте поездки')) : null,
+            onTap: ro ? null : () => _editPlace(i),
+            trailing: i.lat == null
+                ? null
+                : IconButton(icon: const Icon(Icons.directions), tooltip: tr('Маршрут'), onPressed: () => showOpenIn(context, i.lat!, i.lng!, i.title)),
+          ),
+        if (!ro || i.note.isNotEmpty)
+          ListTile(
+            leading: const Icon(Icons.notes),
+            title: Text(i.note.isEmpty ? tr('Описание — что взять, где встречаемся, сколько стоит') : i.note),
+            onTap: ro
+                ? null
+                : () async {
+                    final v = await _ask(tr('Описание'), i.note, lines: 6);
+                    if (v != null) await _save(i.copyWith(note: v), {'note': v});
+                  },
+          ),
+        if (!ro || i.link.isNotEmpty)
+          ListTile(
+            leading: const Icon(Icons.link),
+            title: Text(i.link.isEmpty ? tr('Ссылка — сайт экскурсии, бронь') : i.link, maxLines: 2, overflow: TextOverflow.ellipsis),
+            onTap: i.link.isNotEmpty
+                ? () => launchUrl(Uri.parse(i.link), mode: LaunchMode.externalApplication)
+                : (ro
+                    ? null
+                    : () async {
+                        final v = await _ask(tr('Ссылка'), '', hint: 'https://');
+                        if (v != null && v.isNotEmpty) {
+                          final l = v.startsWith('http') ? v : 'https://$v';
+                          await _save(i.copyWith(link: l), {'link': l});
+                        }
+                      }),
+            trailing: i.link.isEmpty || ro ? null : IconButton(icon: const Icon(Icons.close), onPressed: () => _save(i.copyWith(link: ''), {'link': ''})),
+          ),
         const Divider(),
-        ListTile(dense: true, title: Text(tr('Вложения'), style: const TextStyle(fontWeight: FontWeight.w600))),
+        if (!ro || i.files.isNotEmpty) ListTile(dense: true, title: Text(tr('Вложения'), style: const TextStyle(fontWeight: FontWeight.w600))),
         for (final id in i.files)
           if (_media[id] case final m?)
             ListTile(
@@ -239,7 +273,14 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
               title: Text(m.name ?? tr('Файл')),
               subtitle: _local[id]?['f'] == null ? Text(tr('Загружается…')) : null,
               onTap: () => _openFile(m),
-              trailing: ro ? null : IconButton(icon: const Icon(Icons.close), onPressed: () => _save(i.copyWith(files: [for (final x in i.files) if (x != id) x]))),
+              trailing: ro
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.close),
+                      onPressed: () {
+                        final files = [for (final x in i.files) if (x != id) x];
+                        _save(i.copyWith(files: files), {'files': files});
+                      }),
             ),
         if (!ro)
           ListTile(

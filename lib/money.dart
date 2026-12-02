@@ -1,6 +1,18 @@
 import 'data.dart';
+import 'i18n.dart' show lang;
 
-const currencies = ['EUR', 'USD', 'GBP', 'RUB', 'TRY', 'CHF'];
+/// Валюты для трат и сборов: сначала частые, дальше — по регионам (курсы ЕЦБ и open.er-api знают их все).
+const currencies = [
+  'EUR', 'USD', 'GBP', 'CHF', 'RUB', 'TRY', //
+  'GEL', 'AMD', 'AZN', 'KZT', 'UZS', 'KGS', 'BYN', 'UAH', 'MDL',
+  'PLN', 'CZK', 'HUF', 'RON', 'BGN', 'RSD', 'BAM', 'MKD', 'ALL',
+  'SEK', 'NOK', 'DKK', 'ISK',
+  'AED', 'ILS', 'EGP', 'MAD', 'TND', 'JOD', 'QAR', 'SAR', 'OMR',
+  'THB', 'VND', 'IDR', 'MYR', 'SGD', 'PHP', 'KHR', 'LAK', 'LKR', 'MVR', 'NPR', 'INR',
+  'JPY', 'CNY', 'HKD', 'KRW', 'TWD', 'MNT',
+  'CAD', 'AUD', 'NZD', 'MXN', 'BRL', 'ARS', 'CLP', 'COP', 'PEN', 'CUP', 'DOP',
+  'ZAR', 'KES', 'TZS',
+];
 
 String money(int cents, String currency) {
   final neg = cents < 0;
@@ -18,14 +30,38 @@ String money(int cents, String currency) {
     'GBP' => '£',
     'RUB' => '₽',
     'TRY' => '₺',
+    'GEL' => '₾',
+    'THB' => '฿',
+    'ILS' => '₪',
+    'JPY' => '¥',
+    'INR' => '₹',
+    'KRW' => '₩',
+    'UAH' => '₴',
+    'KZT' => '₸',
+    'AMD' => '֏',
+    'VND' => '₫',
     _ => '$currency ',
   };
-  return '${neg ? '−' : ''}$sym$buf,$frac';
+  // в английском — точка, в остальных языках — запятая
+  return '${neg ? '−' : ''}$sym$buf${lang == 'en' ? '.' : ','}$frac';
 }
 
-/// "86,40" / "86.4" -> 8640
+/// "86,40" / "86.4" / "1.234,50" / "1,234.50" / "1 234" -> центы.
 int? parseCents(String s) {
-  final t = s.replaceAll(' ', '').replaceAll(' ', '').replaceAll(',', '.');
+  var t = s.replaceAll(RegExp(r"[\s\u00A0\u202F'’]"), '');
+  final lastDot = t.lastIndexOf('.'), lastComma = t.lastIndexOf(',');
+  if (lastDot >= 0 && lastComma >= 0) {
+    // оба знака: последний — десятичный, остальные — разделители тысяч
+    final dec = lastDot > lastComma ? '.' : ',';
+    final thou = dec == '.' ? ',' : '.';
+    t = t.replaceAll(thou, '').replaceAll(dec, '.');
+  } else if (lastComma >= 0 || lastDot >= 0) {
+    final sep = lastComma >= 0 ? ',' : '.';
+    final n = sep.allMatches(t).length;
+    final tail = t.length - t.lastIndexOf(sep) - 1;
+    // «1.234.567» — несколько знаков с тройками цифр: это тысячи
+    t = n > 1 && tail == 3 ? t.replaceAll(sep, '') : t.replaceAll(sep, '.');
+  }
   final v = double.tryParse(t);
   if (v == null || v < 0) return null;
   return (v * 100).round();

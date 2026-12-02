@@ -14,6 +14,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 
 import '../data.dart';
+import '../i18n.dart';
 import '../invite_code.dart';
 
 class DirectService {
@@ -176,14 +177,7 @@ class DirectService {
         });
         return;
       }
-      for (final m in p.members) {
-        if (m.id == you) {
-          m.isMe = true;
-          m.device = repo.deviceId;
-          m.pub = _pub;
-        }
-      }
-      await repo.joinTrip(p.trip, p.wallets, p.members, myName, announce: p.trip.kind != 1);
+      await joinInvite(repo, p, myName: myName, meId: you, myDevice: repo.deviceId, myPub: _pub, announce: p.trip.kind != 1);
       // личный чат начал другой человек — сначала в «Запросы» (принять / отклонить / заблокировать)
       if (p.trip.isDirect) await repo.setRequest(p.trip.id, true);
       await ensureIdent();
@@ -198,17 +192,14 @@ class DirectService {
     if (inv == null) return null;
     final p = parseInvite(inv['link'] as String);
     if (p == null) return null;
-    await _ensureKeys();
-    for (final m in p.members) {
-      if (m.id == inv['you']) {
-        m.isMe = true;
-        m.device = repo.deviceId;
-        m.pub = _pub;
-        m.name = myName.isEmpty ? m.name : myName;
-      }
+    // уже вступили сами (по QR или ссылке) — приглашение просто убрать
+    if (await repo.hasTrip(tripId)) {
+      await repo.dropPendingInvite(tripId);
+      return tripId;
     }
-    await repo.joinTrip(p.trip, p.wallets, p.members, myName);
-    await repo.dropPendingInvite(tripId);
+    await _ensureKeys();
+    final you = inv['you'] as String?;
+    await joinInvite(repo, p, myName: myName, meId: p.members.any((m) => m.id == you) ? you : null, myDevice: repo.deviceId, myPub: _pub);
     await ensureIdent();
     return tripId;
   }
@@ -218,6 +209,7 @@ class DirectService {
     final inv = (await repo.pendingInvites())[tripId];
     await repo.dropPendingInvite(tripId);
     if (inv == null) return;
+    if (await repo.hasTrip(tripId)) return; // уже вступили другим путём — отказ не отправляем
     final via = inv['via'] as String?;
     if (via == null || !await repo.hasTrip(via)) return;
     await repo.emitEvent(via, 'invite.no', {'t': _hash(tripId), 'member': inv['you'], 'name': myName});
@@ -269,13 +261,12 @@ class DirectService {
     final existing = peer.device == null ? null : await repo.directWith(peer.device!);
     if (existing != null) return existing;
     if (peer.pub == null) {
-      throw 'Ключ телефона ${peer.name} ещё не пришёл. Нужна версия 0.5.1: пусть ${peer.name} откроет приложение, '
-          'когда вы рядом или в интернете, и нажмёт «Обновить» в Контактах';
+      throw trf('Ключ телефона {0} ещё не пришёл. Он придёт сам, когда {0} откроет Roamly рядом с вами или в интернете.', [peer.name]);
     }
     await _ensureKeys();
     final (dm, peerDmId) = await _createDirect(name: peer.name, currency: via.trip.currency, peerDevice: peer.device, peerPub: peer.pub);
     // Приглашение — только получателю: шифруем его открытым ключом.
-    final link = buildInviteLink(dm);
+    final link = buildInviteLink(dm, organizer: repo.deviceId);
     final eph = await _x.newKeyPair();
     final key = await _boxKey(eph, SimplePublicKey(base64Decode(peer.pub!), type: KeyPairType.x25519));
     final box = await _aes.encrypt(utf8.encode(jsonEncode({'link': link, 'you': peerDmId})), secretKey: key);
@@ -292,9 +283,9 @@ class DirectService {
   Future<void> inviteInto(TripBundle target, {required String viaTripId, required String viaMemberId, required String you}) async {
     final via = await repo.bundle(viaTripId);
     final peer = via.member(viaMemberId);
-    if (peer?.pub == null) throw 'Ключ телефона ${peer?.name ?? ''} ещё не пришёл';
+    if (peer?.pub == null) throw trf('Ключ телефона {0} ещё не пришёл. Он придёт сам, когда {0} откроет Roamly рядом с вами или в интернете.', [peer?.name ?? '']);
     await _ensureKeys();
-    final link = buildInviteLink(target);
+    final link = buildInviteLink(target, organizer: target.trip.organizer ?? await repo.organizerDevice(target.trip.id));
     final eph = await _x.newKeyPair();
     final key = await _boxKey(eph, SimplePublicKey(base64Decode(peer!.pub!), type: KeyPairType.x25519));
     final box = await _aes.encrypt(utf8.encode(jsonEncode({'link': link, 'you': you})), secretKey: key);
@@ -309,7 +300,7 @@ class DirectService {
   Future<String> inviteLink(String name, String currency) async {
     await _ensureKeys();
     final (dm, _) = await _createDirect(name: name, currency: currency);
-    final link = buildInviteLink(dm);
+    final link = buildInviteLink(dm, organizer: repo.deviceId);
     await repo.addPendingDm(dm.trip.id, link); // пока никто не вступил — чата на главной нет
     return link;
   }
@@ -326,6 +317,7 @@ class DirectService {
       currency: currency,
       created: now,
       kind: 1,
+      organizer: repo.deviceId,
     );
     final w1 = Wallet(id: newId(), tripId: id, name: myName);
     final w2 = Wallet(id: newId(), tripId: id, name: name);

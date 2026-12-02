@@ -95,6 +95,13 @@ class _HomeScreenState extends State<HomeScreen> {
     final folders = [for (final f in (await _repo.getJson('home_folders') as List? ?? const [])) if (f is Map) _Folder.fromJson(f)];
     final requests = await _repo.requests();
     final invites = await _repo.pendingInvites();
+    // уже вступили другим путём (QR, ссылка) — приглашение больше не нужно
+    for (final id in [...invites.keys]) {
+      if (ids.contains(id)) {
+        invites.remove(id);
+        await _repo.dropPendingInvite(id);
+      }
+    }
     if (mounted) {
       setState(() {
         _rows = rows;
@@ -152,10 +159,14 @@ class _HomeScreenState extends State<HomeScreen> {
       ('archive', tr('Архив')),
     ];
     // пустые вкладки прячутся (кроме «Все», выбранной и своих папок — их видно всегда, даже пустые)
-    return base.where((t) => t.$1 == 'all' || t.$1 == _tab || t.$1.startsWith('f:') || _rows.any((r) => _inTab(r, t.$1))).toList();
+    return base
+        .where((t) => t.$1 == 'all' || t.$1 == _tab || t.$1.startsWith('f:') || (t.$1 == 'requests' && _invites.isNotEmpty) || _rows.any((r) => _inTab(r, t.$1)))
+        .toList();
   }
 
-  int _tabUnread(String tab) => _rows.where((r) => _inTab(r, tab) && !_muted.contains(r.trip.id)).fold(0, (a, r) => a + r.unread);
+  /// Непрочитанное во вкладке; во «Входящих» — и приглашения в группы и поездки.
+  int _tabUnread(String tab) =>
+      _rows.where((r) => _inTab(r, tab) && !_muted.contains(r.trip.id)).fold(0, (a, r) => a + r.unread) + (tab == 'requests' ? _invites.length : 0);
 
   void _open(String tripId) => Navigator.push(context, MaterialPageRoute(builder: (_) => TripScreen(tripId: tripId)));
 
@@ -371,7 +382,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             ListTile(
               leading: const Icon(Icons.folder_outlined),
-              title: Text(_folders.isEmpty ? tr('В папку…') : trf('Папки: {0}', [_folders.where((f) => f.trips.contains(id)).map((f) => f.name).join(', ').ifEmpty('нет')])),
+              title: Text(_folders.isEmpty ? tr('В папку…') : trf('Папки: {0}', [_folders.where((f) => f.trips.contains(id)).map((f) => f.name).join(', ').ifEmpty(tr('нет'))])),
               onTap: () {
                 Navigator.pop(ctx);
                 if (!s.features.check(context, 'home.folders')) return;
@@ -393,10 +404,19 @@ class _HomeScreenState extends State<HomeScreen> {
               title: Text(r.trip.archived ? tr('Вернуть из архива') : tr('В архив')),
               onTap: () {
                 Navigator.pop(ctx);
-                r.trip.archived = !r.trip.archived;
-                _repo.updateTrip(r.trip);
+                _toggleArchive(r);
               },
             ),
+            if (r.trip.isTrip || r.trip.isGroup)
+              ListTile(
+                leading: const Icon(Icons.logout),
+                title: Text(r.trip.isGroup ? tr('Выйти из группы') : tr('Выйти из поездки')),
+                subtitle: Text(tr('Остальные увидят, что вы вышли')),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _leave(r);
+                },
+              ),
             ListTile(
               leading: Icon(Icons.delete_outline, color: Theme.of(ctx).colorScheme.error),
               title: Text(r.trip.isNotes ? tr('Очистить заметки') : tr('Удалить'), style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
@@ -420,7 +440,9 @@ class _HomeScreenState extends State<HomeScreen> {
         title: Text(notes ? tr('Очистить «Мои заметки»?') : trf('Удалить «{0}»?', [r.title])),
         content: Text(notes
             ? tr('Все заметки, фото и файлы в них удалятся с этого телефона.')
-            : tr('Переписка, фото и файлы удалятся с этого телефона. У остальных участников всё останется.')),
+            : (r.trip.isTrip || r.trip.isGroup)
+                ? tr('Переписка, фото и файлы удалятся с этого телефона. Для остальных вы останетесь участником — чтобы уйти, выберите «Выйти».')
+                : tr('Переписка, фото и файлы удалятся с этого телефона. У собеседника всё останется.')),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
           FilledButton(
@@ -447,6 +469,78 @@ class _HomeScreenState extends State<HomeScreen> {
     if (notes) await _repo.setSetting('notes_trip', '');
   }
 
+  /// В архив или обратно — с «Отменить» (иначе строка просто исчезает).
+  Future<void> _toggleArchive(_Row r) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final to = !r.trip.archived;
+    r.trip.archived = to;
+    await _repo.updateTrip(r.trip);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(to ? trf('«{0}» — в архиве', [r.title]) : trf('«{0}» — снова в списке', [r.title])),
+      action: SnackBarAction(
+        label: tr('Отменить'),
+        onPressed: () {
+          r.trip.archived = !to;
+          _repo.updateTrip(r.trip);
+        },
+      ),
+    ));
+  }
+
+  /// Выйти из поездки или группы: остальные получают «вышел(а)», у них вы пропадаете из участников.
+  /// Дошло до сервера — беседа удаляется с телефона; нет связи — уходит в архив до связи.
+  Future<void> _leave(_Row r) async {
+    final group = r.trip.isGroup;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(group ? trf('Выйти из группы «{0}»?', [r.title]) : trf('Выйти из поездки «{0}»?', [r.title])),
+        content: Text(tr('Остальные увидят, что вы вышли, и вы пропадёте из участников (если не платили за общие траты). Переписка удалится с этого телефона. Вернуться можно только по новому приглашению.')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(ctx).colorScheme.error),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(tr('Выйти')),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final s = App.read(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final id = r.trip.id;
+    final ev = await _repo.leaveTrip(id);
+    s.server.poke();
+    var sent = false;
+    for (var i = 0; ev != null && i < 16 && !sent; i++) {
+      await Future.delayed(const Duration(milliseconds: 500));
+      sent = await _repo.eventSent(ev);
+    }
+    if (sent || ev == null) {
+      setState(() {
+        _pins.remove(id);
+        _favs.remove(id);
+        for (final f in _folders) {
+          f.trips.remove(id);
+        }
+      });
+      await _savePins();
+      await _saveFavs();
+      await _saveFolders();
+      await _repo.deleteTrip(id);
+      messenger.showSnackBar(SnackBar(content: Text(tr('Вы вышли'))));
+    } else {
+      r.trip.archived = true;
+      await _repo.updateTrip(r.trip);
+      messenger.showSnackBar(SnackBar(
+        duration: const Duration(seconds: 6),
+        content: Text(tr('Вы вышли. Остальные узнают, когда появится связь или кто-то будет рядом. Чат пока в архиве — удалите его оттуда позже.')),
+      ));
+    }
+  }
+
   /// Создать чат (поездку, группу, личный); если открыта папка — он сразу в ней.
   Future<void> _createHere(Future<void> Function() action) async {
     final before = (await _repo.tripIds()).toSet();
@@ -469,22 +563,47 @@ class _HomeScreenState extends State<HomeScreen> {
         for (final e in _invites.entries)
           ListTile(
             leading: Icon(e.value['kind'] == 2 ? Icons.groups_2_outlined : Icons.luggage_outlined, color: cs.onPrimaryContainer),
-            title: Text(trf('{0} приглашает в «{1}»', [e.value['from'] ?? '', e.value['name'] ?? '']),
+            title: Text(
+                '${e.value['from'] ?? ''}'.isEmpty
+                    ? trf('Вас приглашают в «{0}»', [e.value['name'] ?? ''])
+                    : trf('{0} приглашает в «{1}»', [e.value['from'], e.value['name'] ?? '']),
                 style: TextStyle(color: cs.onPrimaryContainer, fontWeight: FontWeight.w600)),
-            subtitle: Text(trf('{0} · {1} участников', [e.value['kind'] == 2 ? 'группа' : 'поездка', e.value['count'] ?? '?']),
+            subtitle: Text(trf('{0} · участников: {1}', [e.value['kind'] == 2 ? tr('группа') : tr('поездка'), e.value['count'] ?? '?']),
                 style: TextStyle(color: cs.onPrimaryContainer)),
             trailing: Wrap(spacing: 2, children: [
               IconButton(
                 tooltip: tr('Отклонить'),
                 icon: Icon(Icons.close, color: cs.error),
-                onPressed: () => d.declineInvite(e.key),
+                onPressed: () async {
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: Text(trf('Отклонить приглашение в «{0}»?', [e.value['name'] ?? ''])),
+                      content: Text(tr('Пригласивший увидит, что вы отказались.')),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
+                        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Отклонить'))),
+                      ],
+                    ),
+                  );
+                  if (ok == true) await d.declineInvite(e.key);
+                },
               ),
               IconButton.filled(
                 tooltip: tr('Принять'),
                 icon: const Icon(Icons.check),
                 onPressed: () async {
-                  final id = await d.acceptInvite(e.key);
-                  if (id != null && mounted) _open(id);
+                  final messenger = ScaffoldMessenger.of(context);
+                  try {
+                    final id = await d.acceptInvite(e.key);
+                    if (id != null && mounted) {
+                      _open(id);
+                    } else if (id == null) {
+                      messenger.showSnackBar(SnackBar(content: Text(tr('Приглашение устарело — попросите прислать новое'))));
+                    }
+                  } catch (err) {
+                    messenger.showSnackBar(SnackBar(content: Text(trf('Не получилось вступить: {0}', [err]))));
+                  }
                 },
               ),
             ]),
@@ -520,7 +639,7 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: const Icon(Icons.people_outline),
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ContactsScreen())),
           ),
-          IconButton(tooltip: tr('Присоединиться по QR'), icon: const Icon(Icons.qr_code_scanner), onPressed: _join),
+          IconButton(tooltip: tr('Присоединиться: QR или ссылка'), icon: const Icon(Icons.qr_code_scanner), onPressed: _join),
         ],
       ),
       body: Column(
@@ -542,7 +661,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onChanged: (v) => setState(() => _search = v),
               ),
             ),
-          if (_invites.isNotEmpty) _invitesCard(cs),
+          if (_invites.isNotEmpty && _search == null && (_tab == 'all' || _tab == 'requests')) _invitesCard(cs),
           if (s.traffic == TrafficMode.normal && (s.net.roaming || s.net.hotspot) && !_netHintClosed)
             Material(
               color: cs.secondaryContainer,
@@ -605,7 +724,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ? const SizedBox.shrink()
                 : visible.isEmpty
                     ? (_rows.isEmpty
-                        ? _Empty(onCreate: _create, onJoin: _join)
+                        ? _Empty(onCreate: _create, onJoin: _join, onGroup: _newGroup, onDirect: _direct)
                         : _tab.startsWith('f:')
                             ? Center(
                                 child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -625,7 +744,9 @@ class _HomeScreenState extends State<HomeScreen> {
                                       style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
                                 ]),
                               )
-                            : Center(child: Text(tr('Здесь пусто'), style: TextStyle(color: cs.onSurfaceVariant))))
+                            : Center(
+                                child: Text(_tab == 'requests' && _invites.isNotEmpty ? tr('Приглашения — выше') : tr('Здесь пусто'),
+                                    style: TextStyle(color: cs.onSurfaceVariant))))
                     : ReorderableListView.builder(
                         buildDefaultDragHandles: false,
                         padding: const EdgeInsets.only(bottom: 96),
@@ -666,8 +787,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ),
                                 confirmDismiss: (_) async {
                                   // свайп — в архив (или обратно); строка уйдёт сама при обновлении списка
-                                  r.trip.archived = !r.trip.archived;
-                                  await _repo.updateTrip(r.trip);
+                                  await _toggleArchive(r);
                                   return false;
                                 },
                                 child: _TripTile(
@@ -687,9 +807,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
       ),
-      floatingActionButton: _rows.isEmpty
-          ? null
-          : FloatingActionButton(
+      floatingActionButton: FloatingActionButton(
               onPressed: _openFolder != null ? _folderPlus : _choose,
               tooltip: tr('Новая беседа'),
               child: const Icon(Icons.edit_outlined),
@@ -699,6 +817,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _create() => _createHere(() => Navigator.push(context, MaterialPageRoute(builder: (_) => const CreateTripScreen())));
   void _join() => Navigator.push(context, MaterialPageRoute(builder: (_) => const ScanScreen()));
+  void _direct() => _createHere(() => Navigator.push(context, MaterialPageRoute(builder: (_) => const ContactsScreen())));
 
   Future<void> _newGroup() async {
     if (!App.read(context).features.check(context, 'groups')) return;
@@ -769,12 +888,13 @@ class _HomeScreenState extends State<HomeScreen> {
             subtitle: Text(tr('Из контактов или пригласить в Roamly')),
             onTap: () {
               Navigator.pop(ctx);
-              _createHere(() => Navigator.push(context, MaterialPageRoute(builder: (_) => const ContactsScreen())));
+              _direct();
             },
           ),
           ListTile(
             leading: const Icon(Icons.qr_code_scanner),
-            title: Text(tr('Присоединиться по QR')),
+            title: Text(tr('Присоединиться')),
+            subtitle: Text(tr('Отсканировать QR или вставить ссылку-приглашение')),
             onTap: () {
               Navigator.pop(ctx);
               _join();
@@ -851,9 +971,11 @@ class _ForceBanner extends StatelessWidget {
 }
 
 class _Empty extends StatelessWidget {
-  const _Empty({required this.onCreate, required this.onJoin});
+  const _Empty({required this.onCreate, required this.onJoin, required this.onGroup, required this.onDirect});
   final VoidCallback onCreate;
   final VoidCallback onJoin;
+  final VoidCallback onGroup;
+  final VoidCallback onDirect;
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -863,9 +985,9 @@ class _Empty extends StatelessWidget {
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Icon(Icons.luggage_outlined, size: 56, color: cs.onSurfaceVariant),
           const SizedBox(height: 12),
-          Text(tr('Поездок пока нет'), style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+          Text(tr('Чатов пока нет'), style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
           const SizedBox(height: 6),
-          Text(tr('Создайте свою или присоединитесь к поездке друзей — всё работает и без интернета.'),
+          Text(tr('Создайте поездку или группу, напишите другу или присоединитесь по приглашению — всё работает и без интернета.'),
               textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
           const SizedBox(height: 24),
           FilledButton.icon(
@@ -879,8 +1001,13 @@ class _Empty extends StatelessWidget {
             style: OutlinedButton.styleFrom(minimumSize: const Size(260, 50)),
             onPressed: onJoin,
             icon: const Icon(Icons.qr_code_scanner),
-            label: Text(tr('Присоединиться по QR')),
+            label: Text(tr('Присоединиться: QR или ссылка')),
           ),
+          const SizedBox(height: 8),
+          Wrap(alignment: WrapAlignment.center, spacing: 8, children: [
+            TextButton.icon(onPressed: onGroup, icon: const Icon(Icons.groups_2_outlined), label: Text(tr('Новая группа'))),
+            TextButton.icon(onPressed: onDirect, icon: const Icon(Icons.person_outline), label: Text(tr('Написать лично'))),
+          ]),
         ]),
       ),
     );
@@ -915,10 +1042,10 @@ class _TripTile extends StatelessWidget {
             : DateFormat('d MMM', lang).format(last.created);
     final String? info = switch (t.kind) {
       0 => trf('{0} · {1} · {2} уч.', [dateRange(t.start, t.end), switch (t.phase) {
-          'active' => 'идёт',
-          'upcoming' => 'через ${t.start.difference(DateTime.now()).inDays + 1} дн.',
-          'past' => 'завершена',
-          _ => 'в архиве',
+          'active' => tr('идёт'),
+          'upcoming' => trf('через {0} дн.', [t.start.difference(DateTime.now()).inDays + 1]),
+          'past' => tr('завершена'),
+          _ => tr('в архиве'),
         }, row.members]),
       2 => trf('группа · {0} уч.', [row.members]),
       _ => null,

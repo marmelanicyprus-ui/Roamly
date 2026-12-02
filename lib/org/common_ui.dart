@@ -1,4 +1,6 @@
 // Общие кусочки интерфейса для организации поездки.
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -202,3 +204,6 @@ Future<Map<String, dynamic>?> pickTemplate(BuildContext context, List<Map<String
     ),
   );
 }
+
+/// Одинаковы ли два объекта (по JSON) — для «есть ли несохранённые изменения».
+bool sameJson(Object? a, Object? b) => jsonEncode(a) == jsonEncode(b);

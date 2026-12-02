@@ -9,6 +9,9 @@ import 'home.dart' show dateRange;
 import 'invite.dart';
 import 'people.dart';
 
+/// Порядок типов на экране: «Город» первым и по умолчанию (не «Яхта»).
+const _typeOrder = [TripType.city, TripType.hike, TripType.car, TripType.yacht];
+
 class _DraftMember {
   String name;
   bool isChild;
@@ -26,7 +29,8 @@ class CreateTripScreen extends StatefulWidget {
 
 class _CreateTripScreenState extends State<CreateTripScreen> {
   final _name = TextEditingController();
-  TripType _type = TripType.yacht;
+  TripType _type = TripType.city;
+  bool _busy = false;
   late DateTimeRange _dates;
   String _currency = 'EUR';
   int _childPercent = 50;
@@ -43,7 +47,7 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
     final today = DateTime(now.year, now.month, now.day);
     _dates = DateTimeRange(start: today, end: today.add(const Duration(days: 6)));
     final me = App.read(context).myName;
-    _wallets.add(trf('Кошелёк: {0}', [me]));
+    _wallets.add('Кошелёк: $me'); // уходит другим — по-русски
     _members.add(_DraftMember(me, false, 0, isMe: true));
   }
 
@@ -63,19 +67,21 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
     if (r != null) setState(() => _dates = r);
   }
 
-  Future<void> _addMember() async {
-    final nameC = TextEditingController();
-    var isChild = false;
-    var wallet = -1; // -1 = новый свой кошелёк
+  /// Добавить участника по имени или исправить ([edit]).
+  Future<void> _addMember([_DraftMember? edit]) async {
+    final nameC = TextEditingController(text: edit?.name ?? '');
+    var isChild = edit?.isChild ?? false;
+    var wallet = edit?.wallet ?? -1; // -1 = новый свой кошелёк
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
-          title: Text(tr('Участник')),
+          title: Text(edit == null ? tr('Участник') : tr('Изменить участника')),
           content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             TextField(
               controller: nameC,
               autofocus: true,
+              enabled: edit?.isMe != true && edit?.person == null,
               textCapitalization: TextCapitalization.words,
               decoration: InputDecoration(labelText: tr('Имя')),
             ),
@@ -85,7 +91,7 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
               title: Text(tr('Ребёнок')),
               subtitle: Text(trf('платит {0}% доли', [_childPercent])),
               value: isChild,
-              onChanged: (v) => setD(() {
+              onChanged: edit?.isMe == true ? null : (v) => setD(() {
                 isChild = v;
                 if (v && wallet == -1) wallet = 0;
               }),
@@ -96,7 +102,7 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
               isExpanded: true,
               value: wallet,
               items: [
-                DropdownMenuItem(value: -1, child: Text(tr('Свой кошелёк'))),
+                if (edit == null) DropdownMenuItem(value: -1, child: Text(tr('Свой кошелёк'))),
                 for (var i = 0; i < _wallets.length; i++) DropdownMenuItem(value: i, child: Text(_wallets[i])),
               ],
               onChanged: (v) => setD(() => wallet = v ?? -1),
@@ -104,17 +110,28 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
           ]),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Добавить'))),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(edit == null ? tr('Добавить') : tr('Сохранить'))),
           ],
         ),
       ),
     );
     final name = nameC.text.trim();
     if (ok != true || name.isEmpty) return;
+    if (edit != null) {
+      setState(() {
+        // свой кошелёк «Кошелёк: имя» переименовываем вместе с человеком
+        final w = edit.wallet;
+        if (_wallets[w] == 'Кошелёк: ${edit.name}' && _members.where((m) => m.wallet == w).length == 1) _wallets[w] = 'Кошелёк: $name';
+        edit.name = name;
+        edit.isChild = isChild;
+        if (wallet >= 0) edit.wallet = wallet;
+      });
+      return;
+    }
     setState(() {
       var w = wallet;
       if (w == -1) {
-        _wallets.add(trf('Кошелёк: {0}', [name]));
+        _wallets.add('Кошелёк: $name');
         w = _wallets.length - 1;
       }
       _members.add(_DraftMember(name, isChild, w));
@@ -123,17 +140,24 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
 
   Future<void> _fromPeople() async {
     final have = {for (final m in _members) if (m.person != null) m.person!.key};
-    final people = await pickPeople(context, exclude: have, title: tr('Кто едет'));
-    if (people == null) return;
+    // лимит телефонов (ТЗ 7): я + те, кому приглашение уйдёт само
+    final s = App.read(context);
+    final limit = s.features.phoneLimit;
+    final phones = 1 + _members.where((m) => m.person?.canInvite == true).length;
+    final people = await pickPeople(context,
+        exclude: have, title: tr('Кто едет'), phonesLeft: (limit - phones).clamp(0, 1000), limitNote: limitText(s, limit, phones));
+    if (people == null || !mounted) return;
     setState(() {
       for (final p in people) {
-        _wallets.add(trf('Кошелёк: {0}', [p.name]));
+        _wallets.add('Кошелёк: ${p.name}');
         _members.add(_DraftMember(p.name, false, _wallets.length - 1, person: p));
       }
     });
   }
 
   Future<void> _create() async {
+    if (_busy) return;
+    setState(() => _busy = true);
     final name = _name.text.trim().isEmpty ? '${_type.label}: ${dateRange(_dates.start, _dates.end)}' : _name.text.trim();
     final repo = App.read(context).repo;
     final tripId = newId();
@@ -146,6 +170,7 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
       currency: _currency,
       childPercent: _childPercent,
       created: DateTime.now(),
+      organizer: repo.deviceId,
     );
     // Пустые кошельки (все участники ушли в другие) не создаём.
     final used = _members.map((m) => m.wallet).toSet();
@@ -164,16 +189,28 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
         isChild: m.isChild,
         walletId: wallets[m.wallet]!.id,
         isMe: m.isMe,
-        device: m.isMe ? repo.deviceId : m.person?.device,
-        pub: m.person?.pub,
+        // телефон знаем, только если приглашение уйдёт само; иначе человек вступит по QR и выберет себя
+        device: m.isMe ? repo.deviceId : (m.person?.canInvite == true ? m.person!.device : null),
+        pub: m.person?.canInvite == true ? m.person!.pub : null,
       );
       members.add(mem);
       if (m.person != null) added[mem.id] = m.person!;
     }
+    final messenger = ScaffoldMessenger.of(context);
+    final nav = Navigator.of(context);
     await repo.createTrip(trip, wallets.values.toList(), members);
-    await invitePeople(s, tripId, added);
-    if (!mounted) return;
-    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => InviteScreen(tripId: tripId)));
+    final want = added.values.where((p) => p.canInvite).length;
+    final n = await invitePeople(s, tripId, added);
+    if (added.isNotEmpty) {
+      messenger.showSnackBar(SnackBar(
+        duration: const Duration(seconds: 5),
+        content: Text(n == added.length
+            ? trf('Приглашения ушли: {0}', [n])
+            : trf('Приглашения ушли: {0} из {1}. Остальных позовите по QR или ссылкой', [n, added.length])),
+      ));
+    }
+    if (want != n) debugPrint('create: приглашений $n из $want');
+    nav.pushReplacement(MaterialPageRoute(builder: (_) => InviteScreen(tripId: tripId, afterCreate: true)));
   }
 
   @override
@@ -209,10 +246,10 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
           Text(tr('Тип поездки — настроит функции и списки'), style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
           const SizedBox(height: 8),
           Row(children: [
-            for (final t in TripType.values)
+            for (final t in _typeOrder)
               Expanded(
                 child: Padding(
-                  padding: EdgeInsets.only(right: t == TripType.values.last ? 0 : 8),
+                  padding: EdgeInsets.only(right: t == _typeOrder.last ? 0 : 8),
                   child: _TypeCard(type: t, selected: _type == t, onTap: () => setState(() => _type = t)),
                 ),
               ),
@@ -262,9 +299,15 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
             child: Column(children: [
               for (final m in _members)
                 ListTile(
+                  onTap: () => _addMember(m),
                   leading: Avatar(m.name, size: 36, device: m.person?.device),
                   title: Text(m.isMe ? trf('{0} (вы)', [m.name]) : m.name),
-                  subtitle: Text('${m.isChild ? 'ребёнок · ' : ''}${_wallets[m.wallet]}${m.person?.canInvite == true ? ' · приглашение придёт само' : ''}'),
+                  subtitle: Text([
+                    if (m.isChild) tr('ребёнок'),
+                    _wallets[m.wallet],
+                    if (m.person?.canInvite == true) tr('приглашение придёт само'),
+                    if (m.person != null && !m.person!.canInvite) tr('позовите по QR'),
+                  ].join(' · ')),
                   trailing: m.isMe
                       ? null
                       : IconButton(
@@ -276,7 +319,7 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
             ]),
           ),
           const SizedBox(height: 8),
-          Text(tr('Остальных можно пригласить по QR после создания. Free: до 4 телефонов, дети без телефона не считаются.'),
+          Text(trf('Остальных можно пригласить по QR или ссылкой после создания. Нажмите на участника, чтобы исправить. Бесплатно — до {0} телефонов в поездке; люди без телефона (дети, бабушка) не считаются.', [App.of(context).features.phoneLimit]),
               style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
           const SizedBox(height: 88),
         ],
@@ -286,7 +329,7 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: FilledButton(
             style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
-            onPressed: _create,
+            onPressed: _busy ? null : _create,
             child: Text(tr('Создать и пригласить')),
           ),
         ),
@@ -317,7 +360,7 @@ class _TypeCard extends StatelessWidget {
           child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
             Icon(tripIcon(type), size: 28, color: selected ? cs.primary : tripColor(type)),
             const SizedBox(height: 8),
-            Text(type.label, style: TextStyle(fontWeight: selected ? FontWeight.w600 : FontWeight.w500)),
+            Text(tr(type.label), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: selected ? FontWeight.w600 : FontWeight.w500)),
           ]),
         ),
       ),

@@ -16,10 +16,13 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:timezone/data/latest_10y.dart' as tzdata;
+import 'package:timezone/timezone.dart' as tzl;
 
 import '../app_state.dart' show TrafficMeter;
 import '../i18n.dart';
 import '../data.dart';
+import '../docs/docs_service.dart' show DocsService;
 import '../sync/direct.dart';
 import '../sync/nearby_sync.dart';
 import '../sync/push.dart' show showTripNotice;
@@ -30,6 +33,7 @@ import '../sync/server_sync.dart' show serverHost;
 const kAlloc = 'alloc', kForm = 'form', kAns = 'ans', kSignup = 'signup', kSign = 'sign';
 const kFund = 'fund', kFpay = 'fpay', kLeave = 'leave', kMemo = 'memo', kDay = 'day';
 const kTz = 'tz', kMark = 'mark', kTrack = 'track', kTicket = 'tkt';
+const kSignPay = 'spay', kTicketGot = 'tgot';
 
 String dayKey(DateTime d) => '${d.year}${d.month.toString().padLeft(2, '0')}${d.day.toString().padLeft(2, '0')}';
 
@@ -82,7 +86,7 @@ class QField {
         if (hint.isNotEmpty) 'hint': hint,
         if (options.isNotEmpty) 'opts': options,
         if (other) 'other': true,
-        if (public) 'pub': true,
+        if (public && type != FieldType.doc) 'pub': true, // документы никогда не «видят все»
         if (emergency) 'em': true,
       };
   static QField fromJson(Map j) => QField(
@@ -93,13 +97,16 @@ class QField {
         hint: '${j['hint'] ?? ''}',
         options: [for (final o in (j['opts'] as List? ?? const [])) '$o'],
         other: j['other'] == true,
-        public: j['pub'] == true,
+        public: j['pub'] == true && j['t'] != FieldType.doc.name,
         emergency: j['em'] == true,
       );
+  /// Ответ видят все — кроме документов: они уходят только гиду и помощникам защищённой отправкой.
+  bool get isPublic => public && type != FieldType.doc;
   QField copy() => QField.fromJson(toJson());
 }
 
 /// Кому адресован запрос: всем, выбранным или старшим в распределениях.
+/// Гид и помощники — не адресаты своих запросов, если не стоит галочка «и мне тоже» ([staffToo]).
 class FormDef {
   String id;
   String title;
@@ -107,7 +114,8 @@ class FormDef {
   String to; // 'all' | 'leaders' | 'some'
   List<String> some;
   int due; // мс, 0 — без срока
-  FormDef({String? id, required this.title, List<QField>? fields, this.to = 'all', List<String>? some, this.due = 0})
+  bool staffToo;
+  FormDef({String? id, required this.title, List<QField>? fields, this.to = 'all', List<String>? some, this.due = 0, this.staffToo = false})
       : id = id ?? newId(),
         fields = fields ?? [],
         some = some ?? [];
@@ -117,6 +125,7 @@ class FormDef {
         'to': to,
         if (some.isNotEmpty) 'some': some,
         if (due > 0) 'due': due,
+        if (staffToo) 'me': true,
       };
   static FormDef fromObj(Obj o) => fromJson(o.data, id: o.id);
   static FormDef fromJson(Map j, {String? id}) => FormDef(
@@ -126,14 +135,16 @@ class FormDef {
         to: '${j['to'] ?? 'all'}',
         some: [for (final x in (j['some'] as List? ?? const [])) '$x'],
         due: (j['due'] as num?)?.toInt() ?? 0,
+        staffToo: j['me'] == true,
       );
 
-  /// Должен ли участник [memberId] ответить ([leaders] — старшие в распределениях).
-  bool isFor(String memberId, Set<String> leaders) => switch (to) {
-        'leaders' => leaders.contains(memberId),
-        'some' => some.contains(memberId),
-        _ => true,
-      };
+  /// Должен ли участник [memberId] ответить ([leaders] — старшие в распределениях, [staff] — гид и помощники).
+  /// Выбранных поимённо ('some') спрашиваем всегда — гид сам их отметил.
+  bool isFor(String memberId, Set<String> leaders, {Set<String> staff = const {}}) {
+    if (to == 'some') return some.contains(memberId);
+    if (!staffToo && staff.contains(memberId)) return false;
+    return to == 'leaders' ? leaders.contains(memberId) : true;
+  }
 }
 
 /// Готовые стартовые шаблоны анкет (можно менять и удалять — они копируются в «Мои шаблоны»).
@@ -300,6 +311,7 @@ class Signup {
   final String planId;
   int cap, min, price, childPrice, due, payDue;
   bool perPerson, closed, cancelled, guidePays;
+  bool staffToo; // гид и помощники тоже адресаты напоминаний и «Мне сделать»
   String currency;
   List<SignOpt> opts;
   List<QField> fields;
@@ -316,6 +328,7 @@ class Signup {
     this.closed = false,
     this.cancelled = false,
     this.guidePays = true,
+    this.staffToo = false,
     this.currency = 'EUR',
     List<SignOpt>? opts,
     List<QField>? fields,
@@ -335,6 +348,7 @@ class Signup {
         if (closed) 'closed': true,
         if (cancelled) 'cancelled': true,
         'gp': guidePays,
+        if (staffToo) 'me': true,
         'cur': currency,
         if (opts.isNotEmpty) 'opts': [for (final o in opts) o.toJson()],
         if (fields.isNotEmpty) 'fields': [for (final f in fields) f.toJson()],
@@ -352,6 +366,7 @@ class Signup {
         closed: j['closed'] == true,
         cancelled: j['cancelled'] == true,
         guidePays: j['gp'] != false,
+        staffToo: j['me'] == true,
         currency: '${j['cur'] ?? 'EUR'}',
         opts: [for (final o in (j['opts'] as List? ?? const [])) SignOpt.fromJson(o as Map)],
         fields: [for (final f in (j['fields'] as List? ?? const [])) QField.fromJson(f as Map)],
@@ -366,11 +381,13 @@ class Sign {
   String status; // in | out
   String opt;
   int joined; // когда записался впервые — порядок для мест и листа ожидания
-  bool paid, ok;
-  Map<String, dynamic> answers;
+  bool paid, ok; // ok — старое подтверждение гида в самой записи (до 1.1.1); теперь — объект SignPay
+  Map<String, dynamic> answers; // открытые ответы на вопросы при записи
+  Map<String, dynamic> sealed; // ответы «только гиду»: зашифрованы для гида и помощников
   String by;
-  Sign({required this.planId, required this.memberId, this.status = 'in', this.opt = '', this.joined = 0, this.paid = false, this.ok = false, Map<String, dynamic>? answers, this.by = ''})
-      : answers = answers ?? {};
+  Sign({required this.planId, required this.memberId, this.status = 'in', this.opt = '', this.joined = 0, this.paid = false, this.ok = false, Map<String, dynamic>? answers, Map<String, dynamic>? sealed, this.by = ''})
+      : answers = answers ?? {},
+        sealed = sealed ?? {};
   static String idFor(String planId, String memberId) => 'sg:$planId:$memberId';
   Map<String, dynamic> toJson() => {
         'plan': planId,
@@ -381,6 +398,7 @@ class Sign {
         if (paid) 'paid': true,
         if (ok) 'ok': true,
         if (answers.isNotEmpty) 'ans': answers,
+        if (sealed.isNotEmpty) 'sealed': sealed,
         if (by.isNotEmpty) 'by': by,
       };
   static Sign fromJson(Map j) => Sign(
@@ -392,13 +410,40 @@ class Sign {
         paid: j['paid'] == true,
         ok: j['ok'] == true,
         answers: Map<String, dynamic>.from((j['ans'] as Map?) ?? const {}),
+        sealed: Map<String, dynamic>.from((j['sealed'] as Map?) ?? const {}),
         by: '${j['by'] ?? ''}',
       );
 }
 
+/// Решение гида по записи участника (объект `spay`, id = 'sp:<пункт>:<участник>'): оплата подтверждена,
+/// убран из списка, переведён из листа ожидания. Отдельный объект — чтобы правка гида не затирала
+/// «Не пойду» или смену варианта самим участником (и наоборот).
+class SignPay {
+  final String planId, memberId;
+  bool ok; // оплата подтверждена
+  int removed; // гид убрал из записи: когда (запишется заново позже — снова в очереди); 0 — нет
+  int boost; // гид поставил в список вне очереди: время решения (0 — нет)
+  SignPay({required this.planId, required this.memberId, this.ok = false, this.removed = 0, this.boost = 0});
+  /// Убран ли гидом именно этот раз записи.
+  bool removes(Sign s) => removed > 0 && removed >= s.joined;
+  static String idFor(String planId, String memberId) => 'sp:$planId:$memberId';
+  Map<String, dynamic> toJson() => {'plan': planId, 'member': memberId, if (ok) 'ok': true, if (removed > 0) 'rm': removed, if (boost > 0) 'boost': boost};
+  static SignPay fromJson(Map j) =>
+      SignPay(planId: '${j['plan']}', memberId: '${j['member']}', ok: j['ok'] == true, removed: (j['rm'] as num?)?.toInt() ?? 0, boost: (j['boost'] as num?)?.toInt() ?? 0);
+}
+
 /// Кто записан, кто в листе ожидания — одинаково на всех телефонах: места по порядку записи.
-(List<Sign>, List<Sign>) splitSigns(Signup su, List<Sign> all) {
-  final ins = all.where((s) => s.status == 'in').toList()..sort((a, b) => a.joined.compareTo(b.joined));
+/// [pays] — решения гида (SignPay по участнику): убранные не считаются, поставленные гидом вне очереди идут первыми.
+(List<Sign>, List<Sign>) splitSigns(Signup su, List<Sign> all, {Map<String, SignPay> pays = const {}}) {
+  int boost(Sign s) => pays[s.memberId]?.boost ?? 0;
+  final ins = all.where((s) => s.status == 'in' && !(pays[s.memberId]?.removes(s) ?? false)).toList()
+    ..sort((a, b) {
+      final ba = boost(a), bb = boost(b);
+      if ((ba > 0) != (bb > 0)) return ba > 0 ? -1 : 1;
+      if (ba > 0) return ba.compareTo(bb);
+      final c = a.joined.compareTo(b.joined);
+      return c != 0 ? c : a.memberId.compareTo(b.memberId); // одинаковое время — одинаково на всех телефонах
+    });
   final inList = <Sign>[], wait = <Sign>[];
   final used = <String, int>{};
   for (final s in ins) {
@@ -466,23 +511,109 @@ class FundPay {
 
 // ---------------- часовой пояс поездки ----------------
 
-/// Пояс начала поездки и пояс финиша (смещения от UTC в секундах).
+/// Пояс поездки: IANA-имя («Asia/Bangkok») — смещение считается на нужную дату, с летним временем,
+/// без интернета (пакет timezone). Старые записи и ручной выбор «UTC+5:30» — постоянное смещение [off].
+/// [endName] — пояс финиша, если поездка в другом поясе заканчивается. [manual] — выбран вручную (сам не меняется).
 class TripTz {
   final String name, endName;
   final int off, endOff;
-  const TripTz({this.name = '', this.off = 0, this.endName = '', this.endOff = 0});
+  final bool manual;
+  const TripTz({this.name = '', this.off = 0, this.endName = '', this.endOff = 0, this.manual = false});
   bool get known => name.isNotEmpty;
-  bool get endsHome => endName.isEmpty || endOff == off;
+  bool get endsHome => endName.isEmpty || endName == name || (_iana(name) == null && endOff == off);
   static TripTz fromJson(Map? j) => j == null
       ? const TripTz()
-      : TripTz(name: '${j['name'] ?? ''}', off: (j['off'] as num?)?.toInt() ?? 0, endName: '${j['endName'] ?? ''}', endOff: (j['endOff'] as num?)?.toInt() ?? 0);
-  Map<String, dynamic> toJson() => {'name': name, 'off': off, if (endName.isNotEmpty) 'endName': endName, if (endName.isNotEmpty) 'endOff': endOff};
+      : TripTz(
+          name: '${j['name'] ?? ''}',
+          off: (j['off'] as num?)?.toInt() ?? 0,
+          endName: '${j['endName'] ?? ''}',
+          endOff: (j['endOff'] as num?)?.toInt() ?? 0,
+          // ручной выбор старых версий — смещение без IANA-имени («UTC+3»)
+          manual: j['manual'] == true || ('${j['name'] ?? ''}'.startsWith('UTC') && '${j['name']}' != 'UTC'),
+        );
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'off': off,
+        if (endName.isNotEmpty) 'endName': endName,
+        if (endName.isNotEmpty) 'endOff': endOff,
+        if (manual) 'manual': true,
+      };
 
-  /// Время поездки (по поясу начала) для момента [t].
-  DateTime tripTime(DateTime t) => t.toUtc().add(Duration(seconds: off));
-  /// Отличается ли пояс телефона от пояса поездки сейчас.
-  bool differs([DateTime? at]) => known && (at ?? DateTime.now()).timeZoneOffset.inSeconds != off;
+  /// Смещение пояса поездки (секунды) в момент [t].
+  int offAt(DateTime t) {
+    final loc = _iana(name);
+    return loc == null ? off : loc.timeZone(t.millisecondsSinceEpoch).offset.inSeconds;
+  }
+
+  /// Время поездки (по поясу начала) для момента [t]: поля DateTime — «часы на стене» в поясе поездки.
+  DateTime tripTime(DateTime t) => t.toUtc().add(Duration(seconds: offAt(t)));
+
+  /// Отличается ли пояс телефона от пояса поездки в момент [at] (по умолчанию — сейчас).
+  bool differs([DateTime? at]) {
+    final t = at ?? DateTime.now();
+    return known && t.timeZoneOffset.inSeconds != offAt(t);
+  }
+
+  /// Время вводится и показывается крупно в поясе поездки, если поездка в него возвращается;
+  /// иначе (перелёт в другой пояс без возврата) — по часам телефона.
+  bool get inTripZone => known && endsHome;
+
+  /// «Часы на стене» пункта в поясе, в котором он показан крупно.
+  DateTime shown(DateTime when) => inTripZone ? tripTime(when) : when;
+
+  /// День пункта в плане (для раскладки по дням).
+  DateTime dayOf(DateTime when) {
+    final s = shown(when);
+    return DateTime(s.year, s.month, s.day);
+  }
+
+  /// Точный момент для дня [day] и «ЧЧ:ММ» [hm] в поясе ввода (см. [inTripZone]).
+  int momentOf(DateTime day, String hm) {
+    final p = hm.split(':');
+    final h = int.tryParse(p.first) ?? 0, m = p.length > 1 ? int.tryParse(p[1]) ?? 0 : 0;
+    if (!inTripZone) return DateTime(day.year, day.month, day.day, h, m).millisecondsSinceEpoch;
+    final loc = _iana(name);
+    if (loc != null) return tzl.TZDateTime(loc, day.year, day.month, day.day, h, m).millisecondsSinceEpoch;
+    return DateTime.utc(day.year, day.month, day.day, h, m).millisecondsSinceEpoch - off * 1000;
+  }
+
+  /// Короткое имя пояса для подписей: «Bangkok», «UTC+5:30».
+  String get short => _iana(name) == null ? name : name.split('/').last.replaceAll('_', ' ');
+
+  /// Подпись пояса с текущим смещением: «Asia/Bangkok (UTC+7)».
+  String label([DateTime? at]) => known ? (_iana(name) == null ? name : '$name (${utcLabel(offAt(at ?? DateTime.now()))})') : '';
 }
+
+bool _tzReady = false;
+
+/// Пояс по IANA-имени (null — имя не IANA, например «UTC+3» или пусто).
+tzl.Location? _iana(String name) {
+  if (name.isEmpty || !name.contains('/')) return null;
+  if (!_tzReady) {
+    _tzReady = true;
+    try {
+      tzdata.initializeTimeZones();
+    } catch (_) {}
+  }
+  try {
+    return tzl.getLocation(name);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Все IANA-пояса (для ручного выбора).
+List<String> ianaZones() {
+  _iana('Europe/Moscow');
+  return tzl.timeZoneDatabase.locations.keys.where((k) => k.contains('/') && !k.startsWith('Etc/')).toList()..sort();
+}
+
+/// Одна функция «день + ЧЧ:ММ в поясе поездки → точный момент (мс)» — для всех мест, где вводится время
+/// (план, импорт, шаблоны, брони, прибытие и отъезд). Пояс неизвестен — по часам телефона.
+int tripMoment(TripTz tz, DateTime day, String hm) => tz.momentOf(day, hm);
+
+/// Обратно: день и «ЧЧ:ММ», как их видит пользователь в поясе поездки.
+(DateTime, String) tripWall(TripTz tz, DateTime when) => (tz.dayOf(when), hhmm(tz.shown(when)));
 
 String hhmm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
@@ -498,9 +629,90 @@ String utcLabel(int off) {
 /// главное — пояс начала, если поездка возвращается в него, иначе — пояс, где мы сейчас (телефон).
 (String, String) planTimeLabels(DateTime when, TripTz tz) {
   if (!tz.differs(when)) return (hhmm(when), '');
-  final trip = '${hhmm(tz.tripTime(when))} ${tz.name}';
+  final trip = '${hhmm(tz.tripTime(when))} ${tz.short}';
   final here = trf('у вас {0}', [hhmm(when)]);
   return tz.endsHome ? (hhmm(tz.tripTime(when)), here) : (hhmm(when), trip);
+}
+
+// ---------------- слияние правок ----------------
+// Общие объекты — «последняя версия побеждает» целиком. Чтобы два человека, правившие одно и то же
+// в разное время, не затирали друг друга, экран правки сохраняет только то, что изменил сам:
+// берёт последнюю версию из базы и накладывает на неё свои изменения относительно открытой версии.
+
+bool _same(Object? a, Object? b) => jsonEncode(a) == jsonEncode(b);
+
+/// Трёхстороннее слияние по ключам: [orig] — что было при открытии, [mine] — что стало у меня,
+/// [latest] — что сейчас в базе (могли поправить другие). Мои изменения побеждают, чужие сохраняются.
+Map<String, dynamic> merge3(Map orig, Map mine, Map? latest) {
+  if (latest == null) return Map<String, dynamic>.from(mine);
+  final out = Map<String, dynamic>.from(latest);
+  for (final k in {...orig.keys, ...mine.keys}) {
+    if (_same(orig[k], mine[k])) continue;
+    if (mine.containsKey(k)) {
+      out['$k'] = mine[k];
+    } else {
+      out.remove(k);
+    }
+  }
+  return out;
+}
+
+/// Слияние распределения: шапка — по ключам, единицы — по id (каждая своя: добавлена, удалена, изменена).
+/// Один человек — в одной единице: если после слияния он оказался в двух, остаётся там, куда его поставил я.
+Map<String, dynamic> mergeAlloc(Map orig, Map mine, Map? latest) {
+  if (latest == null) return Map<String, dynamic>.from(mine);
+  final head = merge3({...orig}..remove('units'), {...mine}..remove('units'), {...latest}..remove('units'));
+  List<Map> units(Map m) => [for (final u in (m['units'] as List? ?? const [])) u as Map];
+  final o = {for (final u in units(orig)) '${u['id']}': u};
+  final my = {for (final u in units(mine)) '${u['id']}': u};
+  final out = <Map>[];
+  final touched = <String>{};
+  for (final u in units(latest)) {
+    final id = '${u['id']}';
+    if (o.containsKey(id) && !my.containsKey(id)) continue; // я удалил
+    if (my.containsKey(id) && !_same(o[id], my[id])) {
+      out.add(my[id]!);
+      touched.add(id);
+    } else {
+      out.add(u);
+    }
+  }
+  for (final u in units(mine)) {
+    final id = '${u['id']}';
+    if (!o.containsKey(id) && !out.any((x) => '${x['id']}' == id)) {
+      out.add(u); // добавил я
+      touched.add(id);
+    }
+  }
+  // человек в двух единицах: мои изменения главнее
+  final mineHas = <String, String>{};
+  for (final u in out.where((u) => touched.contains('${u['id']}'))) {
+    for (final m in [...(u['members'] as List? ?? const []), if (u['leader'] != null) u['leader']]) {
+      mineHas['$m'] = '${u['id']}';
+    }
+  }
+  final fixed = [
+    for (final u in out)
+      if (touched.contains('${u['id']}'))
+        u
+      else
+        {
+          ...u,
+          'members': [for (final m in (u['members'] as List? ?? const [])) if (mineHas['$m'] == null) m],
+          if (u['leader'] != null && mineHas['${u['leader']}'] != null) 'leader': null,
+        }..removeWhere((k, v) => k == 'leader' && v == null),
+  ];
+  return {...head, 'units': fixed};
+}
+
+/// Одно дело участника для строки «Мне сделать».
+class TodoItem {
+  final String kind; // form | signup | pay | fund
+  final String id; // анкета, пункт плана или сбор
+  final String memberId; // за кого (я или мой ребёнок)
+  final String title;
+  final int due; // срок, мс (0 — нет)
+  const TodoItem(this.kind, this.id, this.memberId, this.title, {this.due = 0});
 }
 
 // ---------------- служба ----------------
@@ -532,16 +744,37 @@ class OrgService extends ChangeNotifier {
       _rolesCache.remove(t);
       unawaited(_resealMine(t));
     }
+    // пришёл ключ телефона (ident) — дозапечатать ответы тем, кому раньше не смогли («увидит позже»)
+    final identTrips = {for (final e in events) if (e.type == 'ident' && !roleTrips.contains(e.tripId)) e.tripId};
+    for (final t in identTrips) {
+      unawaited(_resealMine(t, onlyMissing: true));
+    }
     for (final e in events) {
       if (e.type == 'obj' && e.data['kind'] == kTicket) unawaited(_fetchTicket(e.tripId, e.data['id'] as String));
     }
-    final signTrips = {for (final e in events) if (e.type == 'obj' && (e.data['kind'] == kSign || e.data['kind'] == kSignup)) e.tripId};
+    final signTrips = {
+      for (final e in events)
+        if (e.type == 'obj' && (e.data['kind'] == kSign || e.data['kind'] == kSignup || e.data['kind'] == kSignPay)) e.tripId
+    };
     for (final t in signTrips) {
       unawaited(_checkWaitlist(t));
     }
   }
 
+  /// Решения гида по записи на пункт [planId]: участник → SignPay.
+  Future<Map<String, SignPay>> signPays(String tripId, String planId) async => {
+        for (final o in await repo.objs(tripId, kSignPay))
+          if (o.data['plan'] == planId) '${o.data['member']}': SignPay.fromJson(o.data),
+      };
+
+  /// Записи и решения по пункту: (записи, решения гида).
+  Future<(List<Sign>, Map<String, SignPay>)> signsOf(String tripId, String planId) async => (
+        [for (final o in await repo.objs(tripId, kSign)) if (o.data['plan'] == planId) Sign.fromJson(o.data)],
+        await signPays(tripId, planId),
+      );
+
   /// Освободилось место — первый из листа ожидания попадает сам; ему — уведомление.
+  /// И наоборот: после синхронизации (мест стало меньше, кто-то записался раньше) — «вы в листе ожидания».
   Future<void> _checkWaitlist(String tripId) async {
     try {
       final b = await repo.bundle(tripId);
@@ -549,23 +782,32 @@ class OrgService extends ChangeNotifier {
       if (me == null) return;
       final mine = {me.id, ...b.members.where((m) => m.isChild && m.walletId == me.walletId).map((m) => m.id)};
       final plan = {for (final i in await repo.plan(tripId)) i.id: i};
-      final all = [for (final o in await repo.objs(tripId, kSign)) Sign.fromJson(o.data)];
       for (final o in await repo.objs(tripId, kSignup)) {
         final su = Signup.fromJson(o.data);
-        final (ins, wait) = splitSigns(su, [for (final s in all) if (s.planId == su.planId) s]);
+        final (signs, pays) = await signsOf(tripId, su.planId);
+        final (ins, wait) = splitSigns(su, signs, pays: pays);
         for (final id in mine) {
           final key = 'su_state:${su.planId}:$id';
           final now = ins.any((s) => s.memberId == id) ? 'in' : (wait.any((s) => s.memberId == id) ? 'wait' : '');
           final before = await repo.getSetting(key);
           if (before == now) continue;
           await repo.setSetting(key, now);
+          final who = b.member(id);
+          final title = plan[su.planId]?.title ?? '';
           if (before == 'wait' && now == 'in') {
-            final who = b.member(id);
             await showTripNotice(
               tripId: tripId,
-              title: trf('Освободилось место: {0}', [plan[su.planId]?.title ?? '']),
+              title: trf('Освободилось место: {0}', [title]),
               body: who == null || who.isMe ? tr('Вы в списке') : trf('{0} в списке', [who.name]),
             );
+          } else if (before == 'in' && now == 'wait') {
+            await showTripNotice(
+              tripId: tripId,
+              title: trf('Мест не хватило: {0}', [title]),
+              body: who == null || who.isMe ? tr('Вы в листе ожидания') : trf('{0} в листе ожидания', [who.name]),
+            );
+          } else if (before == 'in' && now == '' && (pays[id]?.removed ?? 0) > 0) {
+            await showTripNotice(tripId: tripId, title: trf('Гид убрал из записи: {0}', [title]), body: who?.name ?? '');
           }
         }
       }
@@ -585,32 +827,57 @@ class OrgService extends ChangeNotifier {
             if (u.leader != null) u.leader!,
       };
 
+  /// Гид и помощники (id участников) — не адресаты своих запросов и напоминаний.
+  Future<Set<String>> staffIds(String tripId) async => (await roles(tripId)).staff.toSet();
+
+  /// Кто выбыл (участник → с какого дня, мс).
+  Future<Map<String, int>> leavers(String tripId) async =>
+      {for (final o in await repo.objs(tripId, kLeave)) '${o.data['member']}': (o.data['from'] as num?)?.toInt() ?? 0};
+
+  /// Кто уже ответил на анкету — без расшифровки (быстро, для счётчиков и «Мне сделать»).
+  Future<Set<String>> answeredBy(String tripId, String formId) async =>
+      {for (final o in await repo.objs(tripId, kAns)) if (o.data['form'] == formId) '${o.data['member']}'};
+
+  /// Зашифровать [priv] для гида и помощников (кроме меня). (запечатано, у кого ещё нет ключа)
+  Future<(Map<String, dynamic>, List<String>)> sealForStaff(TripBundle b, Map<String, dynamic> priv) async {
+    final sealed = <String, dynamic>{};
+    final noKey = <String>[];
+    if (priv.isEmpty) return (sealed, noKey);
+    final r = await roles(b.trip.id);
+    final bytes = utf8.encode(jsonEncode(priv));
+    for (final sid in r.staff) {
+      final m = b.member(sid);
+      if (m == null || m.isMe) continue; // своё приватное — только на своём телефоне, в журнал открытым не идёт
+      if (m.pub == null) {
+        noKey.add(m.name);
+        continue;
+      }
+      sealed[sid] = await direct.sealFor(m.pub!, bytes);
+    }
+    return (sealed, noKey);
+  }
+
+  /// Открыть часть, запечатанную для меня ([sealed] — {участник: {eph, box}}). null — не для меня.
+  Future<Map<String, dynamic>?> openForMe(TripBundle b, Map sealed) async {
+    final mine = b.me == null ? null : sealed[b.me!.id];
+    if (mine is! Map) return null;
+    try {
+      if (mine['plain'] is Map) return Map<String, dynamic>.from(mine['plain'] as Map); // записи до 1.1.1
+      return Map<String, dynamic>.from(jsonDecode(utf8.decode(await direct.openSealed('${mine['eph']}', '${mine['box']}'))) as Map);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Сохранить свой ответ: открытые поля — как есть, приватные — зашифрованы для гида и помощников.
+  /// Возвращает имена тех, у кого ещё нет ключа телефона: им ответ дозапечатается сам, когда ключ придёт.
   Future<List<String>> saveAnswer(TripBundle b, FormDef f, String memberId, Map<String, dynamic> values) async {
     final pub = <String, dynamic>{}, priv = <String, dynamic>{};
     for (final fld in f.fields) {
       if (!values.containsKey(fld.id)) continue;
-      (fld.public ? pub : priv)[fld.id] = values[fld.id];
+      (fld.isPublic ? pub : priv)[fld.id] = values[fld.id];
     }
-    final r = await roles(b.trip.id);
-    final sealed = <String, dynamic>{};
-    final noKey = <String>[];
-    if (priv.isNotEmpty) {
-      final bytes = utf8.encode(jsonEncode(priv));
-      for (final sid in r.staff) {
-        final m = b.member(sid);
-        if (m == null) continue;
-        if (m.isMe) {
-          sealed[sid] = {'plain': priv}; // гид отвечает сам себе — хранится у него как есть
-          continue;
-        }
-        if (m.pub == null) {
-          noKey.add(m.name);
-          continue;
-        }
-        sealed[sid] = await direct.sealFor(m.pub!, bytes);
-      }
-    }
+    final (sealed, noKey) = await sealForStaff(b, priv);
     // своя копия приватного — только на телефоне (чтобы видеть и переотправлять)
     await repo.setJson('my_ans:${f.id}:$memberId', priv);
     await repo.putObj(b.trip.id, kAns, '${f.id}:$memberId', {'form': f.id, 'member': memberId, 'pub': pub, 'sealed': sealed});
@@ -624,6 +891,14 @@ class OrgService extends ChangeNotifier {
     await repo.delObj(tripId, kAns, '$formId:$memberId');
   }
 
+  /// Удалить анкету у всех вместе со всеми ответами на неё.
+  Future<void> deleteForm(String tripId, String formId) async {
+    for (final o in await repo.objs(tripId, kAns)) {
+      if (o.data['form'] == formId) await repo.delObj(tripId, kAns, o.id);
+    }
+    await repo.delObj(tripId, kForm, formId);
+  }
+
   /// Ответы на анкету; приватные значения открываются, если они зашифрованы для меня (гид, помощник).
   Future<List<Answer>> answers(TripBundle b, String formId) async {
     final me = b.me?.id;
@@ -633,45 +908,160 @@ class OrgService extends ChangeNotifier {
       final member = '${o.data['member']}';
       final vals = Map<String, dynamic>.from((o.data['pub'] as Map?) ?? const {});
       final sealed = (o.data['sealed'] as Map?) ?? const {};
-      var forMe = false;
-      final mine = me == null ? null : sealed[me];
-      if (mine is Map) {
-        try {
-          if (mine['plain'] is Map) {
-            vals.addAll(Map<String, dynamic>.from(mine['plain'] as Map));
-          } else {
-            vals.addAll(Map<String, dynamic>.from(jsonDecode(utf8.decode(await direct.openSealed('${mine['eph']}', '${mine['box']}'))) as Map));
-          }
-          forMe = true;
-        } catch (_) {}
-      }
-      if (member == me) {
+      final open = await openForMe(b, sealed);
+      if (open != null) vals.addAll(open);
+      if (member == me || o.device == repo.deviceId) {
         final own = await repo.getJson('my_ans:$formId:$member');
         if (own is Map) vals.addAll(Map<String, dynamic>.from(own));
       }
-      out.add(Answer(formId, member, vals, o.ts, sealedForMe: forMe, hasPrivate: sealed.isNotEmpty));
+      out.add(Answer(formId, member, vals, o.ts, sealedForMe: open != null || o.device == repo.deviceId, hasPrivate: sealed.isNotEmpty));
     }
     return out;
   }
 
-  /// Новый гид или помощник: переотправить свои ответы, чтобы и он их видел.
-  Future<void> _resealMine(String tripId) async {
+  /// Новый гид или помощник (или пришёл ключ телефона): переотправить свои ответы, чтобы и он их видел.
+  /// [onlyMissing] — только те ответы, где кого-то из гида и помощников с ключом ещё нет.
+  Future<void> _resealMine(String tripId, {bool onlyMissing = false}) async {
     try {
       final b = await repo.bundle(tripId);
       final me = b.me;
       if (me == null) return;
+      final r = await roles(tripId);
+      final ready = {for (final id in r.staff) if (b.member(id) case final m? when !m.isMe && m.pub != null) id};
       for (final f in await forms(tripId)) {
         for (final mid in [me.id, ...b.members.where((m) => m.isChild && m.walletId == me.walletId).map((m) => m.id)]) {
           final o = await repo.obj('${f.id}:$mid');
           if (o == null || o.device != repo.deviceId) continue;
           final priv = await repo.getJson('my_ans:${f.id}:$mid');
-          final values = {...Map<String, dynamic>.from((o.data['pub'] as Map?) ?? const {}), if (priv is Map) ...Map<String, dynamic>.from(priv)};
+          if (priv is! Map || priv.isEmpty) continue;
+          final have = {for (final k in ((o.data['sealed'] as Map?) ?? const {}).keys) '$k'};
+          if (onlyMissing && ready.every(have.contains)) continue;
+          final values = {...Map<String, dynamic>.from((o.data['pub'] as Map?) ?? const {}), ...Map<String, dynamic>.from(priv)};
+          // документы из анкеты: новому гиду или помощнику — переотправить защищённо
+          for (final fld in f.fields.where((x) => x.type == FieldType.doc || x.type == FieldType.file)) {
+            final v = values[fld.id];
+            if (v is Map && v['docId'] != null) {
+              final to = {for (final x in (v['to'] as List? ?? const [])) '$x'};
+              if (!ready.every(to.contains)) {
+                values[fld.id] = {...v, 'sent': false};
+                await _queueDoc(tripId, f.id, mid, fld.id, '${v['docId']}');
+              }
+            }
+          }
           await saveAnswer(b, f, mid, values);
         }
       }
     } catch (e) {
       debugPrint('org: reseal $e');
     }
+  }
+
+  /// «Мне сделать»: анкеты (за себя и детей своего кошелька), запись, оплата записи, сборы.
+  /// Без расшифровки ответов — быстро, можно звать на каждое изменение. Гид и помощники — только
+  /// если в запросе стоит «и мне тоже»; выбывший ничего не должен.
+  Future<List<TodoItem>> myTodo(TripBundle b) async {
+    final me = b.me;
+    final t = b.trip.id;
+    if (me == null) return const [];
+    final gone = await leavers(t);
+    if (gone.containsKey(me.id)) return const [];
+    final staff = await staffIds(t);
+    final lead = await leaders(t);
+    final out = <TodoItem>[];
+    final kids = [me, ...b.members.where((m) => m.isChild && m.walletId == me.walletId)];
+    for (final f in await forms(t)) {
+      final ans = await answeredBy(t, f.id);
+      for (final m in kids) {
+        if (f.isFor(m.id, lead, staff: staff) && !ans.contains(m.id)) out.add(TodoItem('form', f.id, m.id, f.title, due: f.due));
+      }
+    }
+    final plan = {for (final i in await repo.plan(t)) i.id: i};
+    for (final o in await repo.objs(t, kSignup)) {
+      final su = Signup.fromJson(o.data);
+      final item = plan[su.planId];
+      if (item == null || su.cancelled) continue;
+      final (signs, pays) = await signsOf(t, su.planId);
+      final (ins, _) = splitSigns(su, signs, pays: pays);
+      final mine = ins.where((x) => x.memberId == me.id).firstOrNull;
+      if (mine != null && su.price > 0 && !su.guidePays && !mine.paid && !mine.ok && !(pays[me.id]?.ok ?? false)) {
+        out.add(TodoItem('pay', su.planId, me.id, item.title, due: su.payDue));
+      }
+      final addressed = su.staffToo || !staff.contains(me.id);
+      if (addressed && su.open && !signs.any((x) => x.memberId == me.id)) out.add(TodoItem('signup', su.planId, me.id, item.title, due: su.due));
+    }
+    for (final o in await repo.objs(t, kFund)) {
+      final f = Fund.fromObj(o);
+      if (f.closed || f.to == me.id) continue;
+      final pay = await repo.obj(FundPay.idFor(f.id, me.id));
+      if (pay == null || pay.data['sent'] != true) out.add(TodoItem('fund', f.id, me.id, f.title, due: f.due));
+    }
+    return out;
+  }
+
+  // ---------- документы в анкетах: только защищённая отправка (DocsService) ----------
+
+  /// Очередь документов, которые ещё не ушли гиду (нет интернета, нет ключа гида, новый помощник).
+  Future<List<Map<String, dynamic>>> pendingDocs([String? tripId]) async => [
+        for (final x in (await repo.getJson('doc_pending') as List? ?? const []))
+          if (x is Map && (tripId == null || x['trip'] == tripId)) Map<String, dynamic>.from(x),
+      ];
+
+  Future<void> _queueDoc(String tripId, String formId, String memberId, String fieldId, String docId) async {
+    final l = await pendingDocs();
+    l.removeWhere((x) => x['trip'] == tripId && x['form'] == formId && x['member'] == memberId && x['field'] == fieldId);
+    l.add({'trip': tripId, 'form': formId, 'member': memberId, 'field': fieldId, 'doc': docId});
+    await repo.setJson('doc_pending', l);
+  }
+
+  /// Поставить документ из «Моих документов» на защищённую отправку гиду и помощникам по ответу анкеты.
+  /// Значение поля — только отметка: {'doc': название, 'docId', 'sent', 'to': [кому ушло]}.
+  Future<Map<String, dynamic>> docAnswer(String tripId, String formId, String memberId, String fieldId, String docId, String name) async {
+    await _queueDoc(tripId, formId, memberId, fieldId, docId);
+    return {'doc': name, 'docId': docId, 'sent': false};
+  }
+
+  bool _flushing = false;
+
+  /// Отправить документы из очереди через [docs] (нужен интернет). Возвращает, сколько ушло.
+  /// Вызывается после «Отправить» в анкете и при появлении сети (строка «Мне сделать», вкладка «Гид»).
+  Future<int> flushPendingDocs(DocsService docs) async {
+    if (_flushing || !serverOn()) return 0;
+    _flushing = true;
+    var sent = 0;
+    try {
+      final all = await pendingDocs();
+      final mine = await docs.list();
+      final left = <Map<String, dynamic>>[];
+      for (final x in all) {
+        final tripId = '${x['trip']}';
+        final doc = mine.where((d) => d.id == x['doc']).firstOrNull;
+        if (doc == null) continue; // документ удалили с телефона — отправлять нечего
+        try {
+          final b = await repo.bundle(tripId);
+          await docs.share(b, [doc]);
+          final r = await roles(tripId);
+          final to = [for (final id in r.staff) if (b.member(id) case final m? when !m.isMe && m.pub != null) id];
+          final f = (await forms(tripId)).where((f) => f.id == x['form']).firstOrNull;
+          final o = await repo.obj('${x['form']}:${x['member']}');
+          final priv = await repo.getJson('my_ans:${x['form']}:${x['member']}');
+          if (f != null && o != null && priv is Map) {
+            final values = {...Map<String, dynamic>.from((o.data['pub'] as Map?) ?? const {}), ...Map<String, dynamic>.from(priv)};
+            final v = values['${x['field']}'];
+            values['${x['field']}'] = {...(v is Map ? Map<String, dynamic>.from(v) : <String, dynamic>{}), 'doc': doc.name, 'docId': doc.id, 'sent': true, 'to': to};
+            await saveAnswer(b, f, '${x['member']}', values);
+          }
+          sent++;
+        } catch (e) {
+          debugPrint('org: документ ${x['doc']}: $e');
+          left.add(x);
+        }
+      }
+      await repo.setJson('doc_pending', left);
+    } finally {
+      _flushing = false;
+    }
+    if (sent > 0) notifyListeners();
+    return sent;
   }
 
   /// «Мои данные» на телефоне: ответы подставляются в следующих поездках (по названию поля).
@@ -689,10 +1079,11 @@ class OrgService extends ChangeNotifier {
   }
 
   /// Экстренные контакты участников (для гида): участник → [(подпись, телефон)].
+  /// Только поля с отметкой «Экстренный контакт» (обычный «Ваш телефон» сюда не попадает).
   Future<Map<String, List<(String, String)>>> emergency(TripBundle b) async {
     final out = <String, List<(String, String)>>{};
     for (final f in await forms(b.trip.id)) {
-      final em = f.fields.where((x) => x.emergency || x.type == FieldType.phone).toList();
+      final em = f.fields.where((x) => x.emergency).toList();
       if (em.isEmpty) continue;
       for (final a in await answers(b, f.id)) {
         for (final x in em) {
@@ -731,7 +1122,7 @@ class OrgService extends ChangeNotifier {
   /// Зашифровать файл случайным ключом и положить на сервер одноразово для каждого получателя.
   /// Возвращает {получатель: {share, key}} — это кладётся в зашифрованную для него часть.
   Future<Map<String, Map<String, String>>> uploadPrivate(String tripId, String path, List<String> recipients) async {
-    if (!serverOn()) throw 'Нужен интернет: файл уходит через сервер в зашифрованном виде';
+    if (!serverOn()) throw tr('Нужен интернет: файл уходит через сервер в зашифрованном виде');
     final plain = await File(path).readAsBytes();
     final out = <String, Map<String, String>>{};
     for (final r in recipients) {
@@ -743,7 +1134,7 @@ class OrgService extends ChangeNotifier {
               body: enc, headers: {'content-type': 'application/octet-stream', 'x-dev': repo.deviceId})
           .timeout(const Duration(minutes: 3));
       TrafficMeter.add(enc.length);
-      if (res.statusCode != 200) throw 'Сервер ответил ${res.statusCode}';
+      if (res.statusCode != 200) throw trf('Сервер ответил {0}', [res.statusCode]);
       out[r] = {'share': share, 'key': base64Encode(key)};
     }
     return out;
@@ -778,7 +1169,7 @@ class OrgService extends ChangeNotifier {
   /// (ребёнок или человек без телефона — тот, кто за него отвечает: взрослый того же кошелька).
   Future<void> sendTicket(TripBundle b, {required String bookingId, required String bookingTitle, required Member m, required String path, int part = 0}) async {
     final to = ticketHolder(b, m);
-    if (to == null || to.pub == null) throw 'Нет ключа телефона: ${m.name}';
+    if (to == null || to.pub == null) throw trf('Нет ключа телефона: {0} — пусть откроет Roamly с интернетом', [m.name]);
     final id = 'tk:$bookingId:${m.id}:$part';
     final name = '$bookingTitle — ${m.name}${part > 0 ? ' (${part + 1})' : ''}${p.extension(path)}';
     if (to.isMe) {
@@ -792,6 +1183,13 @@ class OrgService extends ChangeNotifier {
     }
     // у гида — копия, чтобы видеть и заменить
     await repo.setJson('tkt_src:$id', path);
+  }
+
+  /// Получен ли билет [o] телефоном получателя (последняя версия).
+  Future<bool> ticketReceived(Obj o) async {
+    if (o.data['self'] == true) return true;
+    final g = await repo.obj('tg:${o.id}');
+    return g != null && g.data['sig'] == '${o.ts}';
   }
 
   /// Убрать билет у человека (заменили или ошиблись).
@@ -829,7 +1227,14 @@ class OrgService extends ChangeNotifier {
       if (got is Map && got['sig'] == sig && got['path'] != null && File('${got['path']}').existsSync()) return;
       final j = jsonDecode(utf8.decode(await direct.openSealed('${o.data['eph']}', '${o.data['box']}'))) as Map;
       final path = await fetchPrivate(tripId, '${j['share']}', '${j['key']}', '${j['name']}');
+      if (path == null) {
+        // не скачалось (нет интернета) — не затирать уже скачанный файл, только запомнить название
+        if (got is! Map || got['path'] == null) await repo.setJson('tkt:$objId', {'name': '${j['name']}', 'path': null, 'sig': ''}, notify: true);
+        return;
+      }
       await repo.setJson('tkt:$objId', {'name': '${j['name']}', 'path': path, 'sig': sig}, notify: true);
+      // гиду: «билет получен» (видно в «Гид → Билеты»)
+      await repo.putObj(tripId, kTicketGot, 'tg:$objId', {'t': objId, 'sig': sig});
     } catch (e) {
       debugPrint('org: билет $objId: $e');
     }
@@ -841,11 +1246,44 @@ class OrgService extends ChangeNotifier {
 
   Future<void> setTripTz(String tripId, TripTz tz) => repo.putObj(tripId, kTz, 'tz:$tripId', tz.toJson());
 
-  /// Пояс по координатам (сервер → open-meteo). null — нет интернета.
-  Future<(String, int)?> tzAt(double lat, double lng) async {
+  /// Сменить пояс поездки. [retime] — сохранить «часы на стене» пунктов плана и броней:
+  /// то, что гид ввёл как «09:00», останется 09:00 и в новом поясе (иначе всё уедет на разницу поясов).
+  /// Возвращает, сколько пунктов и броней пересчитано.
+  Future<int> changeTripTz(TripBundle b, TripTz tz, {bool retime = true}) async {
+    final old = await tripTz(b.trip.id);
+    await setTripTz(b.trip.id, tz);
+    if (!retime) return 0;
+    var n = 0;
+    for (final i in await repo.plan(b.trip.id)) {
+      final (d, hm) = tripWall(old, i.when);
+      final at = tripMoment(tz, d, hm);
+      if (at == i.when.millisecondsSinceEpoch) continue;
+      await repo.editPlanFields(b.trip.id, i.id, {'at': at, 'day': d.millisecondsSinceEpoch, 'time': hm});
+      n++;
+    }
+    for (final x in await repo.bookings(b.trip.id)) {
+      DateTime? move(DateTime? t) {
+        if (t == null) return null;
+        final (d, hm) = tripWall(old, t);
+        return DateTime.fromMillisecondsSinceEpoch(tripMoment(tz, d, hm) + t.second * 1000);
+      }
+      final s = move(x.start), e = move(x.end);
+      if (s == x.start && e == x.end) continue;
+      await repo.saveBooking(b.trip.id, Booking(
+          id: x.id, kind: x.kind, title: x.title, start: s, end: e, place: x.place, code: x.code, note: x.note, mediaId: x.mediaId, authorId: x.authorId));
+      n++;
+    }
+    return n;
+  }
+
+  /// Пояс по координатам (сервер → open-meteo): IANA-имя и смещение (на дату [date], если сервер умеет).
+  /// null — нет интернета. Смещение на любую дату телефон потом считает сам по имени.
+  Future<(String, int)?> tzAt(double lat, double lng, {DateTime? date}) async {
     if (!serverOn()) return null;
     try {
-      final r = await http.get(Uri.https(serverHost, '/tz', {'lat': '$lat', 'lng': '$lng'})).timeout(const Duration(seconds: 10));
+      final r = await http
+          .get(Uri.https(serverHost, '/tz', {'lat': '$lat', 'lng': '$lng', if (date != null) 'date': date.toIso8601String().substring(0, 10)}))
+          .timeout(const Duration(seconds: 10));
       if (r.statusCode != 200) return null;
       final j = jsonDecode(r.body) as Map;
       return ('${j['tz']}', (j['off'] as num).toInt());
@@ -855,10 +1293,10 @@ class OrgService extends ChangeNotifier {
   }
 
   /// Определить пояс поездки сам: по старту и финишу плана (или точке сбора). Только у гида/помощника.
-  Future<void> autoTz(TripBundle b) async {
+  /// Выбранный вручную пояс не трогает. Пункты, уже внесённые в план, сохраняют свои «ЧЧ:ММ».
+  Future<void> autoTz(TripBundle b, {bool force = false}) async {
     final cur = await tripTz(b.trip.id);
-    final mode = await repo.getSetting('tz_auto:${b.trip.id}');
-    if (cur.known && mode != '1') return; // выбран вручную или определён на другом телефоне
+    if (cur.manual && !force) return;
     final pts = (await repo.plan(b.trip.id)).where((i) => i.lat != null).toList();
     final mk = await marks(b.trip.id);
     PlanItem? find(String? id) => pts.where((i) => i.id == id).firstOrNull;
@@ -870,23 +1308,44 @@ class OrgService extends ChangeNotifier {
       sLng = b.trip.meetingLng;
     }
     if (sLat == null) return;
-    final s = await tzAt(sLat, sLng!);
+    final s = await tzAt(sLat, sLng!, date: b.trip.start);
     if (s == null) return;
     var tz = TripTz(name: s.$1, off: s.$2);
     if (end != null && end != start) {
-      final e = await tzAt(end.lat!, end.lng!);
+      final e = await tzAt(end.lat!, end.lng!, date: b.trip.end);
       if (e != null && e.$1 != s.$1) tz = TripTz(name: s.$1, off: s.$2, endName: e.$1, endOff: e.$2);
     }
-    if (tz.name == cur.name && tz.endName == cur.endName) return;
-    await setTripTz(b.trip.id, tz);
-    await repo.setSetting('tz_auto:${b.trip.id}', '1');
+    if (tz.name == cur.name && tz.endName == cur.endName && !cur.manual) return;
+    await changeTripTz(b, tz);
   }
 
   /// Старт, финиш (id пунктов плана) и строка гида для «Главного».
-  Future<Map<String, String>> marks(String tripId) async =>
+  /// Хранится по ключу отдельными объектами ('mk:<поездка>:<ключ>'), чтобы строка гида и старт/финиш,
+  /// поправленные на разных телефонах, не затирали друг друга. Старый общий объект 'mk:<поездка>' — запасной.
+  Future<Map<String, String>> marks(String tripId) async {
+    final out = await _marksOld(tripId);
+    final old = await repo.obj('mk:$tripId');
+    for (final o in await repo.objs(tripId, kMark)) {
+      if (!o.id.startsWith('mk:$tripId:')) continue;
+      if (old != null && old.ts > o.ts && old.data.containsKey(o.data['k'])) continue;
+      out['${o.data['k']}'] = '${o.data['v'] ?? ''}';
+    }
+    return out;
+  }
+
+  Future<Map<String, String>> _marksOld(String tripId) async =>
       {for (final e in ((await repo.obj('mk:$tripId'))?.data ?? const {}).entries) e.key: '${e.value}'};
 
-  Future<void> setMarks(String tripId, Map<String, String> m) => repo.putObj(tripId, kMark, 'mk:$tripId', m);
+  /// Записать только изменившиеся ключи (каждый — своим объектом).
+  Future<void> setMarks(String tripId, Map<String, String> m) async {
+    final cur = await marks(tripId);
+    for (final e in m.entries) {
+      if (cur[e.key] == e.value) continue;
+      await repo.putObj(tripId, kMark, 'mk:$tripId:${e.key}', {'k': e.key, 'v': e.value});
+    }
+  }
+
+  Future<void> setMark(String tripId, String key, String value) => setMarks(tripId, {key: value});
 
   /// Прогноз по дням поездки (по точкам плана). Хранится на телефоне: без интернета — последний.
   Future<Map<String, dynamic>> weather(String tripId) async => Map<String, dynamic>.from((await repo.getJson('wx:$tripId') as Map?) ?? const {});
@@ -937,7 +1396,8 @@ class OrgService extends ChangeNotifier {
     await repo.setJson('wx:${b.trip.id}', {'at': DateTime.now().millisecondsSinceEpoch, 'days': days, if (climate != null) 'climate': climate}, notify: true);
   }
 
-  /// Раз в полчаса: погода, пояс, напоминания по срокам записи и сборов (у гида), опасная погода.
+  /// Раз в полчаса: погода (у всех); пояс, напоминания по срокам записи и сборов, опасная погода — только
+  /// на телефоне гида (у помощников — нет, иначе каждое напоминание приходило бы столько раз, сколько их).
   Future<void> tick() async {
     try {
       for (final t in await repo.trips()) {
@@ -947,7 +1407,7 @@ class OrgService extends ChangeNotifier {
         final b = await repo.bundle(t.id);
         await refreshWeather(b);
         final r = await roles(t.id);
-        if (!r.privileged(b.me?.id)) continue;
+        if (!r.isGuide(b.me?.id)) continue;
         await autoTz(b);
         await _deadlineReminders(b);
         await _weatherAlert(b);
@@ -967,6 +1427,13 @@ class OrgService extends ChangeNotifier {
           if (b.member(id)?.device case final d?) d,
       ];
 
+  /// Кому напоминать: взрослые участники без гида и помощников (если не «и мне тоже») и без выбывших.
+  Future<List<Member>> _addressees(TripBundle b, {bool staffToo = false}) async {
+    final staff = staffToo ? const <String>{} : await staffIds(b.trip.id);
+    final gone = await leavers(b.trip.id);
+    return b.members.where((m) => !m.isChild && !staff.contains(m.id) && !gone.containsKey(m.id)).toList();
+  }
+
   Future<void> _deadlineReminders(TripBundle b) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     const day = 86400000;
@@ -975,10 +1442,10 @@ class OrgService extends ChangeNotifier {
       final su = Signup.fromJson(o.data);
       final item = plan[su.planId];
       if (item == null || su.closed || su.cancelled) continue;
-      final signs = [for (final s in await repo.objs(b.trip.id, kSign)) if (s.data['plan'] == su.planId) Sign.fromJson(s.data)];
+      final (signs, pays) = await signsOf(b.trip.id, su.planId);
       if (su.due > now && su.due - now < day && await repo.getSetting('rem_su:${o.id}') == null) {
         final answered = {for (final s in signs) s.memberId};
-        final silent = b.members.where((m) => !m.isChild && !answered.contains(m.id)).map((m) => m.id).toList();
+        final silent = [for (final m in await _addressees(b, staffToo: su.staffToo)) if (!answered.contains(m.id)) m.id];
         if (silent.isNotEmpty) {
           await _post(b, '⏰ Запись на «${item.title}» закрывается через сутки. Ещё не ответили: ${silent.map((i) => b.member(i)?.name).join(', ')}',
               at: devicesOf(b, silent));
@@ -986,17 +1453,17 @@ class OrgService extends ChangeNotifier {
         await repo.setSetting('rem_su:${o.id}', '1');
       }
       if (su.due > 0 && su.due <= now && !su.closed) {
-        // срок вышел — запись закрыта сама; минимум не набран — сказать гиду
+        // срок вышел — запись закрыта сама (только закрытие: остальные настройки — из последней версии)
         su.closed = true;
         await repo.putObj(b.trip.id, kSignup, o.id, su.toJson());
-        final (ins, _) = splitSigns(su, signs);
+        final (ins, _) = splitSigns(su, signs, pays: pays);
         await _post(b, su.min > 0 && ins.length < su.min
             ? '⚠️ Запись на «${item.title}» закрыта: записались ${ins.length}, минимум ${su.min}. Гиду — решить, проводить ли.'
             : '✅ Запись на «${item.title}» закрыта: ${ins.length} чел.');
       }
       if (su.payDue > now && su.payDue - now < day && await repo.getSetting('rem_pay:${o.id}') == null) {
-        final (ins, _) = splitSigns(su, signs);
-        final unpaid = ins.where((s) => !s.ok && !s.paid).map((s) => s.memberId).toList();
+        final (ins, _) = splitSigns(su, signs, pays: pays);
+        final unpaid = ins.where((s) => !s.ok && !s.paid && !(pays[s.memberId]?.ok ?? false)).map((s) => s.memberId).toList();
         if (unpaid.isNotEmpty) {
           await _post(b, '💳 Оплатить «${item.title}» нужно до завтра: ${unpaid.map((i) => b.member(i)?.name).join(', ')}', at: devicesOf(b, unpaid));
         }
@@ -1007,7 +1474,10 @@ class OrgService extends ChangeNotifier {
       final f = Fund.fromObj(o);
       if (f.closed || f.due <= now || f.due - now > day || await repo.getSetting('rem_fund:${o.id}') != null) continue;
       final pays = {for (final x in await repo.objs(b.trip.id, kFpay)) if (x.data['fund'] == f.id) '${x.data['member']}': FundPay.fromJson(x.data)};
-      final left = b.members.where((m) => !m.isChild && m.id != f.to && !(pays[m.id]?.ok ?? false) && !(pays[m.id]?.sent ?? false)).map((m) => m.id).toList();
+      final left = [
+        for (final m in await _addressees(b, staffToo: true))
+          if (m.id != f.to && !(pays[m.id]?.ok ?? false) && !(pays[m.id]?.sent ?? false)) m.id
+      ];
       if (left.isNotEmpty) await _post(b, '💶 «${f.title}»: сдать до завтра. Ещё не сдали: ${left.map((i) => b.member(i)?.name).join(', ')}', at: devicesOf(b, left));
       await repo.setSetting('rem_fund:${o.id}', '1');
     }

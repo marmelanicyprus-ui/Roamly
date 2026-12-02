@@ -62,13 +62,26 @@ void _names(String line, DocFields f) {
   if (given.isNotEmpty) f['given'] = given;
 }
 
+// Кириллица, похожая на латиницу: при распознавании ещё и кириллицей MRZ иногда читается русскими буквами.
+const _lookalike = {'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X', 'У': 'Y', 'І': 'I'};
+
+String _latinize(String s) => s.split('').map((c) => _lookalike[c] ?? c).join();
+
+// Внутренний паспорт РФ: имена в MRZ — особой таблицей (Ч=3, Ш=4, Ю=7, Я=8 …), обратно — в кириллицу.
+const _ruMrz = {
+  'A': 'А', 'B': 'Б', 'V': 'В', 'G': 'Г', 'D': 'Д', 'E': 'Е', '2': 'Ё', 'J': 'Ж', 'Z': 'З', 'I': 'И', 'Q': 'Й',
+  'K': 'К', 'L': 'Л', 'M': 'М', 'N': 'Н', 'O': 'О', 'P': 'П', 'R': 'Р', 'S': 'С', 'T': 'Т', 'U': 'У', 'F': 'Ф',
+  'H': 'Х', 'C': 'Ц', '3': 'Ч', '4': 'Ш', 'W': 'Щ', 'X': 'Ъ', 'Y': 'Ы', '9': 'Ь', '6': 'Э', '7': 'Ю', '8': 'Я',
+};
+
+String _ruName(String s) => s.split(' ').map((w) => w.split('').map((c) => _ruMrz[c] ?? c).join()).join(' ');
+
 /// MRZ из текста: null — не нашли.
 DocFields? parseMrz(String text, {DateTime? now}) {
   final lines = [
     for (final l in text.split('\n'))
       if (l.contains('<') || l.contains('«') || l.contains('»'))
-        l
-            .toUpperCase()
+        _latinize(l.toUpperCase())
             .replaceAll(RegExp(r'[«»]'), '<<') // распознавание часто склеивает «<<» в «»
             .replaceAll(RegExp(r'\s'), '')
             .replaceAll(RegExp(r'[^A-Z0-9<]'), '')
@@ -98,6 +111,7 @@ DocFields? parseMrz(String text, {DateTime? now}) {
       if (sex == 'M' || sex == 'F') f['sex'] = sex;
       final exp = _date(l2.substring(21, 27), future: true, now: now);
       if (exp != null) f['expiry'] = exp;
+      if (td3 && l1.startsWith('PNRUS')) _ruPassport(l2, f, now);
       return f;
     }
   }
@@ -120,6 +134,23 @@ DocFields? parseMrz(String text, {DateTime? now}) {
     return f;
   }
   return null;
+}
+
+/// Внутренний паспорт РФ (MRZ «PNRUS…»): имена — кириллицей, серия и номер полностью
+/// (в поле номера — 3 последние цифры серии и номер, первая цифра серии — в дополнительных данных),
+/// дата выдачи и код подразделения — тоже там. Срока действия у него нет.
+void _ruPassport(String l2, DocFields f, DateTime? now) {
+  for (final k in ['surname', 'given']) {
+    if (f[k] != null) f[k] = _ruName(f[k]!);
+  }
+  final num = _digits(l2.substring(0, 9)), opt = _digits(l2.substring(28, 42));
+  if (RegExp(r'^\d{9}$').hasMatch(num) && RegExp(r'^\d{13}').hasMatch(opt)) {
+    f['number'] = '${opt[0]}${num.substring(0, 1)} ${num.substring(1, 3)} ${num.substring(3)}';
+    final issued = _date(opt.substring(1, 7), future: false, now: now);
+    if (issued != null) f['issued'] = issued;
+  }
+  f['country'] = 'RUS';
+  f['nationality'] = 'RUS';
 }
 
 /// Проверка контрольной цифры номера (для подсказки «проверьте номер»).
@@ -183,17 +214,21 @@ DocFields recognizeDoc(String text, {DateTime? now}) {
     }
   }
   if (!f.containsKey('expiry')) {
+    // подписи нет — берём самую позднюю будущую дату и помечаем «угадано, проверьте»
     final future = [for (final m in _dateRe.allMatches(text)) parseDmy(m[0]!)].whereType<DateTime>().where((d) => d.isAfter(now!)).toList()..sort();
-    if (future.isNotEmpty) f['expiry'] = _fmt(future.last);
+    if (future.isNotEmpty) {
+      f['expiry'] = _fmt(future.last);
+      f['_guess'] = 'expiry';
+    }
   }
   return f;
 }
 
-/// Название по типу: «Паспорт — Anna».
+/// Название по типу: «Паспорт — Anna» (одинаковые различает DocsService.uniqueTitle).
 String docTitle(DocFields f) {
   final type = docTypes[f['type'] ?? 'other'] ?? 'Документ';
   final g = (f['given'] ?? '').split(' ').first;
-  if (g.isEmpty) return type;
+  if (g.isEmpty || g.contains(RegExp(r'\d'))) return type;
   return '$type — ${g[0]}${g.substring(1).toLowerCase()}';
 }
 

@@ -2,6 +2,8 @@
 // Так присоединиться можно без интернета — достаточно отсканировать QR.
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -14,10 +16,26 @@ class InvitePayload {
   final List<Wallet> wallets;
   final List<Member> members; // isMe везде false
   final bool asChild;
-  InvitePayload(this.trip, this.wallets, this.members, this.asChild);
+
+  /// Телефон организатора (кто создал беседу) — чтобы вступивший без интернета не считал организатором себя.
+  final String? organizer;
+
+  /// Участники, у которых уже есть телефон в Roamly: их место занято, выбрать нельзя.
+  final Set<String> withPhone;
+
+  /// Лимит телефонов в беседе по тарифу пригласившего (0 — без лимита / старая ссылка).
+  final int limit;
+  InvitePayload(this.trip, this.wallets, this.members, this.asChild, {this.organizer, this.withPhone = const {}, this.limit = 0});
+
+  /// Сколько телефонов уже в беседе (по данным приглашения).
+  int get phones => withPhone.length;
+
+  /// Кто пригласил в личный чат (первый участник — создатель).
+  String get inviterName => members.isEmpty ? '' : members.first.name;
 }
 
-String buildInviteLink(TripBundle b, {bool asChild = false}) {
+/// [organizer] — телефон организатора; [limit] — лимит телефонов (0 — без лимита).
+String buildInviteLink(TripBundle b, {bool asChild = false, String? organizer, int limit = 0}) {
   final t = b.trip;
   final walletIdx = {for (var i = 0; i < b.wallets.length; i++) b.wallets[i].id: i};
   final data = {
@@ -25,9 +43,11 @@ String buildInviteLink(TripBundle b, {bool asChild = false}) {
     'c': asChild ? 1 : 0,
     't': [t.id, t.name, t.type.index, t.start.millisecondsSinceEpoch, t.end.millisecondsSinceEpoch, t.currency, t.childPercent],
     'w': [for (final w in b.wallets) [w.id, w.name]],
-    'm': [for (final m in b.members) [m.id, m.name, m.isChild ? 1 : 0, walletIdx[m.walletId] ?? 0]],
+    'm': [for (final m in b.members) [m.id, m.name, m.isChild ? 1 : 0, walletIdx[m.walletId] ?? 0, if (m.device != null) 1]],
     if (t.meetingText != null) 'p': [t.meetingText, t.meetingTime, t.meetingLat, t.meetingLng, t.meetingUntil],
     if (t.kind != 0) 'k': t.kind,
+    if (organizer != null && organizer.isNotEmpty) 'o': organizer,
+    if (limit > 0) 'l': limit,
   };
   final d = base64Url.encode(utf8.encode(jsonEncode(data))).replaceAll('=', '');
   return '$inviteScheme://join?d=$d';
@@ -38,7 +58,9 @@ String buildInviteLink(TripBundle b, {bool asChild = false}) {
 const inviteWebBase = 'https://roamly.rest/j#';
 
 /// Ссылка-приглашение для отправки в мессенджере/SMS.
-String buildInviteWebLink(TripBundle b, {bool asChild = false}) => webLinkFor(buildInviteLink(b, asChild: asChild));
+/// Её же кладём в QR: системная камера без Roamly откроет страницу с установкой, с Roamly — сразу приложение.
+String buildInviteWebLink(TripBundle b, {bool asChild = false, String? organizer, int limit = 0}) =>
+    webLinkFor(buildInviteLink(b, asChild: asChild, organizer: organizer, limit: limit));
 
 String webLinkFor(String roamlyLink) {
   final d = Uri.parse(roamlyLink).queryParameters['d'] ?? '';
@@ -68,6 +90,7 @@ InvitePayload? parseInvite(String raw) {
     final j = jsonDecode(utf8.decode(base64Url.decode(d))) as Map<String, dynamic>;
     if (j['v'] != 1) return null;
     final t = j['t'] as List;
+    final org = j['o'] as String?;
     final trip = Trip(
       id: t[0] as String,
       name: t[1] as String,
@@ -78,6 +101,7 @@ InvitePayload? parseInvite(String raw) {
       childPercent: t[6] as int,
       created: DateTime.now(),
       kind: (j['k'] as int?) ?? 0,
+      organizer: org,
     );
     final p = j['p'] as List?;
     if (p != null) {
@@ -90,6 +114,7 @@ InvitePayload? parseInvite(String raw) {
     final wallets = [
       for (final w in j['w'] as List) Wallet(id: (w as List)[0] as String, tripId: trip.id, name: w[1] as String),
     ];
+    final withPhone = <String>{};
     final members = [
       for (final m in j['m'] as List)
         Member(
@@ -100,7 +125,11 @@ InvitePayload? parseInvite(String raw) {
           walletId: wallets[(m[3] as int).clamp(0, wallets.length - 1)].id,
         ),
     ];
-    return InvitePayload(trip, wallets, members, j['c'] == 1);
+    for (final m in j['m'] as List) {
+      if ((m as List).length > 4 && m[4] == 1) withPhone.add(m[0] as String);
+    }
+    return InvitePayload(trip, wallets, members, j['c'] == 1,
+        organizer: org, withPhone: withPhone, limit: (j['l'] as num?)?.toInt() ?? 0);
   } catch (_) {
     return null;
   }
@@ -122,3 +151,55 @@ Future<InvitePayload?> inviteFromClipboard() async {
 
 /// Что за приглашение — для подписи.
 String inviteKindRu(InvitePayload p) => p.trip.kind == 2 ? 'группу' : (p.trip.kind == 1 ? 'чат' : 'поездку');
+
+/// Вступить по приглашению: копия беседы на этом телефоне.
+/// [meId] — кем вы были в списке (null — новый участник со своим кошельком).
+/// Старые служебные отметки от прежней копии (удалили и вступили снова) сбрасываются,
+/// чтобы история пришла с сервера заново. Ожидающее приглашение в эту беседу убирается.
+Future<void> joinInvite(Repo repo, InvitePayload p,
+    {required String myName, String? meId, String? myDevice, String? myPub, bool announce = true}) async {
+  final members = [
+    for (final m in p.members) Member(id: m.id, tripId: m.tripId, name: m.name, isChild: m.isChild, walletId: m.walletId),
+  ];
+  final wallets = [...p.wallets];
+  Wallet? newWallet;
+  Member? newMember;
+  if (meId != null) {
+    final me = members.firstWhere((m) => m.id == meId);
+    me.isMe = true;
+    if (myDevice != null) me.device = myDevice;
+    if (myPub != null) me.pub = myPub;
+    if (myName.isNotEmpty) me.name = myName;
+  } else {
+    newWallet = Wallet(id: newId(), tripId: p.trip.id, name: 'Кошелёк: $myName'); // уходит другим — по-русски
+    newMember = Member(id: newId(), tripId: p.trip.id, name: myName, isChild: p.asChild, walletId: newWallet.id, isMe: true);
+    wallets.add(newWallet);
+    members.add(newMember);
+  }
+  final id = p.trip.id;
+  final h = sha256.convert(utf8.encode('roamly-trip:$id')).toString().substring(0, 24);
+  for (final k in ['srv_cur:$h', 'roster_ok:$id', 'ident2:$id']) {
+    if (await repo.getSetting(k) != null) await repo.setSetting(k, '');
+  }
+  await repo.joinTrip(p.trip, wallets, members, myName, newWallet: newWallet, newMember: newMember, announce: false);
+  await repo.dropPendingInvite(id);
+  if (announce) {
+    final where = p.trip.isGroup ? 'к группе' : 'к поездке';
+    await repo.emitEvent(id, 'msg', Message(
+      id: newId(),
+      tripId: id,
+      authorId: members.where((m) => m.isMe).firstOrNull?.id,
+      kind: MsgKind.system,
+      text: '$myName присоединился(ась) $where',
+      created: DateTime.now(),
+    ).toMap());
+  }
+}
+
+/// Можно ли вступить ещё одним телефоном: null — можно, иначе текст для человека.
+/// Место участника, у которого уже есть телефон, занять нельзя; новый телефон сверх лимита — тоже.
+String? inviteJoinBlock(InvitePayload p, String? meId) {
+  if (meId != null && p.withPhone.contains(meId)) return 'taken';
+  if (p.limit > 0 && !p.trip.isDirect && p.phones + 1 > p.limit) return 'limit';
+  return null;
+}

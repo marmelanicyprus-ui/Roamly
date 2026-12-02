@@ -4,7 +4,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show Random;
 
+import 'package:crypto/crypto.dart' as hash;
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
@@ -13,13 +16,14 @@ import 'package:uuid/uuid.dart';
 const _uuid = Uuid();
 String newId() => _uuid.v4();
 
-enum TripType { hike, car, yacht }
+enum TripType { hike, car, yacht, city } // новые — только в конец: индекс хранится в базе и в приглашениях
 
 extension TripTypeX on TripType {
   String get label => switch (this) {
         TripType.hike => 'Пешком',
         TripType.car => 'На машинах',
         TripType.yacht => 'Яхта',
+        TripType.city => 'Город',
       };
 }
 
@@ -53,6 +57,10 @@ class Trip {
 
   /// 0 — поездка, 1 — личный чат на двоих, 2 — постоянная группа, 3 — «Мои заметки».
   final int kind;
+
+  /// Телефон организатора (кто создал беседу). null — неизвестен (старая беседа: считается по журналу),
+  /// '' — вступили, а организатора не сказали (себя организатором не считаем).
+  String? organizer;
   bool get isDirect => kind == 1;
   bool get isGroup => kind == 2;
   bool get isNotes => kind == 3;
@@ -80,6 +88,7 @@ class Trip {
     this.avatar,
     required this.created,
     this.kind = 0,
+    this.organizer,
   });
 
   Map<String, Object?> toMap() => {
@@ -98,6 +107,7 @@ class Trip {
         'meeting_until': meetingUntil,
         'created': created.millisecondsSinceEpoch,
         'kind': kind,
+        'organizer': organizer,
       };
 
   static Trip fromMap(Map<String, Object?> m) => Trip(
@@ -120,6 +130,7 @@ class Trip {
         avatar: m['avatar'] as String?,
         created: DateTime.fromMillisecondsSinceEpoch(m['created'] as int),
         kind: (m['kind'] as int?) ?? 0,
+        organizer: m['organizer'] as String?,
       );
 
   /// active / upcoming / past
@@ -381,6 +392,9 @@ class Message {
   /// Ответ на сообщение (id) и время последней правки (0 — не правили).
   final String? replyTo;
   final int edited;
+
+  /// Телефон, с которого записано (для прав на правку и удаление). null — старая запись.
+  final String? device;
   Message({
     required this.id,
     required this.tripId,
@@ -392,6 +406,7 @@ class Message {
     this.channel = 0,
     this.replyTo,
     this.edited = 0,
+    this.device,
   });
   Map<String, Object?> toMap() => {
         'id': id,
@@ -415,6 +430,7 @@ class Message {
         channel: (m['channel'] as int?) ?? 0,
         replyTo: m['reply_to'] as String?,
         edited: (m['edited'] as int?) ?? 0,
+        device: m['device'] as String?,
       );
 }
 
@@ -471,6 +487,10 @@ class Expense {
   final DateTime created;
   Map<String, int> parts; // walletId -> доля в центах валюты поездки
 
+  /// Кто записал трату (участник) и с какого телефона — не путать с плательщиком [payerId].
+  final String? authorId;
+  final String? device;
+
   Expense({
     required this.id,
     required this.tripId,
@@ -484,6 +504,8 @@ class Expense {
     required this.mode,
     required this.created,
     required this.parts,
+    this.authorId,
+    this.device,
   });
 
   Map<String, Object?> toMap() => {
@@ -513,6 +535,8 @@ class Expense {
         mode: SplitMode.values[m['mode'] as int],
         created: DateTime.fromMillisecondsSinceEpoch(m['created'] as int),
         parts: parts,
+        authorId: m['author_id'] as String?,
+        device: m['device'] as String?,
       );
 }
 
@@ -780,7 +804,11 @@ class SyncEvent {
   final int ts; // время создания, мс
   final String type;
   final Map<String, dynamic> data;
-  SyncEvent(this.id, this.tripId, this.device, this.seq, this.ts, this.type, this.data);
+
+  /// Подпись записи ключом телефона-автора (Ed25519, base64) и его открытый ключ. null — запись старой версии.
+  final String? sig;
+  final String? pk;
+  SyncEvent(this.id, this.tripId, this.device, this.seq, this.ts, this.type, this.data, {this.sig, this.pk});
 
   Map<String, Object?> toRow() => {
         'id': id,
@@ -790,6 +818,8 @@ class SyncEvent {
         'ts': ts,
         'type': type,
         'data': jsonEncode(data),
+        'sig': sig,
+        'pk': pk,
       };
 
   static SyncEvent fromRow(Map<String, Object?> r) => SyncEvent(
@@ -800,18 +830,26 @@ class SyncEvent {
         r['ts'] as int,
         r['type'] as String,
         (jsonDecode(r['data'] as String) as Map).cast<String, dynamic>(),
+        sig: r['sig'] as String?,
+        pk: r['pk'] as String?,
       );
 
+  /// Что подписывается: всё содержимое записи.
+  List<int> signedBytes() => utf8.encode('roamly-ev1\n$id\n$tripId\n$device\n$seq\n$ts\n$type\n${jsonEncode(data)}');
+
   // Компактный вид для передачи между телефонами.
-  Map<String, Object?> toWire() => {'i': id, 't': tripId, 'd': device, 's': seq, 'ts': ts, 'y': type, 'x': data};
+  Map<String, Object?> toWire() =>
+      {'i': id, 't': tripId, 'd': device, 's': seq, 'ts': ts, 'y': type, 'x': data, if (sig != null) 'g': sig, if (pk != null) 'k': pk};
   static SyncEvent fromWire(Map<String, dynamic> m) => SyncEvent(
         m['i'] as String,
         m['t'] as String,
         m['d'] as String,
-        m['s'] as int,
-        m['ts'] as int,
+        (m['s'] as num).toInt(),
+        (m['ts'] as num).toInt(),
         m['y'] as String,
         (m['x'] as Map).cast<String, dynamic>(),
+        sig: m['g'] as String?,
+        pk: m['k'] as String?,
       );
 }
 
@@ -842,12 +880,20 @@ class Roles {
 }
 
 class Repo extends ChangeNotifier {
-  Repo._(this._db, this.deviceId, this._seq);
+  Repo._(this._db, this.deviceId, this._seq, this._signKp, this.signPub);
   final Database _db;
 
-  /// Ключ этого телефона (пока случайный id; позже — пара ключей для подписи).
+  /// Id этого телефона (случайный, создаётся при первом запуске).
   final String deviceId;
   int _seq;
+
+  /// Ключ подписи записей этого телефона (Ed25519) и его открытая часть (base64).
+  final SimpleKeyPair _signKp;
+  final String signPub;
+  static final _ed = Ed25519();
+
+  /// Подписать байты ключом телефона (base64) — для запросов к серверу.
+  Future<String> sign(List<int> bytes) async => base64Encode((await _ed.sign(bytes, keyPair: _signKp)).bytes);
 
   /// Перечитать экраны (например, вернулись в приложение).
   void touch() => notifyListeners();
@@ -861,10 +907,13 @@ class Repo extends ChangeNotifier {
   /// [path] — другой файл базы (для тестов: несколько «телефонов» в одном процессе).
   static Future<Repo> open({String? path}) async {
     final dir = path == null ? await getDatabasesPath() : '';
+    final dbPath = path ?? p.join(dir, 'roamly.db');
+    var upgradedFrom = 0;
     final db = await openDatabase(
-      path ?? p.join(dir, 'roamly.db'),
-      version: 16,
+      dbPath,
+      version: 17,
       onUpgrade: (db, from, to) async {
+        upgradedFrom = from;
         if (from < 2) {
           await db.execute('ALTER TABLE trips ADD COLUMN meeting_lat REAL');
           await db.execute('ALTER TABLE trips ADD COLUMN meeting_lng REAL');
@@ -916,6 +965,7 @@ class Repo extends ChangeNotifier {
         if (from < 14) await _createV14Tables(db);
         if (from < 15) await _createV15Columns(db);
         if (from < 16) await _createV16Tables(db);
+        if (from < 17) await _createV17Tables(db);
       },
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)');
@@ -948,6 +998,7 @@ class Repo extends ChangeNotifier {
         await _createV14Tables(db);
         await _createV15Columns(db);
         await _createV16Tables(db);
+        await _createV17Tables(db);
       },
     );
     var dev = (await db.query('kv', where: 'k = ?', whereArgs: ['device_id'])).firstOrNull?['v'] as String?;
@@ -956,13 +1007,75 @@ class Repo extends ChangeNotifier {
       await db.insert('kv', {'k': 'device_id', 'v': dev}, conflictAlgorithm: ConflictAlgorithm.replace);
     }
     final r = await db.rawQuery('SELECT MAX(seq) AS m FROM events WHERE device = ?', [dev]);
+    var seq = (r.first['m'] as int?) ?? 0;
+    // Восстановили старую копию: номера записей этого телефона уже есть у других — перепрыгнуть далеко вперёд,
+    // а курсоры сервера сбросить, чтобы свои записи после копии вернулись с сервера.
+    final restored = File('$dbPath.restored');
+    if (restored.existsSync()) {
+      seq += 1000000;
+      await db.delete('kv', where: "k LIKE 'srv_cur:%'");
+      try {
+        restored.deleteSync();
+      } catch (_) {}
+    }
+    // ключ подписи записей
+    var seed = (await db.query('kv', where: 'k = ?', whereArgs: ['ed25519_seed'])).firstOrNull?['v'] as String?;
+    if (seed == null) {
+      seed = base64Encode(List<int>.generate(32, (_) => _rnd.nextInt(256)));
+      await db.insert('kv', {'k': 'ed25519_seed', 'v': seed}, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    final kp = await _ed.newKeyPairFromSeed(base64Decode(seed));
+    final pub = base64Encode((await kp.extractPublicKey()).bytes);
+    await db.insert('dev_keys', {'device': dev, 'pk': pub, 'since': 0}, conflictAlgorithm: ConflictAlgorithm.replace);
     // быстрые выборки для главной и чата
     await db.execute('CREATE INDEX IF NOT EXISTS messages_trip ON messages (trip_id, created)');
     await db.execute('CREATE INDEX IF NOT EXISTS members_trip ON members (trip_id)');
     for (final a in await db.query('avatars')) {
       Avatars.put(a['device'] as String, a['img'] as String?);
     }
-    return Repo._(db, dev, (r.first['m'] as int?) ?? 0);
+    final repo = Repo._(db, dev, seq, kp, pub);
+    if (upgradedFrom > 0 && upgradedFrom < 17) await repo._afterUpgrade17();
+    await repo._reapplyPending();
+    return repo;
+  }
+
+  static final _rnd = Random.secure();
+
+  static Future<void> _createV17Tables(Database db) async {
+    // 1.2: организатор беседы, подписи записей, «отложенные» записи, телефон автора у объектов
+    // (права на правку и удаление), телефон последней правки (ничья по времени решается одинаково везде).
+    Future<void> col(String t, String c) async {
+      try {
+        await db.execute('ALTER TABLE $t ADD COLUMN $c');
+      } catch (_) {} // колонка уже есть
+    }
+
+    await col('trips', 'organizer TEXT');
+    await col('trips', 'meeting_dev TEXT');
+    await col('trips', 'avatar_dev TEXT');
+    // st: 0 — применена, 1 — отложена (нет прав или ещё нет объекта), 2 — неизвестный тип, 3 — ошибка
+    await col('events', 'sig TEXT');
+    await col('events', 'pk TEXT');
+    await col('events', 'st INTEGER DEFAULT 0');
+    await col('members', 'dev_ts INTEGER DEFAULT 0');
+    await col('messages', 'device TEXT');
+    await col('media', 'device TEXT');
+    await col('expenses', 'device TEXT');
+    await col('expenses', 'author_id TEXT');
+    await col('expenses', 'edit_dev TEXT');
+    await col('transfers', 'device TEXT');
+    await col('plan_items', 'edit_dev TEXT');
+    await col('plan_items', 'done_dev TEXT');
+    await col('pins', 'device TEXT');
+    await col('bookings', 'device TEXT');
+    await col('pack_items', 'device TEXT');
+    await col('pack_checks', 'dev TEXT');
+    await col('reactions', 'dev TEXT');
+    await col('votes', 'dev TEXT');
+    // ключи подписи телефонов: первый увиденный закрепляется (since — с какой записи телефон подписывает)
+    await db.execute('CREATE TABLE IF NOT EXISTS dev_keys (device TEXT PRIMARY KEY, pk TEXT, since INTEGER)');
+    await db.execute('CREATE INDEX IF NOT EXISTS events_type ON events (trip_id, type, ts)');
+    await db.execute('CREATE INDEX IF NOT EXISTS events_ts ON events (trip_id, ts)');
   }
 
   static Future<void> _createV16Tables(Database db) async {
@@ -1740,6 +1853,59 @@ class Repo extends ChangeNotifier {
         }
       case 'role':
         break; // роли считаются из журнала (roles()), чтобы чужая запись не перебила права гида
+      case 'expense.edit2':
+        // полная правка траты (описание, сумма, валюта, кто платил, доли); последняя побеждает по ts
+        final id = d['id'] as String;
+        final row = (await tx.query('expenses', columns: ['edit_ts'], where: 'id = ?', whereArgs: [id])).firstOrNull;
+        if (row == null || e.ts <= ((row['edit_ts'] as int?) ?? 0)) break;
+        await tx.update(
+            'expenses',
+            {
+              'edit_ts': e.ts,
+              for (final k in const ['title', 'category', 'amount_cents', 'currency', 'rate', 'trip_cents', 'payer_id', 'mode'])
+                if (d[k] != null) k: d[k],
+            },
+            where: 'id = ?',
+            whereArgs: [id]);
+        if (d['p'] is Map) {
+          await tx.delete('expense_parts', where: 'expense_id = ?', whereArgs: [id]);
+          for (final entry in (d['p'] as Map).entries) {
+            await tx.insert('expense_parts', {'expense_id': id, 'wallet_id': entry.key, 'cents': entry.value});
+          }
+        }
+        await tx.update('messages', {if (d['title'] != null) 'text': d['title'], if (d['payer_id'] != null) 'author_id': d['payer_id']},
+            where: 'ref_id = ? AND trip_id = ?', whereArgs: [id, e.tripId]);
+      case 'transfer.del':
+        // отмена возврата: перевод исчезает из балансов, в чате — строка, кто отменил
+        final id = d['id'] as String;
+        await tx.insert('deleted', {'id': id, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
+        final n = await tx.delete('transfers', where: 'id = ?', whereArgs: [id]);
+        await tx.delete('messages', where: 'id = ?', whereArgs: ['m-$id']);
+        final text = d['text'] as String?;
+        if (n > 0 && text != null && text.isNotEmpty) {
+          await tx.insert(
+            'messages',
+            Message(id: 'm-${e.id}', tripId: e.tripId, kind: MsgKind.system, text: text, created: DateTime.fromMillisecondsSinceEpoch(e.ts)).toMap(),
+            conflictAlgorithm: ignore,
+          );
+        }
+      case 'trip.unfinish':
+        // гид вернул поездку: отменяет завершение, сделанное раньше этой записи
+        final n = await tx.rawUpdate('UPDATE trips SET finished_at = 0, finished_by = NULL WHERE id = ? AND finished_at > 0 AND finished_at <= ?', [e.tripId, e.ts]);
+        if (n > 0) {
+          await tx.insert(
+            'messages',
+            Message(
+              id: 'm-${e.id}',
+              tripId: e.tripId,
+              kind: MsgKind.system,
+              text: '↩️ ${d['name'] ?? ''} вернул(а) поездку — она снова идёт',
+              created: DateTime.fromMillisecondsSinceEpoch(e.ts),
+              channel: 1,
+            ).toMap(),
+            conflictAlgorithm: ignore,
+          );
+        }
       default:
         debugPrint('sync: неизвестный тип записи ${e.type} — пропускаем (новая версия у соседа)');
     }
@@ -2855,5 +3021,63 @@ class Repo extends ChangeNotifier {
   Future<Set<String>> arrivals(String tripId, String key) async {
     final r = await _db.query('arrivals', columns: ['member_id'], where: 'trip_id = ? AND mkey = ?', whereArgs: [tripId, key]);
     return {for (final x in r) x['member_id'] as String};
+  }
+
+  // ---------- 1.1.x: чат и деньги ----------
+
+  /// Выбывшие участники: id → с какого момента (мс), объекты `leave`.
+  Future<Map<String, int>> leftMembers(String tripId) async => {
+        for (final o in await objs(tripId, 'leave')) '${o.data['member']}': (o.data['from'] as num?)?.toInt() ?? 0,
+      };
+
+  /// Кто записал трату (телефон), — не путать с плательщиком: id траты → телефон автора записи.
+  Future<Map<String, String>> expenseAuthors(String tripId) async => {
+        for (final e in await eventsOfType(tripId, 'expense'))
+          if ((e.data['e'] as Map?)?['id'] is String) (e.data['e'] as Map)['id'] as String: e.device,
+      };
+
+  /// Правка траты целиком (описание, сумма, валюта, кто платил, доли) — у всех, последняя побеждает.
+  Future<void> editExpenseFull(Expense e) => _one(e.tripId, 'expense.edit2', {
+        ...e.toMap()..remove('created')..remove('trip_id'),
+        'p': e.parts,
+      });
+
+  /// Отменить возврат (перевод). [text] — строка в чате, по-русски.
+  Future<void> deleteTransfer(String tripId, String id, String text) => _one(tripId, 'transfer.del', {'id': id, 'text': text});
+
+  /// Вернуть завершённую у всех поездку (гид или помощник).
+  Future<void> unfinishTrip(Trip t, String byName) => _one(t.id, 'trip.unfinish', {'name': byName});
+
+  /// Отменить своё «завершить у себя».
+  Future<void> unfinishMine(String tripId) async {
+    await setSetting('finish_me:$tripId', '');
+    notifyListeners();
+  }
+
+  // ---------- выход из беседы (агент «приглашения») ----------
+
+  /// Запись уже есть на сервере-«почте» (дошла до остальных).
+  Future<bool> eventSent(String eventId) async {
+    final r = await _db.query('events', columns: ['sent'], where: 'id = ?', whereArgs: [eventId]);
+    return r.isNotEmpty && r.first['sent'] == 1;
+  }
+
+  /// Выйти из поездки или группы: строка «вышел(а)» и запись member.del от себя — у остальных человек пропадает
+  /// из участников (если не платил). Возвращает id записи member.del. Сама беседа на телефоне остаётся.
+  Future<String?> leaveTrip(String tripId) async {
+    final me = (await _db.query('members', where: 'trip_id = ? AND is_me = 1', whereArgs: [tripId])).firstOrNull;
+    if (me == null) return null;
+    final t = (await _db.query('trips', columns: ['kind'], where: 'id = ?', whereArgs: [tripId])).firstOrNull;
+    final where = t?['kind'] == 2 ? 'из группы' : 'из поездки';
+    await emitEvent(tripId, 'msg', Message(
+      id: newId(),
+      tripId: tripId,
+      authorId: me['id'] as String,
+      kind: MsgKind.system,
+      text: '${me['name']} вышел(а) $where',
+      created: DateTime.now(),
+    ).toMap());
+    final e = await emitEvent(tripId, 'member.del', {'member': me['id']});
+    return e.id;
   }
 }

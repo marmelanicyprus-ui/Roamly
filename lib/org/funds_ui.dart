@@ -6,6 +6,7 @@ import '../app_state.dart';
 import '../data.dart';
 import '../i18n.dart';
 import '../money.dart';
+import '../screens/add_expense.dart' show pickCurrency;
 import '../screens/trip.dart' show RepoListener;
 import 'common_ui.dart';
 import 'org.dart';
@@ -20,6 +21,8 @@ class FundsScreen extends StatefulWidget {
 class _FundsScreenState extends State<FundsScreen> with RepoListener<FundsScreen> {
   List<Fund> _funds = [];
   Map<String, FundPay> _pays = {};
+  Map<String, int> _rounds = {}; // id подтверждения → сколько раз возвращали (для id перевода)
+  Set<String> _sent = {}; // «я перевёл» — отдельные объекты участников: fs:<сбор>:<участник>
   Map<String, int> _leave = {};
   bool _staff = false;
 
@@ -27,21 +30,37 @@ class _FundsScreenState extends State<FundsScreen> with RepoListener<FundsScreen
   Future<void> reload() async {
     final t = widget.b.trip.id;
     final funds = [for (final o in await repo.objs(t, kFund)) Fund.fromObj(o)];
-    final pays = {for (final o in await repo.objs(t, kFpay)) o.id: FundPay.fromJson(o.data)};
-    final leave = {for (final o in await repo.objs(t, kLeave)) '${o.data['member']}': (o.data['from'] as num).toInt()};
+    final raw = await repo.objs(t, kFpay);
+    final pays = {for (final o in raw) if (o.id.startsWith('fp:')) o.id: FundPay.fromJson(o.data)};
+    final rounds = {for (final o in raw) if (o.id.startsWith('fp:')) o.id: (o.data['round'] as num?)?.toInt() ?? 0};
+    final sent = {for (final o in raw) if (o.id.startsWith('fs:') && o.data['sent'] == true) 'fp:${o.id.substring(3)}'};
+    final leave = await repo.leftMembers(t);
     if (!mounted) return;
     final r = await App.read(context).org.roles(t);
     if (mounted) {
       setState(() {
         _funds = funds;
         _pays = pays;
+        _rounds = rounds;
+        _sent = sent;
         _leave = leave;
         _staff = r.privileged(widget.b.me?.id);
       });
     }
   }
 
-  List<Member> _payers(Fund f) => widget.b.members.where((m) => m.id != f.to && (!m.isChild || (f.perPerson && f.child > 0))).toList();
+  /// Кто сдаёт: без получателя, без детей (если с них не берут) и без выбывших.
+  List<Member> _payers(Fund f) => widget.b.members
+      .where((m) => m.id != f.to && !_left(m.id) && (!m.isChild || (f.perPerson && f.child > 0)))
+      .toList();
+
+  bool _left(String memberId) {
+    final from = _leave[memberId];
+    return from != null && from <= DateTime.now().millisecondsSinceEpoch;
+  }
+
+  /// Участник отметил «перевёл» (свой объект) или старая отметка в подтверждении.
+  bool _isSent(String pid) => _sent.contains(pid) || (_pays[pid]?.sent ?? false);
 
   Future<void> _new() async {
     final s = App.read(context);
@@ -64,10 +83,13 @@ class _FundsScreenState extends State<FundsScreen> with RepoListener<FundsScreen
                 Row(children: [
                   Expanded(child: TextField(controller: amount, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: InputDecoration(labelText: tr('Сумма')))),
                   const SizedBox(width: 8),
-                  DropdownButton<String>(
-                    value: cur,
-                    items: [for (final c in {...currencies, b.trip.currency}) DropdownMenuItem(value: c, child: Text(c))],
-                    onChanged: (v) => setS(() => cur = v ?? cur),
+                  TextButton.icon(
+                    icon: const Icon(Icons.expand_more),
+                    label: Text(cur),
+                    onPressed: () async {
+                      final v = await pickCurrency(ctx, current: cur, tripCurrency: b.trip.currency);
+                      if (v != null) setS(() => cur = v);
+                    },
                   ),
                 ]),
                 SegmentedButton<bool>(
@@ -122,29 +144,54 @@ class _FundsScreenState extends State<FundsScreen> with RepoListener<FundsScreen
   }
 
   /// Подтвердить сдачу: перевод участник → получатель (в валюте поездки) — аванс засчитывается в балансе.
+  /// id перевода постоянный (`fp:<сбор>:<участник>`, после возврата — с номером круга): два гида,
+  /// подтвердившие одновременно, создадут один и тот же перевод, а не двойной аванс.
+  /// [ok] = false — отменить подтверждение: перевод убирается из балансов.
   Future<void> _confirm(Fund f, Member m, bool ok) async {
     final s = App.read(context);
     final b = widget.b;
     final pid = FundPay.idFor(f.id, m.id);
     final pay = _pays[pid] ?? FundPay(fund: f.id, member: m.id);
-    if (ok && pay.transfer.isEmpty) {
-      final to = b.member(f.to);
+    final round = _rounds[pid] ?? 0;
+    final to = b.member(f.to);
+    if (ok && !pay.ok) {
       final rate = f.currency == b.trip.currency ? 1.0 : s.rates.rate(f.currency, b.trip.currency);
       if (rate == null || to == null) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(trf('Нет курса {0} → {1} — нужен интернет', [f.currency, b.trip.currency]))));
         return;
       }
       final cents = (f.dueFor(m, _payers(f).length) * rate).round();
-      final tid = newId();
+      final tid = round == 0 ? pid : '$pid:$round';
       await s.repo.addTransfer(
         Transfer(id: tid, tripId: b.trip.id, fromWallet: m.walletId, toWallet: to.walletId, cents: cents, created: DateTime.now()),
         '${m.name} сдал(а) «${f.title}»: ${money(cents, b.trip.currency)} → ${to.name}',
       );
       pay.transfer = tid;
+      pay.ok = true;
+      pay.sent = true;
+    } else if (!ok && pay.ok) {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(trf('Отменить: {0} сдал(а)?', [m.name])),
+          content: Text(tr('Перевод уберётся из балансов. Отметьте снова, когда деньги придут.')),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Нет'))),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Отменить'))),
+          ],
+        ),
+      );
+      if (yes != true) return;
+      if (pay.transfer.isNotEmpty) {
+        await s.repo.deleteTransfer(b.trip.id, pay.transfer, '↩️ Отменено: ${m.name} сдал(а) «${f.title}»');
+      }
+      pay.ok = false;
+      pay.transfer = '';
+      // следующий круг — новый id перевода (старый уже в «удалённых»)
+      await s.repo.putObj(b.trip.id, kFpay, pid, {...pay.toJson(), 'round': round + 1});
+      return;
     }
-    pay.ok = ok;
-    if (ok) pay.sent = true;
-    await s.repo.putObj(b.trip.id, kFpay, pid, pay.toJson());
+    await s.repo.putObj(b.trip.id, kFpay, pid, {...pay.toJson(), 'round': round});
   }
 
   Future<void> _close(Fund f) async {
@@ -178,13 +225,14 @@ class _FundsScreenState extends State<FundsScreen> with RepoListener<FundsScreen
     final to = b.member(f.to);
     if (t == null || to == null) return;
     await s.repo.addTransfer(
-      Transfer(id: newId(), tripId: b.trip.id, fromWallet: to.walletId, toWallet: m.walletId, cents: t.cents, created: DateTime.now()),
+      Transfer(id: 'fr:${t.id}', tripId: b.trip.id, fromWallet: to.walletId, toWallet: m.walletId, cents: t.cents, created: DateTime.now()),
       '${to.name} вернул(а) ${m.name} «${f.title}»: ${money(t.cents, b.trip.currency)}',
     );
     pay.ok = false;
     pay.sent = false;
     pay.transfer = '';
-    await s.repo.putObj(b.trip.id, kFpay, pid, pay.toJson());
+    await s.repo.putObj(b.trip.id, kFpay, pid, {...pay.toJson(), 'round': (_rounds[pid] ?? 0) + 1});
+    await s.repo.putObj(b.trip.id, kFpay, 'fs:${f.id}:${m.id}', {'fund': f.id, 'member': m.id, 'sent': false});
   }
 
   @override
@@ -204,6 +252,9 @@ class _FundsScreenState extends State<FundsScreen> with RepoListener<FundsScreen
             dense: true,
             leading: const Icon(Icons.logout),
             title: Text(trf('{0} — выбыл(а) с {1}', [b.member(e.key)?.name ?? '—', fmtMs(e.value, time: false)])),
+            trailing: _staff || e.key == me?.id
+                ? TextButton(onPressed: () => cancelLeave(context, b, e.key), child: Text(tr('Отменить')))
+                : null,
           ),
         if (me != null)
           ListTile(
@@ -251,15 +302,16 @@ class _FundsScreenState extends State<FundsScreen> with RepoListener<FundsScreen
                   child: Text(
                     mine?.ok ?? false
                         ? tr('Вы сдали ✓')
-                        : (mine?.sent ?? false)
+                        : _isSent(FundPay.idFor(f.id, me.id))
                             ? tr('Вы отметили «перевёл» — ждём подтверждения')
                             : trf('С вас {0}', [money(f.dueFor(me, payers.length), f.currency)]),
                     style: TextStyle(color: (mine?.ok ?? false) ? cs.primary : cs.error, fontWeight: FontWeight.w600),
                   ),
                 ),
-                if (!(mine?.sent ?? false))
+                if (!(mine?.ok ?? false) && !_isSent(FundPay.idFor(f.id, me.id)))
                   FilledButton.tonal(
-                    onPressed: () => repo.putObj(b.trip.id, kFpay, FundPay.idFor(f.id, me.id), FundPay(fund: f.id, member: me.id, sent: true).toJson()),
+                    // своя отметка — отдельный объект: не перетирает подтверждение гида
+                    onPressed: () => repo.putObj(b.trip.id, kFpay, 'fs:${f.id}:${me.id}', {'fund': f.id, 'member': me.id, 'sent': true}),
                     child: Text(tr('Я перевёл')),
                   ),
               ]),
@@ -275,11 +327,11 @@ class _FundsScreenState extends State<FundsScreen> with RepoListener<FundsScreen
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       value: _pays[FundPay.idFor(f.id, m.id)]?.ok ?? false,
-                      onChanged: f.closed || (_pays[FundPay.idFor(f.id, m.id)]?.ok ?? false) ? null : (v) => _confirm(f, m, v ?? false),
+                      onChanged: f.closed ? null : (v) => _confirm(f, m, v ?? false),
                       title: Text(m.name),
                       subtitle: Text((_pays[FundPay.idFor(f.id, m.id)]?.ok ?? false)
                           ? tr('сдал(а) — в балансе')
-                          : (_pays[FundPay.idFor(f.id, m.id)]?.sent ?? false)
+                          : _isSent(FundPay.idFor(f.id, m.id))
                               ? tr('пишет, что перевёл(а) — подтвердите')
                               : trf('не сдал(а) · {0}', [money(f.dueFor(m, payers.length), f.currency)])),
                     )
@@ -322,6 +374,8 @@ class _FundsScreenState extends State<FundsScreen> with RepoListener<FundsScreen
 }
 
 /// Выбывание: с какой даты; какие траты пересчитать без человека; итог «должен / вернут».
+/// Объект `leave` хранит прежние доли пересчитанных трат (`orig`): повторное выбывание их не режет
+/// ещё раз, а «Отменить» возвращает доли как было.
 Future<void> markLeave(BuildContext context, TripBundle b, String memberId) async {
   final s = App.read(context);
   final m = b.member(memberId);
@@ -330,7 +384,16 @@ Future<void> markLeave(BuildContext context, TripBundle b, String memberId) asyn
   if (from == null || !context.mounted) return;
   final day = DateTime.fromMillisecondsSinceEpoch(from);
   final start = DateTime(day.year, day.month, day.day).millisecondsSinceEpoch;
-  final ex = (await s.repo.expenses(b.trip.id)).where((e) => e.created.millisecondsSinceEpoch >= start && (e.parts[m.walletId] ?? 0) > 0).toList();
+  final prev = await s.repo.obj('lv:${m.id}');
+  final orig = <String, Map<String, int>>{
+    for (final e in ((prev?.data['orig'] as Map?) ?? const {}).entries)
+      '${e.key}': {for (final p in (e.value as Map).entries) '${p.key}': (p.value as num).toInt()},
+  };
+  final left = {...(await s.repo.leftMembers(b.trip.id)).keys}..remove(m.id);
+  // уже пересчитанные (повторное выбывание) — не трогаем второй раз
+  final ex = (await s.repo.expenses(b.trip.id))
+      .where((e) => e.created.millisecondsSinceEpoch >= start && (e.parts[m.walletId] ?? 0) > 0 && !orig.containsKey(e.id))
+      .toList();
   if (!context.mounted) return;
   final pick = {for (final e in ex) e.id};
   final staff = await s.repo.isPrivileged(b.trip.id);
@@ -354,8 +417,13 @@ Future<void> markLeave(BuildContext context, TripBundle b, String memberId) asyn
                 value: pick.contains(e.id),
                 onChanged: staff ? (v) => setS(() => v == true ? pick.add(e.id) : pick.remove(e.id)) : null,
                 title: Text(e.title),
-                subtitle: Text(money(e.parts[m.walletId] ?? 0, b.trip.currency)),
+                subtitle: Text(recalcWithout(b, e, m, alreadyLeft: left) == null
+                    ? trf('{0} · разделена вручную — поправьте саму трату', [money(e.parts[m.walletId] ?? 0, b.trip.currency)])
+                    : money(e.parts[m.walletId] ?? 0, b.trip.currency)),
               ),
+            const SizedBox(height: 8),
+            Text(tr('В новых тратах и сборах его уже не будет. Отменить выбывание можно в «Деньги: сборы».'),
+                style: const TextStyle(fontSize: 12)),
           ]),
         ),
         actions: [
@@ -366,17 +434,20 @@ Future<void> markLeave(BuildContext context, TripBundle b, String memberId) asyn
     ),
   );
   if (ok != true) return;
-  await s.repo.putObj(b.trip.id, kLeave, 'lv:${m.id}', {'member': m.id, 'from': start});
   if (staff) {
     for (final e in ex.where((e) => pick.contains(e.id))) {
-      final parts = recalcWithout(b, e, m);
+      final parts = recalcWithout(b, e, m, alreadyLeft: left);
       if (parts == null) continue;
+      orig[e.id] = Map.of(e.parts);
       e.parts = parts;
       await s.repo.editExpense(e);
     }
   }
-  await s.repo.addMessage(Message(
-      id: newId(), tripId: b.trip.id, kind: MsgKind.system, created: DateTime.now(), channel: 1, text: '🚪 ${m.name} выбывает с ${fmtMs(from, time: false)}'));
+  await s.repo.putObj(b.trip.id, kLeave, 'lv:${m.id}', {'member': m.id, 'from': start, if (orig.isNotEmpty) 'orig': orig});
+  if (prev == null) {
+    await s.repo.addMessage(Message(
+        id: newId(), tripId: b.trip.id, kind: MsgKind.system, created: DateTime.now(), channel: 1, text: '🚪 ${m.name} выбывает с ${fmtMs(from, time: false)}'));
+  }
   if (!context.mounted) return;
   // итог выбывшего
   final exAll = await s.repo.expenses(b.trip.id);
@@ -392,13 +463,60 @@ Future<void> markLeave(BuildContext context, TripBundle b, String memberId) asyn
   );
 }
 
-/// Доли траты без выбывшего: доля его кошелька уменьшается на его вес, остальное делится заново.
-Map<String, int>? recalcWithout(TripBundle b, Expense e, Member m) {
-  final wallet = b.membersOf(m.walletId);
+/// Отменить выбывание: доли пересчитанных трат возвращаются как были (это может только гид или помощник).
+Future<void> cancelLeave(BuildContext context, TripBundle b, String memberId) async {
+  final s = App.read(context);
+  final m = b.member(memberId);
+  final o = await s.repo.obj('lv:$memberId');
+  if (m == null || o == null || !context.mounted) return;
+  final orig = (o.data['orig'] as Map?) ?? const {};
+  final staff = await s.repo.isPrivileged(b.trip.id);
+  if (!context.mounted) return;
+  if (orig.isNotEmpty && !staff) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Траты уже пересчитаны — отменить может гид или помощник'))));
+    return;
+  }
+  final yes = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text(trf('{0} остаётся в поездке?', [m.name])),
+      content: Text(orig.isEmpty ? tr('Отметка о выбывании снимется.') : trf('Доли в пересчитанных тратах ({0}) вернутся как были.', [orig.length])),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Нет'))),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Отменить выбывание'))),
+      ],
+    ),
+  );
+  if (yes != true) return;
+  final ex = {for (final e in await s.repo.expenses(b.trip.id)) e.id: e};
+  for (final entry in orig.entries) {
+    final e = ex['${entry.key}'];
+    if (e == null) continue;
+    e.parts = {for (final p in (entry.value as Map).entries) '${p.key}': (p.value as num).toInt()};
+    await s.repo.editExpense(e);
+  }
+  await s.repo.delObj(b.trip.id, kLeave, 'lv:$memberId');
+  await s.repo.addMessage(Message(id: newId(), tripId: b.trip.id, kind: MsgKind.system, created: DateTime.now(), channel: 1, text: '↩️ ${m.name} остаётся в поездке'));
+}
+
+/// Доли траты без выбывшего, по тому, как трату делили ([Expense.mode]):
+/// «по правилам» — доля кошелька уменьшается на вес человека (дети — по проценту поездки),
+/// «поровну» — на одну долю из числа людей кошелька, «вручную» — только если в кошельке больше
+/// никого не остаётся (иначе null: правит гид в самой трате). [alreadyLeft] — выбывшие раньше:
+/// их в кошельке уже не считаем, чтобы не резать долю повторно.
+Map<String, int>? recalcWithout(TripBundle b, Expense e, Member m, {Set<String> alreadyLeft = const {}}) {
+  final wallet = b.membersOf(m.walletId).where((x) => !alreadyLeft.contains(x.id) || x.id == m.id).toList();
   final cp = b.trip.childPercent;
-  final total = wallet.fold<double>(0, (a, x) => a + weightOf(x, cp));
-  if (total <= 0) return null;
-  final keep = 1 - weightOf(m, cp) / total;
+  double w(Member x) => e.mode == SplitMode.equal ? 1.0 : weightOf(x, cp);
+  final double keep;
+  if (e.mode == SplitMode.manual) {
+    if (wallet.any((x) => x.id != m.id)) return null;
+    keep = 0;
+  } else {
+    final total = wallet.fold<double>(0, (a, x) => a + w(x));
+    if (total <= 0) return null;
+    keep = 1 - w(m) / total;
+  }
   final weights = {
     for (final p in e.parts.entries)
       if (p.key == m.walletId) p.key: p.value * keep else p.key: p.value.toDouble(),

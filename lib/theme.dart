@@ -53,12 +53,14 @@ IconData tripIcon(TripType t) => switch (t) {
       TripType.hike => Icons.terrain_outlined,
       TripType.car => Icons.directions_car_outlined,
       TripType.yacht => Icons.sailing_outlined,
+      TripType.city => Icons.location_city_outlined,
     };
 
 Color tripColor(TripType t) => switch (t) {
       TripType.hike => const Color(0xFFB45309),
       TripType.car => const Color(0xFF3B5BA9),
       TripType.yacht => accentLight,
+      TripType.city => const Color(0xFF7C3AED),
     };
 
 /// Цвет аватара по имени — стабильный.
