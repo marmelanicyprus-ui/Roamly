@@ -139,7 +139,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
         if (tab <= 1) PopupMenuItem(value: 'hide', child: Text(_hideMedia ? tr('Показать фото в чате') : tr('Скрыть фото в чате'))),
         PopupMenuItem(value: 'members', child: Text(tr('Участники · написать лично'))),
         PopupMenuItem(value: 'invite', child: Text(tr('Пригласить: QR или ссылка'))),
-        if (!_staff) PopupMenuItem(value: 'docs', child: Text(tr('Документы для гида'))),
+        if (!_staff) PopupMenuItem(value: 'docs', child: Text(tr('Документы'))),
         PopupMenuItem(value: 'archive', child: Text(b.trip.archived ? tr('Вернуть из архива') : tr('В архив'))),
         PopupMenuItem(value: 'delete', child: Text(tr('Удалить поездку'))),
       ];

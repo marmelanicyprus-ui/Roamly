@@ -13,7 +13,9 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
 import '../data.dart';
+import '../docs/doc_recognize.dart' show dmyToMs;
 import '../docs/docs_screens.dart' show pickDocFile;
+import '../docs/docs_service.dart' show MyDoc, docFieldsByKey;
 import '../i18n.dart';
 import '../screens/meeting.dart' show MapPickerScreen;
 import '../screens/trip.dart' show RepoListener;
@@ -404,6 +406,7 @@ class _FormFillScreenState extends State<FormFillScreen> {
   final Map<String, dynamic> _v = {};
   final Map<String, TextEditingController> _c = {};
   bool _loaded = false, _had = false, _saving = false;
+  TripTz _tz = const TripTz();
 
   FormDef get f => widget.form;
 
@@ -416,8 +419,66 @@ class _FormFillScreenState extends State<FormFillScreen> {
     }
   }
 
+  /// «Заполнить из паспорта»: данные уже распознаны в «Моих документах» — не перепечатывать.
+  Future<void> _fillFromDoc() async {
+    final docs = (await App.read(context).docs.list()).where((d) => docFieldsByKey(d).length > 1).toList();
+    if (!mounted) return;
+    if (docs.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('В «Моих документах» пока нет распознанных документов'))));
+      return;
+    }
+    final d = docs.length == 1
+        ? docs.first
+        : await showModalBottomSheet<MyDoc>(
+            context: context,
+            showDragHandle: true,
+            builder: (ctx) => SafeArea(
+              child: ListView(shrinkWrap: true, children: [
+                for (final x in docs) ListTile(leading: const Icon(Icons.description_outlined), title: Text(x.name), onTap: () => Navigator.pop(ctx, x)),
+              ]),
+            ),
+          );
+    if (d == null || !mounted) return;
+    final k = docFieldsByKey(d);
+    String? pick(String label) {
+      final l = label.toLowerCase();
+      if (l.contains('рожд') || l.contains('birth')) return k['birth'];
+      if (l.contains('срок') || l.contains('действ') || l.contains('expir')) return k['expiry'];
+      if (l.contains('граждан') || l.contains('national')) return k['nationality'] ?? k['country'];
+      if (l.contains('номер') || l.contains('number')) return k['number'];
+      if (l.contains('фамил') && !l.contains('имя')) return k['surname'];
+      if (l.contains('имя') || l.contains('name')) return [k['given'], k['surname']].where((x) => (x ?? '').isNotEmpty).join(' ');
+      return null;
+    }
+
+    var n = 0;
+    setState(() {
+      for (final x in f.fields) {
+        final v = pick(x.label);
+        if (v == null || v.isEmpty) continue;
+        if (x.type == FieldType.date) {
+          final ms = dmyToMs(v);
+          if (ms > 0) {
+            _v[x.id] = ms;
+            n++;
+          }
+        } else if (_c[x.id] != null) {
+          _c[x.id]!.text = v;
+          n++;
+        }
+      }
+    });
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(n == 0 ? tr('Подходящих полей не нашлось') : trf('Заполнено полей: {0} — проверьте', [n]))));
+  }
+
+  bool get _canFillFromDoc => f.fields.any((x) {
+        final l = x.label.toLowerCase();
+        return (x.type == FieldType.text || x.type == FieldType.date) && (l.contains('паспорт') || l.contains('рожд') || l.contains('граждан') || l.contains('passport'));
+      });
+
   Future<void> _load() async {
     final org = App.read(context).org;
+    _tz = await org.tripTz(widget.b.trip.id);
     final prev = (await org.answers(widget.b, f.id)).where((a) => a.memberId == widget.member.id).firstOrNull;
     final my = widget.member.isMe ? await org.myData() : <String, dynamic>{};
     for (final x in f.fields) {
@@ -603,9 +664,9 @@ class _FormFillScreenState extends State<FormFillScreen> {
               contentPadding: EdgeInsets.zero,
               leading: Icon(x.type == FieldType.arrive ? Icons.flight_land : Icons.flight_takeoff),
               title: Text([l.how, l.no, '${l.from} → ${l.to}'].where((t) => t.trim().isNotEmpty && t != ' → ').join(' · ')),
-              subtitle: Text([fmtMs(l.at), l.note].where((t) => t.isNotEmpty).join(' · ')),
+              subtitle: Text([legTime(l.at, _tz), l.note].where((t) => t.isNotEmpty).join(' · ')),
               onTap: () async {
-                final r = await editLeg(context, l, arrive: x.type == FieldType.arrive);
+                final r = await editLeg(context, l, arrive: x.type == FieldType.arrive, tz: _tz);
                 if (r == null) return;
                 setState(() {
                   if (r == 'del') {
@@ -621,7 +682,7 @@ class _FormFillScreenState extends State<FormFillScreen> {
               label: Text(legs.isEmpty ? tr('Указать') : tr('Ещё отрезок')),
               onPressed: () async {
                 final l = Leg();
-                final r = await editLeg(context, l, arrive: x.type == FieldType.arrive);
+                final r = await editLeg(context, l, arrive: x.type == FieldType.arrive, tz: _tz);
                 if (r == 'ok') setState(() => _v[x.id] = [...legs.map((q) => q.toJson()), l.toJson()]);
               },
             ),
@@ -662,6 +723,11 @@ class _FormFillScreenState extends State<FormFillScreen> {
           : ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 100), children: [
               if (!widget.member.isMe) Text(trf('Заполняете за {0}', [widget.member.name]), style: TextStyle(color: Theme.of(context).colorScheme.primary)),
               if (f.due > 0) Text(trf('Ответить до {0}', [fmtMs(f.due)]), style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+              if (_canFillFromDoc && widget.member.isMe)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(onPressed: _fillFromDoc, icon: const Icon(Icons.badge_outlined), label: Text(tr('Заполнить из паспорта'))),
+                ),
               for (final x in f.fields) Padding(padding: const EdgeInsets.only(bottom: 8), child: _input(x)),
               const SizedBox(height: 12),
               FilledButton.icon(
@@ -678,7 +744,14 @@ class _FormFillScreenState extends State<FormFillScreen> {
 }
 
 /// Отрезок пути: правка. 'ok' / 'del' / null.
-Future<String?> editLeg(BuildContext context, Leg l, {required bool arrive}) {
+/// Время отрезка — по поясу поездки ([tz]), если он известен: там и встречают трансфер.
+String legTime(int ms, TripTz tz) {
+  if (ms <= 0) return '';
+  final d = DateTime.fromMillisecondsSinceEpoch(ms);
+  return DateFormat('d MMM, HH:mm', lang).format(tz.known ? tz.tripTime(d) : d);
+}
+
+Future<String?> editLeg(BuildContext context, Leg l, {required bool arrive, TripTz tz = const TripTz()}) {
   final how = TextEditingController(text: l.how), from = TextEditingController(text: l.from), to = TextEditingController(text: l.to);
   final no = TextEditingController(text: l.no), note = TextEditingController(text: l.note);
   var at = l.at;
@@ -700,11 +773,16 @@ Future<String?> editLeg(BuildContext context, Leg l, {required bool arrive}) {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.schedule),
-                title: Text(at > 0 ? fmtMs(at) : (arrive ? tr('Время прибытия') : tr('Время отправления'))),
-                subtitle: Text(tr('по часам телефона')),
+                title: Text(at > 0 ? legTime(at, tz) : (arrive ? tr('Время прибытия') : tr('Время отправления'))),
+                subtitle: Text(tz.known ? trf('по времени поездки ({0})', [tz.name]) : tr('по часам телефона')),
                 onTap: () async {
-                  final v = await pickDateTime(ctx, initial: at);
-                  if (v != null) setS(() => at = v);
+                  // в выборе показываем время поездки; введённое считаем временем поездки
+                  final shown = at > 0 && tz.known ? tz.tripTime(DateTime.fromMillisecondsSinceEpoch(at)) : null;
+                  final init = shown == null ? at : DateTime(shown.year, shown.month, shown.day, shown.hour, shown.minute).millisecondsSinceEpoch;
+                  final v = await pickDateTime(ctx, initial: init);
+                  if (v == null) return;
+                  final w = DateTime.fromMillisecondsSinceEpoch(v);
+                  setS(() => at = tz.known ? tripMoment(tz, DateTime(w.year, w.month, w.day), hhmm(w)) : v);
                 },
               ),
               TextField(controller: note, decoration: InputDecoration(labelText: tr('Примечание'), hintText: tr('С пересадкой в Сантьяго'))),

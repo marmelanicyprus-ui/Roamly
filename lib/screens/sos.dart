@@ -403,12 +403,25 @@ class _SosAlertScreenState extends State<SosAlertScreen> {
   late Map<String, Object?> _sos = widget.sos;
   Timer? _t;
   String _country = 'EU';
+  List<(String, String)> _emergency = []; // экстренные контакты пострадавшего — видны гиду и помощникам (из анкет)
 
   @override
   void initState() {
     super.initState();
     _t = Timer.periodic(const Duration(seconds: 5), (_) => _refresh());
     _refresh();
+    _loadEmergency();
+  }
+
+  Future<void> _loadEmergency() async {
+    try {
+      final s = App.read(context);
+      final memberId = _sos['member_id'] as String? ?? _sos['member'] as String?;
+      if (memberId == null) return;
+      final b = await s.repo.bundle(widget.tripId);
+      final e = (await s.org.emergency(b))[memberId] ?? const [];
+      if (mounted && e.isNotEmpty) setState(() => _emergency = e);
+    } catch (_) {}
   }
 
   @override
@@ -478,6 +491,15 @@ class _SosAlertScreenState extends State<SosAlertScreen> {
                 label: Text(tr('Маршрут к нему')),
                 onPressed: () => showOpenIn(context, lat, lng!, 'SOS: $name'),
               ),
+            for (final e in _emergency) ...[
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white), minimumSize: const Size.fromHeight(50)),
+                icon: const Icon(Icons.emergency_outlined),
+                label: Text(trf('Экстренный контакт: {0}', [e.$2]), overflow: TextOverflow.ellipsis),
+                onPressed: () => launchUrl(Uri.parse('tel:${e.$2.replaceAll(RegExp(r'[^0-9+]'), '')}')),
+              ),
+            ],
             if (memberId != null) ...[
               const SizedBox(height: 10),
               Row(children: [

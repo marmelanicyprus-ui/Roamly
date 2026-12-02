@@ -134,7 +134,7 @@ void main() {
     await a.ingest([call]);
     final msgs = await a.messages(id);
     final line = msgs.firstWhere((m) => m.refId?.contains('r1') ?? false);
-    expect(line.refId, 'callx:r1:0');
+    expect(line.refId, 'callx:r1:0:missed');
     expect(line.text, contains('Пропущенный звонок от Боб'));
     expect(await a.callEnded(id, 'r1'), isTrue);
   });

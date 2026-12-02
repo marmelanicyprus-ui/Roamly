@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:roamly/data.dart';
 import 'package:roamly/money.dart';
-import 'package:roamly/org/funds_ui.dart' show recalcWithout;
 import 'package:roamly/org/org.dart';
 import 'package:roamly/org/plan_import.dart';
 import 'package:roamly/org/tickets_ui.dart' show matchScore, nameVariants, translit;
