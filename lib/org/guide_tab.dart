@@ -12,6 +12,7 @@ import '../i18n.dart';
 import '../screens/plan_tab.dart' show editTripTz;
 import '../screens/trip.dart' show RepoListener, openDirect;
 import '../theme.dart';
+import '../trip_end/trip_end.dart' show confirmFinish;
 import 'alloc_ui.dart';
 import 'common_ui.dart';
 import 'forms_ui.dart';
@@ -279,6 +280,13 @@ class _GuideTabState extends State<GuideTab> with RepoListener<GuideTab> {
       tile(Icons.schedule_outlined, tr('Часовой пояс поездки'), '', () => editTripTz(context, b)),
       sectionTitle(context, tr('Роли')),
       tile(Icons.support_agent, tr('Помощники и передача роли гида'), trf('Гид: {0}', [b.member(r.guide)?.name ?? '—']), _roleSheet),
+      tile(Icons.flag_outlined, tr('Завершить поездку'), tr('Фотокнига, удаление документов у гида'), () async {
+        if (await repo.isFinished(b.trip.id)) {
+          if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Поездка уже завершена'))));
+        } else if (mounted) {
+          confirmFinish(context, b);
+        }
+      }),
     ]);
   }
 

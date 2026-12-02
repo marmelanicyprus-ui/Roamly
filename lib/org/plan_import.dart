@@ -83,7 +83,7 @@ List<DraftDay> parseRoute(String text, DateTime tripStart, DateTime tripEnd) {
       final inRange = !nd.day.isBefore(start.subtract(const Duration(days: 1))) && !nd.day.isAfter(tripEnd.add(const Duration(days: 1)));
       final tm = time.firstMatch(line);
       // «09.10 трансфер» внутри дня, когда 9 октября — не дата поездки, — это время 09:10
-      final asTime = !inRange && a != null && out.isNotEmpty && tm != null && int.parse(tm.group(1)!) < 24 && int.parse(tm.group(2)!) < 60;
+      final asTime = !inRange && a != null && a.group(3) == null && out.isNotEmpty && tm != null && int.parse(tm.group(1)!) < 24 && int.parse(tm.group(2)!) < 60;
       if (!asTime) {
         if (!inRange) nd.outside = true;
         final same = out.where((x) => DateUtils.isSameDay(x.day, nd!.day) && x.outside == nd.outside).firstOrNull;

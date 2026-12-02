@@ -3508,9 +3508,19 @@ class Repo extends ChangeNotifier {
         where: at == null ? "trip_id = ? AND type = 'role'" : "trip_id = ? AND type = 'role' AND ts <= ?",
         whereArgs: [tripId, if (at != null) at],
         orderBy: 'ts ASC, id ASC');
+    final adults = {
+      for (final m in await tx.query('members', columns: ['id', 'is_child'], where: 'trip_id = ?', whereArgs: [tripId]))
+        if (m['is_child'] != 1) m['id'] as String
+    };
     for (final r in rows) {
       final e = SyncEvent.fromRow(r);
-      if (!can(e.device)) continue;
+      if (!can(e.device)) {
+        // «взять роль гида»: взрослый берёт её себе, если помощников нет, а гид сутки не подавал признаков жизни
+        final who = e.data['member'] as String?;
+        final take = e.data['take'] == true && e.data['role'] == 'guide' && assistants.isEmpty && guide != null && who != null &&
+            devOf[who] == e.device && adults.contains(who) && await _guideSilent(tx, tripId, devOf[guide], e.ts);
+        if (!take) continue;
+      }
       final m = e.data['member'] as String?;
       if (m == null) continue;
       switch (e.data['role']) {
@@ -3525,6 +3535,38 @@ class Repo extends ChangeNotifier {
       }
     }
     return Roles(guide, assistants, orgDevice: org, devOf: devOf);
+  }
+
+  /// Гид не писал в журнал за последние [hours] часов до момента [at] (нет телефона у гида — тоже «молчит»).
+  Future<bool> _guideSilent(DatabaseExecutor tx, String tripId, String? guideDevice, int at, {int hours = 24}) async {
+    if (guideDevice == null) return true;
+    final r = await tx.rawQuery("SELECT COUNT(*) AS n FROM events WHERE trip_id = ? AND device = ? AND ts > ? AND ts <= ?",
+        [tripId, guideDevice, at - hours * 3600000, at]);
+    return ((r.first['n'] as int?) ?? 0) == 0;
+  }
+
+  /// Можно ли мне «взять роль гида»: я взрослый, помощников нет, гид молчит больше суток. Нужна строка в «Важном» — её пишет интерфейс.
+  Future<bool> canTakeGuide(String tripId) async {
+    final r = await roles(tripId);
+    final me = (await _db.query('members', where: 'trip_id = ? AND is_me = 1', whereArgs: [tripId])).firstOrNull;
+    if (me == null || me['is_child'] == 1 || r.guide == null || r.assistants.isNotEmpty || r.privilegedDevice(deviceId)) return false;
+    return _guideSilent(_db, tripId, r.devOf[r.guide], DateTime.now().millisecondsSinceEpoch);
+  }
+
+  /// Взять роль гида на себя (см. [canTakeGuide]): запись role с признаком take и строка в «Важном».
+  Future<void> takeGuideRole(String tripId) async {
+    final me = (await _db.query('members', where: 'trip_id = ? AND is_me = 1', whereArgs: [tripId])).firstOrNull;
+    if (me == null) return;
+    await _one(tripId, 'role', {'member': me['id'], 'role': 'guide', 'take': true});
+    await emitEvent(tripId, 'msg', Message(
+      id: newId(),
+      tripId: tripId,
+      authorId: me['id'] as String,
+      kind: MsgKind.system,
+      text: '${me['name']} взял(а) роль гида: прежний гид давно не был в сети',
+      created: DateTime.now(),
+      channel: 1,
+    ).toMap());
   }
 
   /// Я гид или помощник в этой поездке (или поездка ещё без участников — тогда организатор).

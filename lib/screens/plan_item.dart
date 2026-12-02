@@ -36,14 +36,19 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
   Map<String, Map<String, String>> _local = {};
   TripTz _tz = const TripTz();
   Map<String, String> _marks = {};
+  String _guide = '';
+  LatLng? _center; // где открыть карту выбора: рядом с другими точками плана
 
   @override
   Future<void> reload() async {
     final org = App.read(context).org;
     _tz = await org.tripTz(widget.b.trip.id);
     _marks = await org.marks(widget.b.trip.id);
+    _guide = widget.b.member((await org.roles(widget.b.trip.id)).guide)?.name ?? '';
     final all = await repo.plan(widget.b.trip.id);
     final i = all.where((x) => x.id == widget.itemId).firstOrNull;
+    final withPlace = all.where((x) => x.lat != null).firstOrNull;
+    _center = withPlace == null ? null : LatLng(withPlace.lat!, withPlace.lng!);
     final media = <String, Media>{};
     for (final id in i?.files ?? const <String>[]) {
       final m = await repo.media(id);
@@ -122,7 +127,7 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
     if (!mounted || v == null) return;
     if (v == 'map') {
       final pnt = await Navigator.push<LatLng>(
-          context, MaterialPageRoute(builder: (_) => MapPickerScreen(initial: i.lat == null ? null : LatLng(i.lat!, i.lng!), title: tr('Место пункта плана'))));
+          context, MaterialPageRoute(builder: (_) => MapPickerScreen(initial: i.lat == null ? null : LatLng(i.lat!, i.lng!), title: tr('Место пункта плана'), center: _center)));
       if (pnt != null) await _save(i.copyWith(lat: pnt.latitude, lng: pnt.longitude), {'lat': pnt.latitude, 'lng': pnt.longitude});
     } else if (v == 'paste') {
       final messenger = ScaffoldMessenger.of(context);
@@ -207,6 +212,11 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
         ],
       ),
       body: ListView(children: [
+        if (ro && _guide.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(trf('План ведёт гид {0}', [_guide]), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+          ),
         ListTile(
           title: Text(i.title, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
           trailing: ro ? null : const Icon(Icons.edit_outlined, size: 20),

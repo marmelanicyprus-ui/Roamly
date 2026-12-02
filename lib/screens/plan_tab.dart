@@ -42,8 +42,7 @@ Future<bool> addPlanDialog(BuildContext context, TripBundle b,
   if (!context.mounted) return false;
   final days = tripDays(b.trip);
   if (days.isEmpty) return false;
-  final now = DateTime.now();
-  final today = DateTime(now.year, now.month, now.day);
+  final today = tz.dayOf(DateTime.now());
   var d = day == null ? days.firstWhere((x) => !x.isBefore(today), orElse: () => days.first) : DateTime(day.year, day.month, day.day);
   if (!days.contains(d)) d = days.first;
   final titleC = TextEditingController(text: title);
@@ -160,6 +159,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
   bool _done = false; // поездка завершена — только чтение
   bool _staff = false; // гид или помощник — правит план
   String _guide = '';
+  bool _canTake = false; // гид молчит больше суток, помощников нет — можно взять роль
 
   @override
   Future<void> reload() async {
@@ -176,6 +176,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
     final tz = await org.tripTz(t);
     final su = {for (final o in await repo.objs(t, kSignup)) '${o.data['plan']}'};
     final r = await org.roles(t);
+    final canTake = !_staffNow(r) && !done && await repo.canTakeGuide(t);
     if (!mounted) return;
     setState(() {
       _items = items;
@@ -192,8 +193,11 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
       // одна проверка прав во всех экранах — по телефону (как Repo.isPrivileged)
       _staff = r.privilegedDevice(repo.deviceId);
       _guide = widget.b.member(r.guide)?.name ?? '';
+      _canTake = canTake;
     });
   }
+
+  bool _staffNow(Roles r) => r.privilegedDevice(repo.deviceId);
 
   List<DateTime> get _days => tripDays(widget.b.trip);
 
@@ -223,7 +227,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
     final items = _items.where((i) => DateUtils.isSameDay(_dayOf(i.when), d)).toList();
     final bookings = _bookings.where((x) => (x.start != null && DateUtils.isSameDay(_dayOf(x.start!), d)) || (x.end != null && DateUtils.isSameDay(_dayOf(x.end!), d))).toList();
     final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
+    final today = _tz.dayOf(now); // «сегодня» — по тому же поясу, что и дни пунктов
     final wx = ((_wx['days'] as Map?) ?? const {})[key];
     final open = DateUtils.isSameDay(d, today) || (today.isBefore(_days.first) && d == _days.first);
     final past = d.isBefore(today);
@@ -350,7 +354,7 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
     final total = mine.length + _own;
     final groupLeft = _pack.where((i) => !i.each && i.takers.isEmpty).length;
     final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
+    final today = _tz.dayOf(now);
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: ListView(padding: const EdgeInsets.only(bottom: 96), children: [
@@ -398,6 +402,31 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
                   ? tr('План ведут гид и помощники. Хотите что-то добавить — предложите пункт.')
                   : trf('План ведёт гид {0}. Хотите что-то добавить — предложите пункт.', [_guide]),
               style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+            ),
+          ),
+        if (_canTake && !_staff)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                icon: const Icon(Icons.flag_outlined, size: 18),
+                label: Text(tr('Гид давно не в сети — взять роль гида')),
+                onPressed: () async {
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: Text(tr('Взять роль гида?')),
+                      content: Text(tr('Вы сможете вести план и ставить точку сбора. В «Важном» все увидят, что роль перешла к вам. Прежний гид вернёт её, когда появится.')),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
+                        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Взять'))),
+                      ],
+                    ),
+                  );
+                  if (ok == true) await repo.takeGuideRole(widget.b.trip.id);
+                },
+              ),
             ),
           ),
         if (_tz.differs())

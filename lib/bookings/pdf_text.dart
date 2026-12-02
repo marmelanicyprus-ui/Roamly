@@ -208,7 +208,7 @@ final _op = RegExp(
   r'|(\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f\s]*>)\s*(?:Tj|\x27|")'
   r'|([-\d.]+)\s+([-\d.]+)\s+T[dD]'
   r'|[-\d.]+\s+[-\d.]+\s+[-\d.]+\s+[-\d.]+\s+[-\d.]+\s+([-\d.]+)\s+Tm'
-  r'|(T\*)|(ET)',
+  r'|(T\*)|(ET)|(BT)',
   dotAll: true,
 );
 
@@ -278,11 +278,27 @@ String _content(String s, Map<String, int> fonts, _CMap? Function(int) cmapOf) {
     return sb.toString();
   }
 
+  var curY = 0.0;
+  var moved = false;
+  // перед показом текста: сдвиг по вертикали — новая строка, по горизонтали — пробел между словами
+  void beforeShow() {
+    if (!moved) return;
+    moved = false;
+    if (lastY != null && (curY - lastY!).abs() > 1) {
+      if (out.isNotEmpty && !out.toString().endsWith('\n')) out.write('\n');
+      needSpace = false;
+    } else {
+      needSpace = true;
+    }
+    lastY = curY;
+  }
+
   for (final m in _op.allMatches(s)) {
     if (m.group(1) != null) {
       final n = fonts[m.group(1)!];
       cm = n == null ? null : cmapOf(n);
     } else if (m.group(2) != null) {
+      beforeShow();
       for (final p in RegExp(r'\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f\s]*>|-?\d+(?:\.\d+)?').allMatches(m.group(2)!)) {
         final t = p.group(0)!;
         if (t.startsWith('(') || t.startsWith('<')) {
@@ -292,24 +308,20 @@ String _content(String s, Map<String, int> fonts, _CMap? Function(int) cmapOf) {
         }
       }
     } else if (m.group(3) != null) {
+      beforeShow();
       put(decode(m.group(3)!));
     } else if (m.group(4) != null) {
-      final ty = double.tryParse(m.group(5)!) ?? 0;
-      if (ty.abs() > 0.5) {
-        out.write('\n');
-      } else {
-        needSpace = true;
-      }
+      curY += double.tryParse(m.group(5)!) ?? 0;
+      moved = true;
     } else if (m.group(6) != null) {
-      final y = double.tryParse(m.group(6)!);
-      if (lastY != null && y != null && (y - lastY).abs() > 1) {
-        out.write('\n');
-      } else {
-        needSpace = true;
-      }
-      lastY = y;
-    } else if (m.group(7) != null || m.group(8) != null) {
-      out.write('\n');
+      curY = double.tryParse(m.group(6)!) ?? curY;
+      moved = true;
+    } else if (m.group(7) != null) {
+      curY -= 12;
+      moved = true;
+    } else if (m.group(9) != null) {
+      curY = 0;
+      moved = true;
     }
   }
   return out.toString();

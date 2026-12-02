@@ -24,6 +24,7 @@ import '../media/media_service.dart';
 import '../media/media_widgets.dart';
 import '../money.dart';
 import '../theme.dart';
+import '../org/todo_bar.dart' show TodoBar;
 import 'add_expense.dart';
 import 'meeting.dart';
 import 'pick_chat.dart';
@@ -864,6 +865,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab>, Automatic
     return Container(
       color: dark ? const Color(0xFF0D1412) : const Color(0xFFEEF2F0),
       child: Column(children: [
+        if (widget.channel == 1 && q.isEmpty) TodoBar(b: widget.b),
         // точка сбора — в одном месте: только во «Важном» (в «Чате» её нет, чтобы не занимать место)
         if (t.meetingText != null && q.isEmpty && widget.channel == 1)
           Material(
