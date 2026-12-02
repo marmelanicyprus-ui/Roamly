@@ -74,6 +74,19 @@ if [ "${ROAMLY_RESET_ADMIN:-}" = "1" ]; then
   umask 077; printf '%s' "$NEWPASS" > data/admin-reset; umask 022
 fi
 
+# Общий Caddy для всех проектов сервера (docs/server-shared.md): сеть web, папка сайтов, проверка и перезагрузка
+docker network inspect web >/dev/null 2>&1 || docker network create web >/dev/null
+mkdir -p /opt/caddy/sites
+cat > /opt/caddy/reload.sh <<'SH'
+#!/usr/bin/env bash
+# Проверить и применить /opt/caddy/sites/*.caddy. При ошибке ничего не меняется — исправьте свой файл.
+set -e
+docker exec caddy caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>/tmp/caddy-validate.log || { cat /tmp/caddy-validate.log; echo "ОШИБКА в /opt/caddy/sites — не применено"; exit 1; }
+docker exec caddy caddy reload --config /etc/caddy/Caddyfile
+echo "Caddy: применено"
+SH
+chmod +x /opt/caddy/reload.sh
+
 echo "-- запускаю (адрес: https://$DOMAIN)"
 docker compose --env-file compose.env up -d --build
 sleep 8

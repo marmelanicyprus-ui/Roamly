@@ -7,15 +7,22 @@ services:
     volumes:
       - ./data:/data
       - ./secrets:/secrets:ro
+  # Общий Caddy всего сервера: другие проекты кладут свой файл в /opt/caddy/sites — см. docs/server-shared.md
   caddy:
     image: caddy:2-alpine
+    container_name: caddy
     restart: unless-stopped
+    networks: [default, web]
     ports: ["80:80", "443:443"]
     environment:
       DOMAIN: ${DOMAIN}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /opt/caddy/sites:/etc/caddy/sites:ro
       - caddy_data:/data
     depends_on: [post]
+networks:
+  web:
+    external: true
 volumes:
   caddy_data:

@@ -10,6 +10,7 @@
 - **Макеты экранов (светлая и тёмная тема, 15 экранов):** https://claude.ai/artifact/DoQpY6ZataGsLm9QGzGcx1
 - **APK для теста (всегда последняя сборка):** https://github.com/marmelanicyprus-ui/Roamly/releases/download/android/roamly.apk
 - **Сервер-«почта»:** RackNerd VPS (2 vCPU, 2.5 ГБ, Страсбург, 33,97 $/год), IP 88.218.76.167, адрес `https://88-218-76-167.sslip.io` (домен roamly.rest куплен 01.12.2026: сайт и приглашения — roamly.rest (GitHub Pages), сервер также на api.roamly.rest). Код — `server/` (Node 22, ws, node:sqlite, Caddy в Docker). Установка/обновление на сервере: `bash <(curl -fsSL https://raw.githubusercontent.com/marmelanicyprus-ui/Roamly/main/server/install.sh)`; ключи LiveKit вводит Александр в консоли, в чат не передаются. Проверка: `/health`. Приложение (с 1.0.4) — `https://api.roamly.rest`.
+- **Сервер общий с проектом Markets** (репозиторий `markets`, `/opt/markets`) [Решено 02.12.2026]: правила — `docs/server-shared.md`. Caddy из нашего compose (контейнер `caddy`, сеть `web`) — общий для всех проектов: чужие сайты подключаются файлами `/opt/caddy/sites/*.caddy` + `/opt/caddy/reload.sh`. Порты 80/443 никому больше не отдавать; в `/opt/markets` не заходить.
 - **LiveKit Cloud:** проект Roamly, регион EU (Frankfurt), `wss://roamly-4v5w8ej5.livekit.cloud`. API Key/Secret — только в `/opt/roamly/server/.env` на сервере.
 - **Загрузка кода в GitHub:** обычный `git push` в `main` (GitHub подключён к Claude 26.11.2026). Токены в чате не использовать.
 - **Список замечаний:** `docs/fixes-0.9.md` — всё сделано в 0.11.0.
