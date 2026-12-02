@@ -293,16 +293,17 @@ class AboutScreen extends StatelessWidget {
         ListTile(
           leading: const Icon(Icons.support_agent),
           title: Text(tr('Написать в поддержку')),
-          subtitle: Text(tr('Скопируем ID телефона и версию — вставьте их в обращение')),
+          subtitle: Text('support@roamly.rest'),
           onTap: () async {
             final messenger = ScaffoldMessenger.of(context);
-            Clipboard.setData(ClipboardData(text: 'Roamly ${s.updater.current.isEmpty ? appVersion : s.updater.current} · ID ${s.repo.deviceId}'));
-            // адреса почты поддержки пока нет — открываем страницу поддержки на сайте
+            final info = 'Roamly ${s.updater.current.isEmpty ? appVersion : s.updater.current} · ID ${s.repo.deviceId}';
+            Clipboard.setData(ClipboardData(text: info));
+            // письмо в поддержку с версией и ID телефона; нет почтовой программы — данные остаются в буфере
             var ok = false;
             try {
-              ok = await launchUrl(Uri.parse('https://roamly.rest/#support'), mode: LaunchMode.externalApplication);
+              ok = await launchUrl(Uri(scheme: 'mailto', path: 'support@roamly.rest', query: 'subject=${Uri.encodeComponent('Roamly Rest')}&body=${Uri.encodeComponent('\n\n$info')}'));
             } catch (_) {}
-            messenger.showSnackBar(SnackBar(content: Text(ok ? tr('Скопировано — вставьте в обращение') : tr('Скопировано'))));
+            messenger.showSnackBar(SnackBar(content: Text(ok ? tr('Откроется письмо на support@roamly.rest') : tr('Скопировано — напишите на support@roamly.rest'))));
           },
         ),
         const Divider(),
