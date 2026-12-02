@@ -276,6 +276,7 @@ class DocsService extends ChangeNotifier {
   final Future<Directory> Function() _baseDir;
   final Future<void> Function(String tripId, String title, String body) _notify;
   Timer? _timer, _queueTimer;
+  final _shareLock = _Lock(), _guideLock = _Lock();
   bool _hasQueue = true; // уточняется при первой проверке
 
   // x-dev — владелец копии: по нему сервер понимает, что получатель скачал, и удаляет её
@@ -535,22 +536,24 @@ class DocsService extends ChangeNotifier {
     if (me == null) throw const DocsError('notMember');
     if (await repo.isFinished(b.trip.id)) throw const DocsError('finished');
     final forM = b.member(forMemberId) ?? me;
-    final shared = await sharedIn(b.trip.id);
-    for (final d in docs) {
-      final k = shareKey(d.id, forM.id, me.id);
-      final old = shared[k];
-      if (old != null) await _revokeAll(b.trip.id, old);
-      shared[k] = {
-        'doc': d.id,
-        'for': forM.id,
-        'forName': forM.name,
-        'name': d.name,
-        'sig': d.signature,
-        'ts': DateTime.now().millisecondsSinceEpoch,
-        'all': <String, String>{},
-      };
-    }
-    await _setShared(b.trip.id, shared);
+    await _shareLock.run(() async {
+      final shared = await sharedIn(b.trip.id);
+      for (final d in docs) {
+        final k = shareKey(d.id, forM.id, me.id);
+        final old = shared[k];
+        if (old != null) await _revokeAll(b.trip.id, old);
+        shared[k] = {
+          'doc': d.id,
+          'for': forM.id,
+          'forName': forM.name,
+          'name': d.name,
+          'sig': d.signature,
+          'ts': DateTime.now().millisecondsSinceEpoch,
+          'all': <String, String>{},
+        };
+      }
+      await _setShared(b.trip.id, shared);
+    });
     _hasQueue = true;
     await pump(b.trip.id);
     // итог — по всем отправленным сейчас документам
@@ -567,22 +570,25 @@ class DocsService extends ChangeNotifier {
 
   /// Отправить заново (документ изменили или получатель потерял копию).
   Future<void> resend(String tripId, String key) async {
-    final shared = await sharedIn(tripId);
-    final s = shared[key];
-    if (s == null) return;
-    await _revokeAll(tripId, s);
-    final d = await byId('${s['doc'] ?? key}');
-    if (d == null) {
-      shared.remove(key);
-    } else {
-      s
-        ..['all'] = <String, String>{}
-        ..['name'] = d.name
-        ..['sig'] = d.signature
-        ..remove('err')
-        ..remove('share');
-    }
-    await _setShared(tripId, shared);
+    final d0 = await byId(key) ?? await byId(key.split('@').first);
+    await _shareLock.run(() async {
+      final shared = await sharedIn(tripId);
+      final s = shared[key];
+      if (s == null) return;
+      await _revokeAll(tripId, s);
+      final d = await byId('${s['doc'] ?? key}') ?? d0;
+      if (d == null) {
+        shared.remove(key);
+      } else {
+        s
+          ..['all'] = <String, String>{}
+          ..['name'] = d.name
+          ..['sig'] = d.signature
+          ..remove('err')
+          ..remove('share');
+      }
+      await _setShared(tripId, shared);
+    });
     _hasQueue = true;
     await pump(tripId);
   }
@@ -605,13 +611,13 @@ class DocsService extends ChangeNotifier {
   Future<void> _emitUnshare(String tripId, String toId, String shareId) => repo.emitEvent(tripId, 'doc.unshare', {'to': toId, 'share': shareId});
 
   /// Отозвать документ у гида и помощников: удалится у них, как только запись дойдёт.
-  Future<void> unshare(String tripId, String key) async {
-    final shared = await sharedIn(tripId);
-    final s = shared.remove(key);
-    if (s == null) return;
-    await _revokeAll(tripId, s);
-    await _setShared(tripId, shared);
-  }
+  Future<void> unshare(String tripId, String key) => _shareLock.run(() async {
+        final shared = await sharedIn(tripId);
+        final s = shared.remove(key);
+        if (s == null) return;
+        await _revokeAll(tripId, s);
+        await _setShared(tripId, shared);
+      });
 
   final _pumping = <String, Future<void>>{};
 
@@ -642,7 +648,9 @@ class DocsService extends ChangeNotifier {
   Future<void> pump(String tripId) {
     final running = _pumping[tripId];
     if (running != null) return running.then((_) => _pump(tripId));
-    final f = _pump(tripId).whenComplete(() => _pumping.remove(tripId));
+    final f = _pump(tripId).whenComplete(() {
+      _pumping.remove(tripId); // не возвращать значение: remove отдаёт сам Future — получится ожидание самого себя
+    });
     _pumping[tripId] = f;
     return f;
   }
@@ -650,51 +658,62 @@ class DocsService extends ChangeNotifier {
   Future<void> _pump(String tripId) async {
     try {
       if (await repo.isFinished(tripId)) return;
-      final shared = await sharedIn(tripId);
-      if (shared.isEmpty) return;
       final b = await repo.bundle(tripId);
       final me = b.me;
       if (me == null) return;
       final staff = await staffOf(b);
       final staffIds = {for (final m in staff) m.id};
       final docs = {for (final d in await list()) d.id: d};
-      var changed = false;
-      for (final k in shared.keys.toList()) {
-        final s = shared[k]!;
-        final all = Map<String, String>.from((s['all'] as Map?) ?? const {});
-        // до 1.1: {share, to?} без all
-        if (s['all'] == null && s['share'] is String) {
-          final g = b.member((await repo.roles(tripId)).guide);
-          if (g != null && !g.isMe) all[g.id] = s['share'] as String;
-        }
-        // сняли с роли (или вышел) — отозвать у него
-        for (final rid in all.keys.toList()) {
-          if (!staffIds.contains(rid)) {
-            await _emitUnshare(tripId, rid, all.remove(rid)!);
+      // 1) быстро и под замком: отозвать у снятых с роли, убрать удалённые документы, составить список «что отправить»
+      final jobs = await _shareLock.run(() async {
+        final shared = await sharedIn(tripId);
+        final out = <(String, Map, List<Member>)>[];
+        if (shared.isEmpty) return out;
+        var changed = false;
+        for (final k in shared.keys.toList()) {
+          final s = shared[k]!;
+          final all = Map<String, String>.from((s['all'] as Map?) ?? const {});
+          // до 1.1: {share, to?} без all
+          if (s['all'] == null && s['share'] is String) {
+            final g = b.member((await repo.roles(tripId)).guide);
+            if (g != null && !g.isMe) all[g.id] = s['share'] as String;
+          }
+          // сняли с роли (или вышел) — отозвать у него
+          for (final rid in all.keys.toList()) {
+            if (!staffIds.contains(rid)) {
+              await _emitUnshare(tripId, rid, all.remove(rid)!);
+              changed = true;
+            }
+          }
+          s['all'] = all;
+          final d = docs['${s['doc'] ?? k}'];
+          if (d == null || !File(d.path).existsSync()) {
+            // документ удалили с телефона — отзываем везде
+            for (final e in all.entries) {
+              await _emitUnshare(tripId, e.key, e.value);
+            }
+            shared.remove(k);
             changed = true;
+            continue;
           }
-        }
-        s['all'] = all;
-        final d = docs['${s['doc'] ?? k}'];
-        if (d == null || !File(d.path).existsSync()) {
-          // документ удалили с телефона — отзываем везде
-          for (final e in all.entries) {
-            await _emitUnshare(tripId, e.key, e.value);
+          final todo = staff.where((m) => !all.containsKey(m.id)).toList();
+          if (todo.isEmpty) {
+            if (s.remove('err') != null) changed = true;
+            continue;
           }
-          shared.remove(k);
-          changed = true;
-          continue;
+          if (todo.every((m) => m.pub == null) || !serverOn()) continue; // ждём ключ или связь
+          out.add((k, Map.of(s), todo.where((m) => m.pub != null).toList()));
         }
-        final todo = staff.where((m) => !all.containsKey(m.id)).toList();
-        if (todo.isEmpty) {
-          if (s.remove('err') != null) changed = true;
-          continue;
-        }
-        if (todo.every((m) => m.pub == null) || !serverOn()) continue; // ждём ключ или связь
+        if (changed) await _setShared(tripId, shared);
+        return out;
+      });
+      // 2) отправка: каждая учитывается сразу, как ушла (оборвётся на следующей — эта уже учтена и её можно отозвать)
+      for (final (k, s, todo) in jobs) {
+        final d = docs['${s['doc'] ?? k}']!;
         final forId = '${s['for'] ?? me.id}';
         final forName = '${s['forName'] ?? b.member(forId)?.name ?? me.name}';
         Uint8List? plain;
-        for (final m in todo.where((m) => m.pub != null)) {
+        for (final m in todo) {
           plain ??= await File(d.path).readAsBytes();
           final shareId = 'doc-${newId()}';
           final key = Uint8List.fromList(List.generate(32, (_) => Random.secure().nextInt(256)));
@@ -704,14 +723,12 @@ class DocsService extends ChangeNotifier {
             code = await _put(NearbySync.tripHash(tripId), shareId, enc);
           } catch (e) {
             debugPrint('docs: отправка: $e');
-            s['err'] = 'net';
-            changed = true;
+            await _record(tripId, k, err: 'net');
             break;
           }
           TrafficMeter.add(enc.length);
           if (code != 200) {
-            s['err'] = code == 413 ? 'big' : 'srv$code';
-            changed = true;
+            await _record(tripId, k, err: code == 413 ? 'big' : 'srv$code');
             break;
           }
           final sealed = await direct.sealFor(
@@ -732,19 +749,35 @@ class DocsService extends ChangeNotifier {
             })),
           );
           await repo.emitEvent(tripId, 'doc.share', {'to': m.id, ...sealed});
-          all[m.id] = shareId;
-          s['share'] ??= shareId;
-          s.remove('err');
-          // сохраняем сразу: оборвётся на следующем — этот уже учтён и его можно отозвать
-          shared[k] = s;
-          await _setShared(tripId, shared);
+          await _record(tripId, k, to: m.id, shareId: shareId);
         }
       }
-      if (changed) await _setShared(tripId, shared);
     } catch (e) {
       debugPrint('docs: очередь $tripId: $e');
     }
   }
+
+  /// Записать результат отправки (под замком, по свежему состоянию): получатель получил копию / ошибка.
+  Future<void> _record(String tripId, String k, {String? to, String? shareId, String? err}) => _shareLock.run(() async {
+        final shared = await sharedIn(tripId);
+        final s = shared[k];
+        if (s == null) {
+          // пока грузили, документ отозвали — копия уже ушла, отзываем и её
+          if (to != null && shareId != null) await _emitUnshare(tripId, to, shareId);
+          return;
+        }
+        if (to != null && shareId != null) {
+          final all = Map<String, String>.from((s['all'] as Map?) ?? const {});
+          all[to] = shareId;
+          s
+            ..['all'] = all
+            ..['share'] ??= shareId
+            ..remove('err');
+        } else if (err != null) {
+          s['err'] = err;
+        }
+        await _setShared(tripId, shared);
+      });
 
   /// Состояние отправленного в поездке — для экрана участника.
   Future<List<DocShareStatus>> statusIn(TripBundle b) async {
@@ -898,23 +931,27 @@ class DocsService extends ChangeNotifier {
       if (await repo.isFinished(e.tripId)) return;
       final j = jsonDecode(utf8.decode(await direct.openSealed(e.data['eph'] as String, e.data['box'] as String))) as Map;
       final d = GuideDoc.fromJson({...j, 'ts': e.ts});
-      final l = await guideDocs(e.tripId);
-      if (l.any((x) => x.share == d.share)) return;
       // уже отозван (запись «отозвать» пришла раньше)?
       final un = await repo.eventsOfType(e.tripId, 'doc.unshare');
       if (un.any((u) => u.data['share'] == d.share)) return;
-      // новая копия того же документа — заменяет старую
-      final keep = <GuideDoc>[];
       var replaced = false;
-      for (final x in l) {
-        if (d.doc.isNotEmpty && x.doc == d.doc && x.by == d.by) {
-          await _deleteFile(x.path);
-          replaced = true;
-        } else {
-          keep.add(x);
+      final added = await _guideLock.run(() async {
+        final l = await guideDocs(e.tripId);
+        if (l.any((x) => x.share == d.share)) return false;
+        // новая копия того же документа — заменяет старую
+        final keep = <GuideDoc>[];
+        for (final x in l) {
+          if (d.doc.isNotEmpty && x.doc == d.doc && x.by == d.by) {
+            await _deleteFile(x.path);
+            replaced = true;
+          } else {
+            keep.add(x);
+          }
         }
-      }
-      await _setGuideDocs(e.tripId, [...keep, d]);
+        await _setGuideDocs(e.tripId, [...keep, d]);
+        return true;
+      });
+      if (!added) return;
       unawaited(_notify(e.tripId, tr('Документы для гида'),
           replaced ? trf('{0} обновил(а) «{1}»', [d.byName, d.name]) : trf('{0} прислал(а) «{1}»', [d.fromName == d.byName ? d.byName : '${d.byName} → ${d.fromName}', d.name])).catchError((_) {}));
       unawaited(_download(e.tripId, d));
@@ -932,11 +969,13 @@ class DocsService extends ChangeNotifier {
         body = await _get(hash, d.share);
       } on DocGone {
         // сервер уже не хранит (прошло 10 дней) — попросить отправителя прислать заново
-        final l = await guideDocs(tripId);
-        for (final x in l) {
-          if (x.share == d.share) x.lost = true;
-        }
-        await _setGuideDocs(tripId, l);
+        await _guideLock.run(() async {
+          final l = await guideDocs(tripId);
+          for (final x in l) {
+            if (x.share == d.share) x.lost = true;
+          }
+          await _setGuideDocs(tripId, l);
+        });
         await repo.emitEvent(tripId, 'doc.lost', {'to': d.by, 'share': d.share});
         return;
       }
@@ -946,15 +985,19 @@ class DocsService extends ChangeNotifier {
       final ext = d.mime == 'application/pdf' ? '.pdf' : (d.isImage ? (_ext(d.name).isNotEmpty ? _ext(d.name) : '.jpg') : _ext(d.name));
       final path = p.join((await _dir('guide/$tripId')).path, '${d.share}$ext');
       await File(path).writeAsBytes(plain);
-      final l = await guideDocs(tripId);
-      if (!l.any((x) => x.share == d.share)) {
+      final kept = await _guideLock.run(() async {
+        final l = await guideDocs(tripId);
+        if (!l.any((x) => x.share == d.share)) return false;
+        for (final x in l) {
+          if (x.share == d.share) x.path = path;
+        }
+        await _setGuideDocs(tripId, l);
+        return true;
+      });
+      if (!kept) {
         await _deleteFile(path); // пока качали — отозвали
         return;
       }
-      for (final x in l) {
-        if (x.share == d.share) x.path = path;
-      }
-      await _setGuideDocs(tripId, l);
       // сервер удалит копию сразу (ТЗ 6.13)
       await _have(hash, d.share);
     } catch (err) {
@@ -974,17 +1017,22 @@ class DocsService extends ChangeNotifier {
     try {
       final share = e.data['share'] as String?;
       if (share == null || e.data['to'] != await _myId(e.tripId)) return;
-      final shared = await sharedIn(e.tripId);
-      for (final s in shared.values) {
-        final all = Map<String, String>.from((s['all'] as Map?) ?? const {});
-        final who = all.entries.where((x) => x.value == share).firstOrNull?.key;
-        if (who == null) continue;
-        all.remove(who);
-        s['all'] = all;
-        await _setShared(e.tripId, shared);
+      final found = await _shareLock.run(() async {
+        final shared = await sharedIn(e.tripId);
+        for (final s in shared.values) {
+          final all = Map<String, String>.from((s['all'] as Map?) ?? const {});
+          final who = all.entries.where((x) => x.value == share).firstOrNull?.key;
+          if (who == null) continue;
+          all.remove(who);
+          s['all'] = all;
+          await _setShared(e.tripId, shared);
+          return true;
+        }
+        return false;
+      });
+      if (found) {
         _hasQueue = true;
         await pump(e.tripId);
-        return;
       }
     } catch (err) {
       debugPrint('docs: lost $err');
@@ -993,38 +1041,44 @@ class DocsService extends ChangeNotifier {
 
   Future<void> _drop(String tripId, String? to, String? share) async {
     if (share == null) return;
-    final l = await guideDocs(tripId);
-    final keep = <GuideDoc>[];
-    for (final d in l) {
-      if (d.share == share) {
-        await _deleteFile(d.path);
-      } else {
-        keep.add(d);
+    await _guideLock.run(() async {
+      final l = await guideDocs(tripId);
+      final keep = <GuideDoc>[];
+      for (final d in l) {
+        if (d.share == share) {
+          await _deleteFile(d.path);
+        } else {
+          keep.add(d);
+        }
       }
-    }
-    if (keep.length != l.length) await _setGuideDocs(tripId, keep);
+      if (keep.length != l.length) await _setGuideDocs(tripId, keep);
+    });
   }
 
   Future<void> _dropFrom(String tripId, String? member) async {
     if (member == null) return;
-    final l = await guideDocs(tripId);
-    if (!l.any((d) => d.from == member || d.by == member)) return;
-    for (final d in l.where((d) => d.from == member || d.by == member)) {
-      await _deleteFile(d.path);
-    }
-    await _setGuideDocs(tripId, [for (final d in l) if (d.from != member && d.by != member) d]);
+    await _guideLock.run(() async {
+      final l = await guideDocs(tripId);
+      if (!l.any((d) => d.from == member || d.by == member)) return;
+      for (final d in l.where((d) => d.from == member || d.by == member)) {
+        await _deleteFile(d.path);
+      }
+      await _setGuideDocs(tripId, [for (final d in l) if (d.from != member && d.by != member) d]);
+    });
   }
 
   /// Меня сняли с роли гида или помощника — чужие документы удаляются сразу (не ждём отзыва).
   Future<void> _roleChanged(String tripId) async {
     try {
-      final l = await guideDocs(tripId);
-      if (l.isEmpty) return;
       if (await repo.isPrivileged(tripId)) return;
-      for (final d in l) {
-        await _deleteFile(d.path);
-      }
-      await _setGuideDocs(tripId, []);
+      await _guideLock.run(() async {
+        final l = await guideDocs(tripId);
+        if (l.isEmpty) return;
+        for (final d in l) {
+          await _deleteFile(d.path);
+        }
+        await _setGuideDocs(tripId, []);
+      });
     } catch (e) {
       debugPrint('docs: роль $e');
     }
@@ -1081,10 +1135,12 @@ class DocsService extends ChangeNotifier {
         final finished = await repo.isFinished(id);
         if (l.isNotEmpty) {
           if (finished) {
-            for (final d in l) {
-              await _deleteFile(d.path);
-            }
-            await _setGuideDocs(id, []);
+            await _guideLock.run(() async {
+              for (final d in await guideDocs(id)) {
+                await _deleteFile(d.path);
+              }
+              await _setGuideDocs(id, []);
+            });
           } else {
             for (final d in l.where((d) => d.path == null)) {
               await _download(id, d);
@@ -1101,7 +1157,7 @@ class DocsService extends ChangeNotifier {
                 for (final s in ((v['all'] as Map?) ?? const {}).values) '$s': v['name'],
               },
             });
-            await _setShared(id, {});
+            await _shareLock.run(() => _setShared(id, {}));
           }
         }
       }
@@ -1118,6 +1174,24 @@ class DocsService extends ChangeNotifier {
     repo.ingestListeners.remove(_onIngested);
     repo.memberKeyListeners.remove(_onKey);
     super.dispose();
+  }
+}
+
+/// Очередь операций: записи в kv читаются и пишутся целиком, поэтому одновременные изменения нельзя смешивать.
+class _Lock {
+  Future<void> _tail = Future.value();
+  Future<T> run<T>(Future<T> Function() f) {
+    final c = Completer<T>();
+    final prev = _tail;
+    _tail = c.future.then((_) {}, onError: (_) {});
+    prev.then((_) async {
+      try {
+        c.complete(await f());
+      } catch (e, st) {
+        c.completeError(e, st);
+      }
+    });
+    return c.future;
   }
 }
 

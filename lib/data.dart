@@ -1875,7 +1875,7 @@ class Repo extends ChangeNotifier {
           'UPDATE receipts SET member_id = ?, delivered = MAX(delivered, ?), read = MAX(read, ?) WHERE trip_id = ? AND device = ?',
           [d['member'], (d['d'] as num?)?.toInt() ?? 0, (d['r'] as num?)?.toInt() ?? 0, e.tripId, e.device],
         );
-      case 'loc.ask' || 'dm' || 'invite.no' || 'doc.share' || 'doc.unshare' || 'doc.seen':
+      case 'loc.ask' || 'dm' || 'invite.no' || 'doc.share' || 'doc.unshare' || 'doc.seen' || 'doc.lost':
         break; // обрабатывают сервисы (LocationService, DirectService, DocsService)
       case 'meeting':
         // точку сбора ставит гид или помощник; побеждает самая поздняя; «снять» — та же запись с clear

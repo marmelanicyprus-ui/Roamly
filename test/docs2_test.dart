@@ -55,7 +55,15 @@ Future<Phone> phone(Net net) async {
   return Phone(repo, direct, docs, dir);
 }
 
-Future<void> settle() => Future.delayed(const Duration(milliseconds: 400));
+Future<void> settle() => Future.delayed(const Duration(milliseconds: 800));
+
+/// Ждать условие (приём и скачивание идут в фоне).
+Future<void> until(Future<bool> Function() cond) async {
+  for (var i = 0; i < 100; i++) {
+    if (await cond()) return;
+    await Future.delayed(const Duration(milliseconds: 100));
+  }
+}
 
 Future<File> file(Phone p, String name) async {
   final f = File('${p.dir.path}/$name.jpg');
@@ -130,7 +138,7 @@ void main() {
     expect(st.waiting, isEmpty);
     // гид получает и скачивает
     await sync(t.id, [t.g.repo, t.u.repo]);
-    await settle();
+    await until(() async => t.net.blobs.isEmpty && (await t.g.docs.guideDocs(t.id)).any((d) => d.path != null));
     expect((await t.g.docs.receivedBy(t.id))[t.mu.id], 1);
     final gd = (await t.g.docs.guideDocs(t.id)).single;
     expect(gd.path, isNotNull);
@@ -189,7 +197,7 @@ void main() {
     final b = await t.u.repo.bundle(t.id);
     await t.u.docs.share(b, [d, d2]);
     await sync(t.id, [t.g.repo, t.u.repo]);
-    await settle();
+    await until(() async => (await t.g.docs.guideDocs(t.id)).length == 2 && (await t.g.docs.guideDocs(t.id)).every((d) => d.path != null));
     expect((await t.g.docs.guideDocs(t.id)).length, 2);
     final path = (await t.g.docs.guideDocs(t.id)).first.path!;
     await t.u.docs.unshare(t.id, d.id);
