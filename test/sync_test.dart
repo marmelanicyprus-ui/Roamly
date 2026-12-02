@@ -152,9 +152,9 @@ void main() {
     expect((await a.bundle(id)).trip.meetingText, 'Кафе');
     // все на месте — точка пропала
     final key = '1.0,2.0,18:00';
-    for (final m in [me, bob]) {
-      await a.ingest([SyncEvent(newId(), id, 'dev-${m.id}', 1, now.millisecondsSinceEpoch, 'arrived', {'member': m.id, 'key': key, 'name': m.name})]);
-    }
+    // «на месте» отмечает сам участник со своего телефона (1.2: за другого — не принимается)
+    await a.emitEvent(id, 'arrived', {'member': me.id, 'key': key, 'name': me.name});
+    await a.ingest([SyncEvent(newId(), id, 'dev-bob', 1, now.millisecondsSinceEpoch, 'arrived', {'member': bob.id, 'key': key, 'name': bob.name})]);
     expect((await a.bundle(id)).trip.meetingText, isNull);
     // срок вышел
     b = await a.bundle(id);
@@ -214,12 +214,19 @@ void main() {
     expect(await b.activeSos(tripId: id), isEmpty);
     await a.ingest([end]);
     expect(await a.activeSos(tripId: id), isEmpty);
-    // аватарка
+    // аватарка (личный чат: ставит любой из двоих; в поездке — гид)
+    final dm = newId();
+    final wd = Wallet(id: newId(), tripId: dm, name: 'w');
+    await a.createTrip(Trip(id: dm, name: 'Боб', type: TripType.hike, start: DateTime.now(), end: DateTime.now(), created: DateTime.now(), kind: 1), [wd],
+        [Member(id: newId(), tripId: dm, name: 'Аня', isChild: false, walletId: wd.id, isMe: true, device: a.deviceId)]);
     await a.ingest([
-      SyncEvent(newId(), id, 'dev-b', 3, now + 5000, 'trip.avatar', {'img': 'NEW', 'name': 'Боб'}),
-      SyncEvent(newId(), id, 'dev-c', 1, now + 2000, 'trip.avatar', {'img': 'OLD', 'name': 'Кира'}),
+      SyncEvent(newId(), dm, 'dev-b', 3, now + 5000, 'trip.avatar', {'img': 'NEW', 'name': 'Боб'}),
+      SyncEvent(newId(), dm, 'dev-c', 1, now + 2000, 'trip.avatar', {'img': 'OLD', 'name': 'Кира'}),
     ]);
-    expect((await a.bundle(id)).trip.avatar, 'NEW');
+    expect((await a.bundle(dm)).trip.avatar, 'NEW');
+    // в поездке чужой (не гид) фото чата не сменит
+    await a.ingest([SyncEvent(newId(), id, 'dev-b', 4, now + 6000, 'trip.avatar', {'img': 'BAD', 'name': 'Боб'})]);
+    expect((await a.bundle(id)).trip.avatar, isNull);
     await a.setMyTripAvatar(id, 'MINE');
     expect((await a.bundle(id)).trip.avatar, 'MINE');
   });

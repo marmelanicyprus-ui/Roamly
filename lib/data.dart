@@ -10,6 +10,7 @@ import 'package:crypto/crypto.dart' as hash;
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
@@ -856,10 +857,35 @@ class SyncEvent {
 }
 
 /// Id телефона, выведенный из его ключа подписи (телефоны с 1.2): чужой id со своим ключом не подделать.
+/// Вид как у UUID, но третья группа начинается с «e» (у UUID v4 старых телефонов там «4») — так их отличают.
 /// Тот же расчёт — на сервере (server/index.mjs: devFromPk).
 String deviceIdFromKey(String pkB64) {
   final h = hash.sha256.convert(utf8.encode('roamly-dev:$pkB64')).toString();
-  return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20, 32)}';
+  return '${h.substring(0, 8)}-${h.substring(8, 12)}-e${h.substring(13, 16)}-${h.substring(16, 20)}-${h.substring(20, 32)}';
+}
+
+/// Id телефона выведен из ключа (телефон 1.2+): такой телефон всегда подписывает свои записи.
+bool isKeyDerivedId(String device) => device.length == 36 && device[14] == 'e' && device[8] == '-';
+
+/// Запись не применилась (ошибка) — пачка повторяется по одной записи.
+class _ApplyFailed implements Exception {
+  _ApplyFailed(this.err);
+  final Object err;
+}
+
+/// Проверка подписей пачки (в фоновом потоке): [id, байты, подпись, ключ] → id → верна ли.
+Future<Map<String, bool>> _verifyBatch(List<List<Object>> jobs) async {
+  final ed = Ed25519();
+  final out = <String, bool>{};
+  for (final j in jobs) {
+    try {
+      out[j[0] as String] = await ed.verify(j[1] as List<int>,
+          signature: Signature(j[2] as List<int>, publicKey: SimplePublicKey(j[3] as List<int>, type: KeyPairType.ed25519)));
+    } catch (_) {
+      out[j[0] as String] = false;
+    }
+  }
+  return out;
 }
 
 /// Хеш поездки (так её знают сервер и соседи рядом) — тот же, что NearbySync.tripHash.
@@ -1238,12 +1264,21 @@ class Repo extends ChangeNotifier {
 
   // ---------- журнал ----------
 
-  /// Создаёт запись на этом телефоне и применяет её.
+  /// Создаёт запись на этом телефоне (подписанную) и применяет её.
   Future<SyncEvent> _emit(DatabaseExecutor tx, String tripId, String type, Map<String, dynamic> data) async {
     _seq++;
-    final e = SyncEvent(newId(), tripId, deviceId, _seq, DateTime.now().millisecondsSinceEpoch, type, data);
+    final d = Map<String, dynamic>.of(data)
+      ..remove('_g')
+      ..remove('_k');
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    final id = newId();
+    final unsigned = SyncEvent(id, tripId, deviceId, _seq, ts, type, d);
+    d['_g'] = await sign(unsigned.signedBytes());
+    d['_k'] = signPub;
+    final e = SyncEvent(id, tripId, deviceId, _seq, ts, type, d);
     await tx.insert('events', e.toRow());
-    await _apply(tx, e);
+    await _applyMark(tx, e);
+    if (const {'role', 'member', 'ident', 'trip.finish'}.contains(type) || _createsObject(e)) await _rerunPending(tx, tripId);
     return e;
   }
 
@@ -1252,42 +1287,267 @@ class Repo extends ChangeNotifier {
     for (final l in List.of(localEventListeners)) {
       l(list);
     }
+    _fireKeyEvents();
   }
 
   /// Записи, пришедшие с другого телефона. Возвращает те, которых здесь ещё не было.
+  ///
+  /// Подписанные записи проверяются (ключ телефона закрепляется при первой встрече; у телефонов с 1.2 id выведен
+  /// из ключа). Неподписанные (телефоны 1.0–1.1) принимаются по старым правилам, пока телефон-автор сам не начал
+  /// подписывать. Каждая запись применяется целиком или не применяется вовсе: при ошибке пачка повторяется
+  /// по одной записи, а сломанная запись сохраняется с пометкой «ошибка» (повторится после обновления).
   Future<List<SyncEvent>> ingest(List<SyncEvent> events, {bool fromServer = false}) async {
-    final fresh = <SyncEvent>[];
     final known = (await tripIds()).toSet();
-    await _db.transaction((tx) async {
-      for (final e in events) {
-        if (!known.contains(e.tripId)) continue;
-        final row = e.toRow();
-        if (fromServer) row['sent'] = 1;
-        final n = await tx.insert('events', row, conflictAlgorithm: ConflictAlgorithm.ignore);
-        if (n == 0) {
-          if (fromServer) await tx.update('events', {'sent': 1}, where: 'id = ?', whereArgs: [e.id]);
-          continue; // уже есть
+    final cand = <SyncEvent>[];
+    final seen = <String>{};
+    for (final e in events) {
+      if (known.contains(e.tripId) && seen.add(e.id)) cand.add(e);
+    }
+    if (cand.isEmpty) return const [];
+    // уже есть — только отметить «на сервере»
+    final have = <String>{};
+    for (var i = 0; i < cand.length; i += 400) {
+      final ids = [for (final e in cand.skip(i).take(400)) e.id];
+      final r = await _db.query('events', columns: ['id'], where: 'id IN (${List.filled(ids.length, '?').join(',')})', whereArgs: ids);
+      have.addAll(r.map((x) => x['id'] as String));
+    }
+    if (fromServer && have.isNotEmpty) await markSent(have.toList());
+    final todo = cand.where((e) => !have.contains(e.id)).toList();
+    if (todo.isEmpty) return const [];
+    final valid = await _verifyAll(todo);
+    final fresh = <SyncEvent>[];
+    try {
+      await _db.transaction((tx) async {
+        final touched = <String>{};
+        for (final e in todo) {
+          if (await _ingestOne(tx, e, valid[e.id], fromServer, strict: true)) {
+            fresh.add(e);
+            touched.add(e.tripId);
+          }
         }
+        for (final t in touched) {
+          await _rerunPending(tx, t);
+        }
+      });
+    } on _ApplyFailed {
+      // одна из записей не применилась — по одной, чтобы остальные не пострадали
+      fresh.clear();
+      _keyEvents.clear();
+      for (final e in todo) {
         try {
-          await _apply(tx, e);
-        } catch (err) {
-          debugPrint('sync: не удалось применить ${e.type}: $err');
+          final ok = await _db.transaction((tx) async {
+            final ok = await _ingestOne(tx, e, valid[e.id], fromServer, strict: true);
+            if (ok) await _rerunPending(tx, e.tripId);
+            return ok;
+          });
+          if (ok) fresh.add(e);
+        } on _ApplyFailed catch (f) {
+          debugPrint('sync: не удалось применить ${e.type}: ${f.err}');
+          // сохранить без применения: не просить её снова, повторить после обновления
+          await _db.insert('events', {...e.toRow(), 'st': EvSt.failed, if (fromServer) 'sent': 1}, conflictAlgorithm: ConflictAlgorithm.ignore);
+          fresh.add(e);
         }
-        fresh.add(e);
       }
-    });
+    }
     if (fresh.isNotEmpty) {
       notifyListeners();
       for (final l in List.of(ingestListeners)) {
         l(fresh);
       }
     }
+    _fireKeyEvents();
     return fresh;
+  }
+
+  /// Принять одну чужую запись: проверка подписи/ключа, вставка в журнал, применение. false — отвергнута.
+  Future<bool> _ingestOne(DatabaseExecutor tx, SyncEvent e, bool? valid, bool fromServer, {required bool strict}) async {
+    if (!await _acceptKey(tx, e, valid)) {
+      debugPrint('sync: отвергнута запись ${e.type} от ${e.device} (подпись)');
+      return false;
+    }
+    final row = e.toRow();
+    if (fromServer) row['sent'] = 1;
+    if (await tx.insert('events', row, conflictAlgorithm: ConflictAlgorithm.ignore) == 0) return false;
+    try {
+      await _applyMark(tx, e);
+    } catch (err) {
+      if (strict) throw _ApplyFailed(err);
+      rethrow;
+    }
+    return true;
+  }
+
+  /// Подписи пачки: id → true (верна), false (неверна), null (не подписана). Много записей — в фоновом потоке.
+  Future<Map<String, bool?>> _verifyAll(List<SyncEvent> list) async {
+    final jobs = <List<Object>>[];
+    final out = <String, bool?>{};
+    for (final e in list) {
+      final s = e.sig, k = e.pk;
+      if (s == null || k == null) {
+        out[e.id] = null;
+        continue;
+      }
+      try {
+        jobs.add([e.id, e.signedBytes(), base64Decode(s), base64Decode(k)]);
+      } catch (_) {
+        out[e.id] = false;
+      }
+    }
+    if (jobs.isEmpty) return out;
+    final res = jobs.length > 16 ? await compute(_verifyBatch, jobs) : await _verifyBatch(jobs);
+    out.addAll(res);
+    return out;
+  }
+
+  /// Ключ телефона-автора: подписанная запись закрепляет ключ (первый увиденный; у телефонов 1.2 id = хеш ключа);
+  /// неподписанная принимается, только пока телефон сам не подписывает (номер записи меньше since).
+  Future<bool> _acceptKey(DatabaseExecutor tx, SyncEvent e, bool? valid) async {
+    if (valid == false) return false;
+    final pinned = (await tx.query('dev_keys', where: 'device = ?', whereArgs: [e.device])).firstOrNull;
+    if (valid == true) {
+      final pk = e.pk!;
+      if (pinned != null) {
+        if (pinned['pk'] != pk) return false; // другой ключ под тем же id — подделка
+        if (e.seq < ((pinned['since'] as int?) ?? 0)) {
+          await tx.update('dev_keys', {'since': e.seq}, where: 'device = ?', whereArgs: [e.device]);
+        }
+        return true;
+      }
+      // у телефона 1.2+ id выведен из ключа — чужой ключ под ним не пройдёт; старый (случайный) id — первый ключ закрепляется
+      if (isKeyDerivedId(e.device) && deviceIdFromKey(pk) != e.device) return false;
+      await tx.insert('dev_keys', {'device': e.device, 'pk': pk, 'since': e.seq}, conflictAlgorithm: ConflictAlgorithm.ignore);
+      return true;
+    }
+    // неподписанная
+    if (e.device == deviceId) return false; // свои записи всегда подписаны (до 1.2 — уже в журнале)
+    if (pinned == null) return !isKeyDerivedId(e.device); // телефон 1.2+ всегда подписывает
+    if (e.seq >= ((pinned['since'] as int?) ?? 0)) return false;
+    // номер уже занят другой записью этого телефона — подделка
+    final dup = await tx.query('events', columns: ['id'], where: 'device = ? AND seq = ?', whereArgs: [e.device, e.seq], limit: 1);
+    return dup.isEmpty;
+  }
+
+  /// Применить запись и запомнить её состояние (отложена, неизвестна…).
+  Future<int> _applyMark(DatabaseExecutor tx, SyncEvent e) async {
+    final st = await _apply(tx, e);
+    if (st != EvSt.applied) await tx.update('events', {'st': st}, where: 'id = ?', whereArgs: [e.id]);
+    return st;
+  }
+
+  /// Повторить отложенные записи беседы (пришла роль, участник, сам объект…) — по времени.
+  Future<void> _rerunPending(DatabaseExecutor tx, String tripId) async {
+    var again = true;
+    var guard = 0;
+    while (again && guard++ < 5) {
+      again = false;
+      for (final r in await tx.query('events', where: 'trip_id = ? AND st = ?', whereArgs: [tripId, EvSt.pending], orderBy: 'ts ASC, id ASC', limit: 2000)) {
+        final e = SyncEvent.fromRow(r);
+        int st;
+        try {
+          st = await _apply(tx, e);
+        } catch (err) {
+          debugPrint('sync: отложенная ${e.type}: $err');
+          st = EvSt.failed;
+        }
+        if (st != EvSt.pending) {
+          await tx.update('events', {'st': st}, where: 'id = ?', whereArgs: [e.id]);
+          // применилась запись, от которой зависят другие (роль, участник, объект) — пройти ещё раз
+          if (st == EvSt.applied && (const {'role', 'member', 'ident', 'trip.finish'}.contains(e.type) || _createsObject(e))) again = true;
+        }
+      }
+    }
+  }
+
+  static bool _createsObject(SyncEvent e) =>
+      const {'msg', 'media', 'pin', 'expense', 'transfer', 'plan', 'booking', 'pack.add', 'obj', 'sos', 'call'}.contains(e.type);
+
+  /// Версия правил применения: поднимать, когда _apply узнаёт новые типы записей или правила меняются.
+  static const _applyVer = 17;
+
+  /// После обновления приложения: записи, которые прежняя версия не знала или не смогла применить, — применить.
+  Future<void> _reapplyAfterUpdate() async {
+    if (await getSetting('apply_ver') == '$_applyVer') return;
+    await _db.transaction((tx) async {
+      final rows = await tx.query('events', where: 'st IN (?, ?)', whereArgs: [EvSt.unknown, EvSt.failed], orderBy: 'ts ASC, id ASC');
+      final trips = <String>{};
+      for (final r in rows) {
+        final e = SyncEvent.fromRow(r);
+        int st;
+        try {
+          st = await _apply(tx, e);
+        } catch (err) {
+          st = EvSt.failed;
+        }
+        await tx.update('events', {'st': st}, where: 'id = ?', whereArgs: [e.id]);
+        trips.add(e.tripId);
+      }
+      for (final t in trips) {
+        await _rerunPending(tx, t);
+      }
+    });
+    await setSetting('apply_ver', '$_applyVer');
+  }
+
+  /// Переход на схему 17 (1.2): организатор старых бесед, телефоны авторов у объектов и повтор записей,
+  /// которые версии до 1.1 пропускали как неизвестные (obj, правки трат и плана, брони, вещи…).
+  Future<void> _afterUpgrade17() async {
+    await _db.transaction((tx) async {
+      // организатор: только если это точно я (создавал беседу); иначе — считается по журналу без себя
+      for (final t in await tx.query('trips', columns: ['id', 'kind', 'organizer'])) {
+        final id = t['id'] as String;
+        if ((t['organizer'] as String? ?? '').isNotEmpty) continue;
+        final first = (await tx.query('events', columns: ['device'], where: 'trip_id = ?', whereArgs: [id], orderBy: 'ts ASC, device ASC, seq ASC', limit: 1)).firstOrNull;
+        if (first == null || first['device'] != deviceId) continue;
+        var creator = t['kind'] == 3;
+        final meRow = (await tx.query('members', columns: ['id'], where: 'trip_id = ? AND is_me = 1', whereArgs: [id])).firstOrNull;
+        for (final r in await tx.query('events', columns: ['type', 'data'], where: "trip_id = ? AND device = ? AND type IN ('member', 'msg')", whereArgs: [id, deviceId])) {
+          if (creator) break;
+          try {
+            final d = jsonDecode(r['data'] as String) as Map;
+            if (r['type'] == 'member' && d['id'] != meRow?['id']) creator = true;
+            if (r['type'] == 'msg' && d['kind'] == MsgKind.system.index && '${d['text']}'.startsWith('Поездка создана')) creator = true;
+          } catch (_) {}
+        }
+        if (creator) await tx.update('trips', {'organizer': deviceId}, where: 'id = ?', whereArgs: [id]);
+      }
+      // телефоны авторов (права на правку и удаление)
+      Future<void> fill(String type, String table, String Function(Map d) idOf) async {
+        for (final r in await tx.query('events', columns: ['device', 'data'], where: 'type = ?', whereArgs: [type])) {
+          try {
+            final d = jsonDecode(r['data'] as String) as Map;
+            await tx.rawUpdate('UPDATE $table SET device = ? WHERE id = ? AND device IS NULL', [r['device'], idOf(d)]);
+          } catch (_) {}
+        }
+      }
+
+      await fill('msg', 'messages', (d) => '${d['id']}');
+      await fill('media', 'media', (d) => '${d['id']}');
+      await fill('pin', 'pins', (d) => '${d['id']}');
+      await fill('booking', 'bookings', (d) => '${d['id']}');
+      await fill('pack.add', 'pack_items', (d) => '${d['id']}');
+      await fill('expense', 'expenses', (d) => '${(d['e'] as Map)['id']}');
+      await fill('transfer', 'transfers', (d) => '${(d['t'] as Map)['id']}');
+      // записи новых типов, которые старая версия пропустила
+      final rows = await tx.query('events',
+          where: "type IN ('plan.edit', 'obj', 'expense.edit', 'booking', 'booking.del', 'pack.add', 'pack.del', 'pack.check', "
+              "'expense.edit2', 'transfer.del', 'trip.unfinish', 'trip.finish', 'member.del')",
+          orderBy: 'ts ASC, id ASC');
+      for (final r in rows) {
+        final e = SyncEvent.fromRow(r);
+        int st;
+        try {
+          st = await _apply(tx, e);
+        } catch (_) {
+          st = EvSt.failed;
+        }
+        if (st != EvSt.applied) await tx.update('events', {'st': st}, where: 'id = ?', whereArgs: [e.id]);
+      }
+    });
   }
 
   /// Записи, которых ещё нет на сервере (свои и полученные от соседей рядом).
   Future<List<SyncEvent>> unsent({int limit = 200}) async {
-    final r = await _db.query('events', where: 'sent = 0 OR sent IS NULL', orderBy: 'ts ASC', limit: limit);
+    final r = await _db.query('events', where: '(sent = 0 OR sent IS NULL) AND (st IS NULL OR st != ?)', whereArgs: [EvSt.rejected], orderBy: 'ts ASC', limit: limit);
     return r.map(SyncEvent.fromRow).toList();
   }
 
@@ -1325,9 +1585,9 @@ class Repo extends ChangeNotifier {
     return {for (final row in r) row['device'] as String: row['m'] as int};
   }
 
-  /// Записи поездки, которых нет у соседа с вектором [have].
+  /// Записи поездки, которых нет у соседа с вектором [have] (отвергнутые подделки не пересылаются).
   Future<List<SyncEvent>> missingFor(String tripId, Map<String, int> have) async {
-    final r = await _db.query('events', where: 'trip_id = ?', whereArgs: [tripId], orderBy: 'ts ASC');
+    final r = await _db.query('events', where: 'trip_id = ? AND (st IS NULL OR st != ?)', whereArgs: [tripId, EvSt.rejected], orderBy: 'ts ASC');
     return [
       for (final row in r)
         if ((row['seq'] as int) > (have[row['device']] ?? 0)) SyncEvent.fromRow(row),
@@ -1348,80 +1608,221 @@ class Repo extends ChangeNotifier {
   /// Повторно применить уже полученные записи [type], относящиеся к только что появившемуся объекту
   /// (запись-правка пришла раньше записи-создания).
   Future<void> _replay(DatabaseExecutor tx, String tripId, String type, bool Function(Map x) match) async {
-    final rows = await tx.query('events', where: 'trip_id = ? AND type = ?', whereArgs: [tripId, type], orderBy: 'ts ASC');
+    final rows = await tx.query('events', where: 'trip_id = ? AND type = ?', whereArgs: [tripId, type], orderBy: 'ts ASC, id ASC');
     for (final r in rows) {
       final ev = SyncEvent.fromRow(r);
-      if (match(ev.data)) await _apply(tx, ev);
+      if (!match(ev.data)) continue;
+      final st = await _apply(tx, ev);
+      if (st != (r['st'] as int? ?? 0)) await tx.update('events', {'st': st}, where: 'id = ?', whereArgs: [ev.id]);
     }
   }
 
+  // ---------- права (1.2): проверяются при применении, а не только в интерфейсе ----------
+
+  Future<int> _kindOf(DatabaseExecutor tx, String tripId) async =>
+      ((await tx.query('trips', columns: ['kind'], where: 'id = ?', whereArgs: [tripId])).firstOrNull?['kind'] as int?) ?? 0;
+
+  /// Телефон [e.device] — гид или помощник на момент записи [e].
+  Future<bool> _privAt(DatabaseExecutor tx, SyncEvent e) async => (await _rolesTx(tx, e.tripId, at: e.ts)).privilegedDevice(e.device);
+
+  /// Действие только для гида и помощников (в поездке; в группах и личных чатах — для всех).
+  Future<bool> _staffOk(DatabaseExecutor tx, SyncEvent e) async => await _kindOf(tx, e.tripId) != 0 || await _privAt(tx, e);
+
+  /// Телефон участника [memberId] (null — участник без телефона или неизвестен).
+  Future<String?> _devOf(DatabaseExecutor tx, String tripId, Object? memberId) async {
+    if (memberId is! String) return null;
+    return (await tx.query('members', columns: ['device'], where: 'id = ? AND trip_id = ?', whereArgs: [memberId, tripId])).firstOrNull?['device']
+        as String?;
+  }
+
+  /// Участник [memberId] — это сам телефон записи (или участник без телефона: ребёнок, ещё не вступивший).
+  Future<bool> _ownMember(DatabaseExecutor tx, SyncEvent e, Object? memberId) async {
+    final d = await _devOf(tx, e.tripId, memberId);
+    return d == null || d == e.device;
+  }
+
+  /// Удаление/правка чужого объекта: автор [authorDevice], иначе гид или помощник.
+  Future<bool> _authorOr(DatabaseExecutor tx, SyncEvent e, String? authorDevice) async =>
+      authorDevice == e.device || await _privAt(tx, e);
+
+  /// Ничья по времени решается id записи — одинаково на всех телефонах. true — запись [e] новее (ts, id).
+  static bool _newer(SyncEvent e, int? oldTs, String? oldId) {
+    final t = oldTs ?? 0;
+    if (e.ts != t) return e.ts > t;
+    return e.id.compareTo(oldId ?? '') > 0;
+  }
+
+  /// Вернуть участников, удалённых записью member.del, если на них появились траты или переводы
+  /// (результат не зависит от того, что пришло раньше — удаление или трата).
+  Future<void> _resurrect(DatabaseExecutor tx, String tripId, {Iterable<String?> members = const [], Iterable<String?> wallets = const []}) async {
+    final ms = {for (final m in members) if (m != null) m};
+    final ws = {for (final w in wallets) if (w != null) w};
+    if (ms.isEmpty && ws.isEmpty) return;
+    final dels = await tx.query('events', where: "trip_id = ? AND type = 'member.del' AND (st IS NULL OR st = 0)", whereArgs: [tripId]);
+    for (final r in dels) {
+      final ev = SyncEvent.fromRow(r);
+      final mid = ev.data['member'] as String?;
+      if (mid == null) continue;
+      final w = await _walletOfMember(tx, tripId, mid);
+      if (!ms.contains(mid) && !(w != null && ws.contains(w))) continue;
+      if (!await _isDeleted(tx, mid)) continue;
+      await tx.delete('deleted', where: 'id = ?', whereArgs: [mid]);
+      await tx.update('events', {'st': EvSt.pending}, where: "trip_id = ? AND type = 'member.del' AND data LIKE ?", whereArgs: [tripId, '%$mid%']);
+      await tx.delete('messages', where: 'id = ?', whereArgs: ['m-del-$mid']);
+      await _replay(tx, tripId, 'member', (x) => x['id'] == mid);
+      await _replay(tx, tripId, 'ident', (x) => x['member'] == mid);
+    }
+  }
+
+  Future<String?> _walletOfMember(DatabaseExecutor tx, String tripId, String mid) async {
+    final row = (await tx.query('members', columns: ['wallet_id'], where: 'id = ?', whereArgs: [mid])).firstOrNull;
+    if (row != null) return row['wallet_id'] as String?;
+    for (final r in await tx.query('events', columns: ['type', 'data'], where: "trip_id = ? AND type IN ('member', 'ident') AND data LIKE ?", whereArgs: [tripId, '%$mid%'])) {
+      try {
+        final d = jsonDecode(r['data'] as String) as Map;
+        if (r['type'] == 'member' && d['id'] == mid) return d['wallet_id'] as String?;
+        if (r['type'] == 'ident' && d['member'] == mid && d['wallet'] is Map) return (d['wallet'] as Map)['id'] as String?;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  /// Участник «в деле»: платил, есть доля в трате или перевод — из участников его не убираем.
+  Future<bool> _memberUsed(DatabaseExecutor tx, String tripId, String mid) async {
+    if ((await tx.rawQuery('SELECT 1 FROM expenses WHERE trip_id = ? AND payer_id = ? LIMIT 1', [tripId, mid])).isNotEmpty) return true;
+    final w = await _walletOfMember(tx, tripId, mid);
+    if (w == null) return false;
+    // общий кошелёк семьи: доли считаются на кошелёк — пока в нём есть другие, участник не «в деле» сам
+    final others = await tx.rawQuery('SELECT 1 FROM members WHERE trip_id = ? AND wallet_id = ? AND id != ? LIMIT 1', [tripId, w, mid]);
+    if (others.isNotEmpty) return false;
+    if ((await tx.rawQuery(
+            'SELECT 1 FROM expense_parts p JOIN expenses x ON x.id = p.expense_id WHERE x.trip_id = ? AND p.wallet_id = ? AND p.cents != 0 LIMIT 1', [tripId, w]))
+        .isNotEmpty) {
+      return true;
+    }
+    return (await tx.rawQuery('SELECT 1 FROM transfers WHERE trip_id = ? AND (from_wallet = ? OR to_wallet = ?) LIMIT 1', [tripId, w, w])).isNotEmpty;
+  }
+
+  /// Пересчитать завершение поездки по журналу: побеждает самое раннее завершение гида после последней отмены
+  /// (отмена — гидом в течение суток после завершения). Не зависит от порядка прихода записей.
+  Future<void> _recomputeFinish(DatabaseExecutor tx, String tripId) async {
+    final fins = <SyncEvent>[], unf = <SyncEvent>[];
+    for (final r in await tx.query('events', where: "trip_id = ? AND type IN ('trip.finish', 'trip.unfinish')", whereArgs: [tripId], orderBy: 'ts ASC, id ASC')) {
+      final e = SyncEvent.fromRow(r);
+      if (!await _staffOk(tx, e)) continue;
+      (e.type == 'trip.finish' ? fins : unf).add(e);
+    }
+    var cut = -1;
+    for (final u in unf) {
+      if (fins.any((f) => f.ts <= u.ts && u.ts - f.ts <= 86400000)) cut = u.ts;
+    }
+    final win = fins.where((f) => f.ts > cut).firstOrNull;
+    await tx.update('trips', {'finished_at': win?.ts ?? 0, 'finished_by': win?.data['name']}, where: 'id = ?', whereArgs: [tripId]);
+  }
+
+  Future<void> _sysLine(DatabaseExecutor tx, String id, SyncEvent e, String text, {int channel = 0, String? author, String? ref}) => tx.insert(
+        'messages',
+        Message(
+          id: id,
+          tripId: e.tripId,
+          authorId: author,
+          kind: MsgKind.system,
+          text: text,
+          refId: ref,
+          created: DateTime.fromMillisecondsSinceEpoch(e.ts),
+          channel: channel,
+        ).toMap(),
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+
   /// Применение записи к таблицам. Результат одинаков при любом порядке и повторах.
-  Future<void> _apply(DatabaseExecutor tx, SyncEvent e) async {
+  /// Возвращает состояние записи ([EvSt]): применена, отложена (нет прав или объекта — повторится), неизвестна…
+  Future<int> _apply(DatabaseExecutor tx, SyncEvent e) async {
     final d = e.data;
     const ignore = ConflictAlgorithm.ignore;
+    const ok = EvSt.applied, wait = EvSt.pending;
     switch (e.type) {
       case 'msg':
-        final m = _cols(d, ['id', 'trip_id', 'author_id', 'kind', 'text', 'ref_id', 'created', 'channel', 'reply_to']);
+        final m = _cols(d, ['id', 'trip_id', 'author_id', 'kind', 'text', 'ref_id', 'created', 'channel', 'reply_to'])
+          ..['trip_id'] = e.tripId
+          ..['device'] = e.device;
         if (!await _isDeleted(tx, m['id'] as String) && await tx.insert('messages', m, conflictAlgorithm: ignore) > 0) {
           // правка могла прийти раньше самого сообщения — применить её сейчас
           await _replay(tx, e.tripId, 'msg.edit', (x) => x['id'] == m['id']);
         }
         // Кто пишет текст, тот и владелец телефона: так узнаём телефон участника даже без «ident».
         if (d['author_id'] != null && d['kind'] == MsgKind.text.index) {
-          await tx.rawUpdate('UPDATE members SET device = ? WHERE id = ? AND trip_id = ? AND device IS NULL',
-              [e.device, d['author_id'], e.tripId]);
+          await tx.rawUpdate('UPDATE members SET device = ?, dev_ts = ? WHERE id = ? AND trip_id = ? AND device IS NULL AND is_me = 0',
+              [e.device, e.ts, d['author_id'], e.tripId]);
         }
       case 'wallet':
-        await tx.insert('wallets', _cols(d, ['id', 'trip_id', 'name']), conflictAlgorithm: ignore);
+        await tx.insert('wallets', _cols(d, ['id', 'trip_id', 'name'])..['trip_id'] = e.tripId, conflictAlgorithm: ignore);
       case 'member':
-        final m = _cols(d, ['id', 'trip_id', 'name', 'is_child', 'wallet_id', 'device', 'pub'])..['is_me'] = 0;
-        if (await _isDeleted(tx, m['id'] as String)) return;
+        final m = _cols(d, ['id', 'trip_id', 'name', 'is_child', 'wallet_id', 'device', 'pub'])
+          ..['is_me'] = 0
+          ..['trip_id'] = e.tripId;
+        if (await _isDeleted(tx, m['id'] as String)) return ok;
         if (await tx.insert('members', m, conflictAlgorithm: ignore) > 0) {
           await _replay(tx, e.tripId, 'ident', (x) => x['member'] == m['id']); // телефон и новое имя могли прийти раньше
         }
       case 'ident':
         // какой телефон (и ключ) у участника; с 0.11 — ещё имя и кошелёк: участник появится, даже если
-        // его запись «member» где-то потерялась, а новое имя заменит старое везде
+        // его запись «member» где-то потерялась, а новое имя заменит старое везде.
+        // С 1.2: только о себе (телефон в записи = телефон автора); телефон участника не перебивается чужим.
+        if (d['device'] != null && d['device'] != e.device) return EvSt.rejected;
+        final mid = d['member'] as String?;
+        if (mid == null || await _isDeleted(tx, mid)) return ok;
         final w = d['wallet'];
         if (w is Map && w['id'] is String) {
           await tx.insert('wallets', {'id': w['id'], 'trip_id': e.tripId, 'name': w['name'] ?? ''}, conflictAlgorithm: ignore);
         }
         final name = d['name'] as String?;
-        if (name != null && name.isNotEmpty && w is Map && w['id'] is String) {
+        final before = (await tx.query('members', columns: ['device', 'pub', 'dev_ts', 'is_me'], where: 'id = ? AND trip_id = ?', whereArgs: [mid, e.tripId]))
+            .firstOrNull;
+        if (before == null) {
+          if (name == null || name.isEmpty || w is! Map || w['id'] is! String) return ok; // участник появится своей записью
           await tx.insert(
               'members',
               {
-                'id': d['member'],
+                'id': mid,
                 'trip_id': e.tripId,
                 'name': name,
                 'is_child': d['child'] == true ? 1 : 0,
                 'wallet_id': w['id'],
                 'is_me': 0,
-                'device': d['device'],
+                'device': e.device,
                 'pub': d['pub'],
                 'name_ts': e.ts,
+                'dev_ts': e.ts,
               },
               conflictAlgorithm: ignore);
+          if (d['pub'] != null) _keyEvents.add((e.tripId, mid));
+        } else {
+          final bDev = before['device'] as String?;
+          // телефон участника закрепляется с первой записи; ключ меняет только он сам (последняя запись побеждает)
+          if (bDev != null && bDev != e.device) return EvSt.rejected;
+          if (before['is_me'] == 1 && e.device != deviceId) return EvSt.rejected;
+          if (bDev == null || e.ts >= ((before['dev_ts'] as int?) ?? 0)) {
+            await tx.update('members', {'device': e.device, if (d['pub'] != null) 'pub': d['pub'], 'dev_ts': e.ts},
+                where: 'id = ? AND trip_id = ?', whereArgs: [mid, e.tripId]);
+            if (d['pub'] != null && d['pub'] != before['pub']) _keyEvents.add((e.tripId, mid));
+          }
         }
-        await tx.update('members', {'device': d['device'], 'pub': d['pub']},
-            where: 'id = ? AND trip_id = ?', whereArgs: [d['member'], e.tripId]);
         if (name != null && name.isNotEmpty) {
           await tx.rawUpdate('UPDATE members SET name = ?, name_ts = ? WHERE id = ? AND trip_id = ? AND (name_ts IS NULL OR name_ts < ?)',
-              [name, e.ts, d['member'], e.tripId, e.ts]);
+              [name, e.ts, mid, e.tripId, e.ts]);
           // тот же телефон в других беседах — тоже новое имя
-          if (d['device'] is String) {
-            await tx.rawUpdate('UPDATE members SET name = ?, name_ts = ? WHERE device = ? AND (name_ts IS NULL OR name_ts < ?)',
-                [name, e.ts, d['device'], e.ts]);
-          }
+          await tx.rawUpdate('UPDATE members SET name = ?, name_ts = ? WHERE device = ? AND (name_ts IS NULL OR name_ts < ?)',
+              [name, e.ts, e.device, e.ts]);
         }
       case 'avatar':
         final old = await tx.query('avatars', columns: ['ts'], where: 'device = ?', whereArgs: [e.device]);
-        if (old.isNotEmpty && ((old.first['ts'] as int?) ?? 0) >= e.ts) return;
+        if (old.isNotEmpty && ((old.first['ts'] as int?) ?? 0) >= e.ts) return ok;
         await tx.insert('avatars', {'device': e.device, 'img': d['img'], 'ts': e.ts}, conflictAlgorithm: ConflictAlgorithm.replace);
         Avatars.put(e.device, d['img'] as String?);
       case 'pin':
         final id = d['id'] as String;
-        if (await _isDeleted(tx, id)) return;
+        if (await _isDeleted(tx, id)) return ok;
         final n = await tx.insert(
             'pins',
             {
@@ -1433,6 +1834,7 @@ class Repo extends ChangeNotifier {
               'text': d['text'],
               'created': e.ts,
               'until': (d['until'] as num?)?.toInt() ?? 0,
+              'device': e.device,
             },
             conflictAlgorithm: ignore);
         if (n > 0) {
@@ -1452,25 +1854,16 @@ class Repo extends ChangeNotifier {
           );
         }
       case 'pin.del':
-        // убрать метку может любой участник (пока нет ролей, ТЗ 6.11); в «Важном» видно, кто убрал
+        // убрать метку может её автор или гид/помощник; в «Важном» видно, кто убрал
         final id = d['id'] as String;
+        final had = (await tx.query('pins', columns: ['text', 'device'], where: 'id = ?', whereArgs: [id])).firstOrNull;
+        if (had == null) return await _isDeleted(tx, id) ? ok : wait;
+        if (!await _authorOr(tx, e, had['device'] as String?)) return wait;
         await tx.insert('deleted', {'id': id, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
-        final had = await tx.query('pins', columns: ['text'], where: 'id = ?', whereArgs: [id]);
         await tx.delete('pins', where: 'id = ?', whereArgs: [id]);
         await tx.delete('messages', where: 'ref_id = ?', whereArgs: ['pin:$id']);
         if (d['by'] != null) {
-          await tx.insert(
-            'messages',
-            Message(
-              id: 'm-${e.id}',
-              tripId: e.tripId,
-              kind: MsgKind.system,
-              text: '📌 ${d['by']} убрал(а) метку${had.isEmpty ? '' : ' «${had.first['text']}»'}',
-              created: DateTime.fromMillisecondsSinceEpoch(e.ts),
-              channel: 1,
-            ).toMap(),
-            conflictAlgorithm: ignore,
-          );
+          await _sysLine(tx, 'm-${e.id}', e, '📌 ${d['by']} убрал(а) метку «${had['text']}»', channel: 1);
         }
       case 'rcpt':
         await tx.insert('receipts', {'trip_id': e.tripId, 'device': e.device, 'member_id': d['member']},
@@ -1479,13 +1872,11 @@ class Repo extends ChangeNotifier {
           'UPDATE receipts SET member_id = ?, delivered = MAX(delivered, ?), read = MAX(read, ?) WHERE trip_id = ? AND device = ?',
           [d['member'], (d['d'] as num?)?.toInt() ?? 0, (d['r'] as num?)?.toInt() ?? 0, e.tripId, e.device],
         );
-      case 'loc.ask':
-        break; // «Где ты?» показывает приложение получателя (LocationService.asked)
-      case 'dm':
-      case 'invite.no':
-        break; // приглашения и отказы обрабатывает DirectService
+      case 'loc.ask' || 'dm' || 'invite.no' || 'doc.share' || 'doc.unshare' || 'doc.seen':
+        break; // обрабатывают сервисы (LocationService, DirectService, DocsService)
       case 'meeting':
-        // побеждает самая поздняя точка сбора; «снять» — та же запись с clear
+        // точку сбора ставит гид или помощник; побеждает самая поздняя; «снять» — та же запись с clear
+        if (!await _staffOk(tx, e)) return wait;
         final clear = d['clear'] == true;
         await tx.update(
           'trips',
@@ -1496,24 +1887,14 @@ class Repo extends ChangeNotifier {
             'meeting_lng': clear ? null : d['lng'],
             'meeting_until': clear ? 0 : ((d['until'] as num?)?.toInt() ?? 0),
             'meeting_ts': e.ts,
+            'meeting_dev': e.id,
           },
-          where: 'id = ? AND (meeting_ts IS NULL OR meeting_ts < ?)',
-          whereArgs: [e.tripId, e.ts],
+          where: 'id = ? AND (meeting_ts IS NULL OR meeting_ts < ? OR (meeting_ts = ? AND COALESCE(meeting_dev, \'\') < ?))',
+          whereArgs: [e.tripId, e.ts, e.ts, e.id],
         );
         if (clear) {
-          await tx.insert(
-            'messages',
-            Message(
-              id: 'm-${e.id}',
-              tripId: e.tripId,
-              kind: MsgKind.system,
-              text: '📍 ${d['name'] ?? ''} снял(а) точку сбора',
-              created: DateTime.fromMillisecondsSinceEpoch(e.ts),
-              channel: 1,
-            ).toMap(),
-            conflictAlgorithm: ignore,
-          );
-          return;
+          await _sysLine(tx, 'm-${e.id}', e, '📍 ${d['name'] ?? ''} снял(а) точку сбора', channel: 1);
+          return ok;
         }
         await tx.insert(
           'messages',
@@ -1530,17 +1911,24 @@ class Repo extends ChangeNotifier {
         );
       case 'expense':
         final ex = _cols((d['e'] as Map).cast<String, dynamic>(), [
-          'id', 'trip_id', 'title', 'category', 'amount_cents', 'currency', //
+          'id', 'title', 'category', 'amount_cents', 'currency', //
           'rate', 'trip_cents', 'payer_id', 'mode', 'created',
-        ]);
+        ])
+          ..['trip_id'] = e.tripId
+          ..['device'] = e.device;
         final id = ex['id'] as String;
-        if (await _isDeleted(tx, id)) return;
+        if (await _isDeleted(tx, id)) return ok;
+        // кто записал трату (не путать с плательщиком): участник телефона-автора
+        ex['author_id'] = d['author'] ??
+            (await tx.query('members', columns: ['id'], where: 'trip_id = ? AND device = ?', whereArgs: [e.tripId, e.device], limit: 1)).firstOrNull?['id'];
         final n = await tx.insert('expenses', ex, conflictAlgorithm: ignore);
-        if (n == 0) return;
+        if (n == 0) return ok;
         for (final entry in (d['p'] as Map).entries) {
           await tx.insert('expense_parts', {'expense_id': id, 'wallet_id': entry.key, 'cents': entry.value});
         }
+        await _resurrect(tx, e.tripId, members: [ex['payer_id'] as String?], wallets: [for (final k in (d['p'] as Map).keys) '$k']);
         await _replay(tx, e.tripId, 'expense.edit', (x) => x['id'] == id);
+        await _replay(tx, e.tripId, 'expense.edit2', (x) => x['id'] == id);
         await tx.insert(
           'messages',
           Message(
@@ -1554,36 +1942,54 @@ class Repo extends ChangeNotifier {
           ).toMap(),
           conflictAlgorithm: ignore,
         );
-      case 'expense.edit':
+      case 'expense.edit' || 'expense.edit2':
+        // правка доли (выбывание, запись) или траты целиком: автор, плательщик, гид или помощник; последняя побеждает
         final id = d['id'] as String;
-        final row = (await tx.query('expenses', columns: ['edit_ts'], where: 'id = ?', whereArgs: [id])).firstOrNull;
-        if (row == null || e.ts <= ((row['edit_ts'] as int?) ?? 0)) break;
+        final row = (await tx.query('expenses', columns: ['edit_ts', 'edit_dev', 'device', 'payer_id'], where: 'id = ?', whereArgs: [id])).firstOrNull;
+        if (row == null) return await _isDeleted(tx, id) ? ok : wait;
+        if (row['device'] != e.device && await _devOf(tx, e.tripId, row['payer_id']) != e.device && !await _privAt(tx, e)) return wait;
+        if (!_newer(e, row['edit_ts'] as int?, row['edit_dev'] as String?)) return ok;
+        final full = e.type == 'expense.edit2';
         await tx.update(
             'expenses',
             {
               'edit_ts': e.ts,
-              if (d['trip_cents'] != null) 'trip_cents': d['trip_cents'],
-              if (d['amount_cents'] != null) 'amount_cents': d['amount_cents'],
-              if (d['rate'] != null) 'rate': d['rate'],
-              if (d['mode'] != null) 'mode': d['mode'],
+              'edit_dev': e.id,
+              for (final k in full
+                  ? const ['title', 'category', 'amount_cents', 'currency', 'rate', 'trip_cents', 'payer_id', 'mode']
+                  : const ['trip_cents', 'amount_cents', 'rate', 'mode'])
+                if (d[k] != null) k: d[k],
             },
             where: 'id = ?',
             whereArgs: [id]);
-        await tx.delete('expense_parts', where: 'expense_id = ?', whereArgs: [id]);
-        for (final entry in (d['p'] as Map).entries) {
-          await tx.insert('expense_parts', {'expense_id': id, 'wallet_id': entry.key, 'cents': entry.value});
+        if (d['p'] is Map) {
+          await tx.delete('expense_parts', where: 'expense_id = ?', whereArgs: [id]);
+          for (final entry in (d['p'] as Map).entries) {
+            await tx.insert('expense_parts', {'expense_id': id, 'wallet_id': entry.key, 'cents': entry.value});
+          }
         }
+        if (full) {
+          await tx.update('messages', {if (d['title'] != null) 'text': d['title'], if (d['payer_id'] != null) 'author_id': d['payer_id']},
+              where: 'ref_id = ? AND trip_id = ?', whereArgs: [id, e.tripId]);
+        }
+        await _resurrect(tx, e.tripId, members: [d['payer_id'] as String?], wallets: [if (d['p'] is Map) for (final k in (d['p'] as Map).keys) '$k']);
       case 'expense.del':
         final id = d['id'] as String;
+        final row = (await tx.query('expenses', columns: ['device', 'payer_id'], where: 'id = ?', whereArgs: [id])).firstOrNull;
+        if (row == null) return await _isDeleted(tx, id) ? ok : wait;
+        if (row['device'] != e.device && await _devOf(tx, e.tripId, row['payer_id']) != e.device && !await _privAt(tx, e)) return wait;
         await tx.insert('deleted', {'id': id, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
         await tx.delete('expense_parts', where: 'expense_id = ?', whereArgs: [id]);
         await tx.delete('expenses', where: 'id = ?', whereArgs: [id]);
         await tx.delete('messages', where: 'ref_id = ?', whereArgs: [id]);
       case 'transfer':
-        final t = _cols((d['t'] as Map).cast<String, dynamic>(),
-            ['id', 'trip_id', 'from_wallet', 'to_wallet', 'cents', 'created']);
+        final t = _cols((d['t'] as Map).cast<String, dynamic>(), ['id', 'from_wallet', 'to_wallet', 'cents', 'created'])
+          ..['trip_id'] = e.tripId
+          ..['device'] = e.device;
+        if (await _isDeleted(tx, t['id'] as String)) return ok;
         final n = await tx.insert('transfers', t, conflictAlgorithm: ignore);
         final text = d['text'] as String?;
+        if (n > 0) await _resurrect(tx, e.tripId, wallets: [t['from_wallet'] as String?, t['to_wallet'] as String?]);
         if (n > 0 && text != null) {
           await tx.insert(
             'messages',
@@ -1597,24 +2003,66 @@ class Repo extends ChangeNotifier {
             conflictAlgorithm: ignore,
           );
         }
+      case 'transfer.del':
+        // отмена возврата: автор, участник перевода (его кошелёк) или гид/помощник
+        final id = d['id'] as String;
+        final row = (await tx.query('transfers', where: 'id = ?', whereArgs: [id])).firstOrNull;
+        if (row == null) return await _isDeleted(tx, id) ? ok : wait;
+        final side = await tx.rawQuery('SELECT 1 FROM members WHERE trip_id = ? AND device = ? AND wallet_id IN (?, ?) LIMIT 1',
+            [e.tripId, e.device, row['from_wallet'], row['to_wallet']]);
+        if (row['device'] != e.device && side.isEmpty && !await _privAt(tx, e)) return wait;
+        await tx.insert('deleted', {'id': id, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
+        await tx.delete('transfers', where: 'id = ?', whereArgs: [id]);
+        await tx.delete('messages', where: 'id = ?', whereArgs: ['m-$id']);
+        final text = d['text'] as String?;
+        if (text != null && text.isNotEmpty) await _sysLine(tx, 'm-${e.id}', e, text);
       case 'plan':
-        final i = _cols((d['i'] as Map).cast<String, dynamic>(), ['id', 'trip_id', 'day', 'time', 'title', 'done', 'lat', 'lng', 'at', 'note', 'link', 'files']);
+        // план ведут гид и помощники
+        if (!await _staffOk(tx, e)) return wait;
+        final i = _cols((d['i'] as Map).cast<String, dynamic>(), ['id', 'day', 'time', 'title', 'done', 'lat', 'lng', 'at', 'note', 'link', 'files'])
+          ..['trip_id'] = e.tripId;
+        if (i['files'] is List) i['files'] = jsonEncode(i['files']);
         if (!await _isDeleted(tx, i['id'] as String) && await tx.insert('plan_items', {...i, 'done_ts': 0}, conflictAlgorithm: ignore) > 0) {
           await _replay(tx, e.tripId, 'plan.done', (x) => x['id'] == i['id']); // галочка могла прийти раньше пункта
           await _replay(tx, e.tripId, 'plan.edit', (x) => x['id'] == i['id']); // и правка тоже
         }
       case 'plan.edit':
-        // правит любой участник; побеждает последняя правка
-        final upd = <String, Object?>{'edit_ts': e.ts};
-        for (final k in ['day', 'time', 'title', 'lat', 'lng', 'at', 'note', 'link']) {
-          if (d.containsKey(k)) upd[k] = d[k];
+        // правка пункта: по каждому полю побеждает последняя (правки разных полей не теряют друг друга)
+        final id = d['id'] as String;
+        final row = (await tx.query('plan_items', columns: ['edit_f', 'edit_ts'], where: 'id = ?', whereArgs: [id])).firstOrNull;
+        if (row == null) return await _isDeleted(tx, id) ? ok : wait;
+        if (!await _staffOk(tx, e)) return wait;
+        Map stamps;
+        try {
+          stamps = row['edit_f'] is String ? jsonDecode(row['edit_f'] as String) as Map : {};
+        } catch (_) {
+          stamps = {};
         }
-        if (d.containsKey('files')) upd['files'] = jsonEncode(d['files']);
-        await tx.update('plan_items', upd, where: 'id = ? AND (edit_ts IS NULL OR edit_ts < ?)', whereArgs: [d['id'], e.ts]);
+        final legacyTs = (row['edit_ts'] as int?) ?? 0;
+        final upd = <String, Object?>{};
+        for (final k in const ['day', 'time', 'title', 'lat', 'lng', 'at', 'note', 'link', 'files']) {
+          if (!d.containsKey(k)) continue;
+          final s = stamps[k];
+          final oldTs = s is List ? (s[0] as num).toInt() : legacyTs;
+          final oldId = s is List ? '${s[1]}' : '';
+          if (!_newer(e, oldTs, oldId)) continue;
+          upd[k] = k == 'files' ? (d[k] is String ? d[k] : jsonEncode(d[k] ?? const [])) : d[k];
+          stamps[k] = [e.ts, e.id];
+        }
+        if (upd.isEmpty) return ok;
+        upd['edit_f'] = jsonEncode(stamps);
+        upd['edit_ts'] = e.ts > legacyTs ? e.ts : legacyTs;
+        await tx.update('plan_items', upd, where: 'id = ?', whereArgs: [id]);
       case 'plan.done':
-        // побеждает последняя отметка
-        await tx.update('plan_items', {'done': d['done'] == true ? 1 : 0, 'done_ts': e.ts},
-            where: 'id = ? AND (done_ts IS NULL OR done_ts < ?)', whereArgs: [d['id'], e.ts]);
+        // галочку ставят гид и помощники; побеждает последняя отметка
+        final id = d['id'] as String;
+        if (!await _staffOk(tx, e)) return wait;
+        await tx.update('plan_items', {'done': d['done'] == true ? 1 : 0, 'done_ts': e.ts, 'done_dev': e.id},
+            where: 'id = ? AND (done_ts IS NULL OR done_ts < ? OR (done_ts = ? AND COALESCE(done_dev, \'\') < ?))', whereArgs: [id, e.ts, e.ts, e.id]);
+      case 'plan.del':
+        if (!await _staffOk(tx, e)) return wait;
+        await tx.insert('deleted', {'id': d['id'], 'trip_id': e.tripId}, conflictAlgorithm: ignore);
+        await tx.delete('plan_items', where: 'id = ?', whereArgs: [d['id']]);
       case 'call':
         final callN = await tx.insert(
           'messages',
@@ -1632,20 +2080,13 @@ class Repo extends ChangeNotifier {
         // «звонок завершён» мог прийти раньше самого звонка
         if (callN > 0) await _replay(tx, e.tripId, 'call.end', (x) => x['room'] == d['room']);
       case 'trip.avatar':
-        // общая аватарка чата: последняя смена побеждает
-        await tx.rawUpdate('UPDATE trips SET avatar = ?, avatar_ts = ? WHERE id = ? AND (avatar_ts IS NULL OR avatar_ts < ?)',
-            [(d['img'] as String?)?.isEmpty ?? true ? null : d['img'], e.ts, e.tripId, e.ts]);
-        await tx.insert(
-          'messages',
-          Message(
-            id: 'm-${e.id}',
-            tripId: e.tripId,
-            kind: MsgKind.system,
-            text: '🖼 ${d['name'] ?? ''} ${(d['img'] as String?)?.isEmpty ?? true ? 'убрал(а)' : 'сменил(а)'} фото чата',
-            created: DateTime.fromMillisecondsSinceEpoch(e.ts),
-          ).toMap(),
-          conflictAlgorithm: ignore,
-        );
+        // общая аватарка чата (ставит создатель / гид; в личном чате — любой): последняя смена побеждает
+        if (await _kindOf(tx, e.tripId) != 1 && !await _privAt(tx, e)) return wait;
+        final img = (d['img'] as String?)?.isEmpty ?? true ? null : d['img'];
+        await tx.rawUpdate(
+            'UPDATE trips SET avatar = ?, avatar_ts = ?, avatar_dev = ? WHERE id = ? AND (avatar_ts IS NULL OR avatar_ts < ? OR (avatar_ts = ? AND COALESCE(avatar_dev, \'\') < ?))',
+            [img, e.ts, e.id, e.tripId, e.ts, e.ts, e.id]);
+        await _sysLine(tx, 'm-${e.id}', e, '🖼 ${d['name'] ?? ''} ${img == null ? 'убрал(а)' : 'сменил(а)'} фото чата');
       case 'sos':
         await tx.insert(
             'sos',
@@ -1662,72 +2103,49 @@ class Repo extends ChangeNotifier {
               'ts': e.ts,
             },
             conflictAlgorithm: ignore);
-        await tx.insert(
-          'messages',
-          Message(
-            id: 'm-${e.id}',
-            tripId: e.tripId,
-            authorId: d['member'] as String?,
-            kind: MsgKind.system,
-            text: '🆘 ${d['name'] ?? ''}: SOS!${d['lat'] != null ? ' · на карте' : ''}',
-            refId: 'sos:${d['id']}',
-            created: DateTime.fromMillisecondsSinceEpoch(e.ts),
-            channel: 1,
-          ).toMap(),
-          conflictAlgorithm: ignore,
-        );
+        await _sysLine(tx, 'm-${e.id}', e, '🆘 ${d['name'] ?? ''}: SOS!${d['lat'] != null ? ' · на карте' : ''}',
+            channel: 1, author: d['member'] as String?, ref: 'sos:${d['id']}');
         await _replay(tx, e.tripId, 'sos.end', (x) => x['id'] == d['id']);
       case 'sos.end':
         final n = await tx.update('sos', {'ended': e.ts}, where: 'id = ? AND (ended IS NULL OR ended = 0)', whereArgs: [d['id']]);
-        if (n > 0) {
-          await tx.insert(
-            'messages',
-            Message(
-              id: 'm-${e.id}',
-              tripId: e.tripId,
-              kind: MsgKind.system,
-              text: '✅ ${d['name'] ?? ''}: тревога снята — всё в порядке',
-              created: DateTime.fromMillisecondsSinceEpoch(e.ts),
-              channel: 1,
-            ).toMap(),
-            conflictAlgorithm: ignore,
-          );
-        }
+        if (n > 0) await _sysLine(tx, 'm-${e.id}', e, '✅ ${d['name'] ?? ''}: тревога снята — всё в порядке', channel: 1);
       case 'member.del':
-        // приглашённый отказался (и ещё ни в чём не участвовал) — убрать из списка
+        // убрать участника: сам (вышел), кто его добавил, гид или помощник. Платил, есть доля или перевод —
+        // остаётся (решает весь журнал: трата, пришедшая позже, вернёт его — см. _resurrect).
         final mid = d['member'] as String?;
-        if (mid == null) return;
-        final used = await tx.rawQuery('SELECT 1 FROM expenses WHERE trip_id = ? AND payer_id = ? LIMIT 1', [e.tripId, mid]);
-        if (used.isNotEmpty) return;
+        if (mid == null) return ok;
+        if (await _isDeleted(tx, mid)) return ok;
+        final row = (await tx.query('members', columns: ['device', 'is_me'], where: 'id = ? AND trip_id = ?', whereArgs: [mid, e.tripId])).firstOrNull;
+        if (row == null) return wait; // участника ещё нет — дождаться его записи
+        final adder = (await tx.query('events', columns: ['device', 'data'], where: "trip_id = ? AND type = 'member' AND data LIKE ?", whereArgs: [e.tripId, '%$mid%']))
+            .where((r) {
+              try {
+                return (jsonDecode(r['data'] as String) as Map)['id'] == mid;
+              } catch (_) {
+                return false;
+              }
+            })
+            .map((r) => r['device'] as String)
+            .toSet();
+        if (row['device'] != e.device && !adder.contains(e.device) && !await _privAt(tx, e)) return wait;
+        if (await _memberUsed(tx, e.tripId, mid)) return wait;
         await tx.insert('deleted', {'id': mid, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
         await tx.delete('members', where: 'id = ? AND trip_id = ? AND is_me = 0', whereArgs: [mid, e.tripId]);
-        if (d['text'] != null) {
-          await tx.insert(
-            'messages',
-            Message(id: 'm-${e.id}', tripId: e.tripId, kind: MsgKind.system, text: d['text'] as String, created: DateTime.fromMillisecondsSinceEpoch(e.ts)).toMap(),
-            conflictAlgorithm: ignore,
-          );
+        // одна строка на участника, сколько бы телефонов ни прислали удаление (отказ видят все)
+        if (d['text'] != null) await _sysLine(tx, 'm-del-$mid', e, d['text'] as String);
+      case 'trip.finish' || 'trip.unfinish':
+        // завершить у всех / вернуть (в течение суток) — гид или помощник
+        if (!await _staffOk(tx, e)) return wait;
+        await _recomputeFinish(tx, e.tripId);
+        if (e.type == 'trip.finish') {
+          await _sysLine(tx, 'm-${e.id}', e, '🏁 ${d['name'] ?? ''} завершил(а) поездку. День на фото — потом фотокнига', channel: 1);
+        } else {
+          await _sysLine(tx, 'm-${e.id}', e, '↩️ ${d['name'] ?? ''} вернул(а) поездку — она снова идёт', channel: 1);
         }
-      case 'trip.finish':
-        // организатор завершил поездку у всех: побеждает самое раннее завершение
-        await tx.rawUpdate('UPDATE trips SET finished_at = ?, finished_by = ? WHERE id = ? AND (finished_at IS NULL OR finished_at = 0 OR finished_at > ?)',
-            [e.ts, d['name'], e.tripId, e.ts]);
-        await tx.insert(
-          'messages',
-          Message(
-            id: 'm-${e.id}',
-            tripId: e.tripId,
-            kind: MsgKind.system,
-            text: '🏁 ${d['name'] ?? ''} завершил(а) поездку. День на фото — потом фотокнига',
-            created: DateTime.fromMillisecondsSinceEpoch(e.ts),
-            channel: 1,
-          ).toMap(),
-          conflictAlgorithm: ignore,
-        );
       case 'call.end':
         // звонок закончился: строка в чате «Пропущенный звонок · перезвонить» вместо «войти»
         final room = d['room'] as String?;
-        if (room == null) return;
+        if (room == null) return ok;
         final rows = await tx.query('messages', where: 'trip_id = ? AND ref_id LIKE ?', whereArgs: [e.tripId, 'call:$room:%']);
         for (final r in rows) {
           final parts = (r['ref_id'] as String).split(':');
@@ -1742,38 +2160,49 @@ class Repo extends ChangeNotifier {
           await tx.update('messages', {'ref_id': 'callx:$room:${video ? 1 : 0}', 'text': text}, where: 'id = ?', whereArgs: [r['id']]);
         }
       case 'pack.add':
-        if (await _isDeleted(tx, d['id'] as String)) return;
+        if (await _isDeleted(tx, d['id'] as String)) return ok;
         await tx.insert('pack_items', {'id': d['id'], 'trip_id': e.tripId, 'text': d['text'], 'each': d['each'] == false ? 0 : 1,
-          'author_id': d['author'], 'created': e.ts}, conflictAlgorithm: ignore);
+          'author_id': d['author'], 'created': e.ts, 'device': e.device}, conflictAlgorithm: ignore);
       case 'pack.del':
-        await tx.insert('deleted', {'id': d['id'], 'trip_id': e.tripId}, conflictAlgorithm: ignore);
-        await tx.delete('pack_items', where: 'id = ?', whereArgs: [d['id']]);
-        await tx.delete('pack_checks', where: 'item_id = ?', whereArgs: [d['id']]);
+        final id = d['id'] as String;
+        final row = (await tx.query('pack_items', columns: ['device'], where: 'id = ?', whereArgs: [id])).firstOrNull;
+        if (row == null) return await _isDeleted(tx, id) ? ok : wait;
+        if (!await _authorOr(tx, e, row['device'] as String?)) return wait;
+        await tx.insert('deleted', {'id': id, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
+        await tx.delete('pack_items', where: 'id = ?', whereArgs: [id]);
+        await tx.delete('pack_checks', where: 'item_id = ?', whereArgs: [id]);
       case 'pack.check':
-        // галочка участника: последняя по времени побеждает; может прийти раньше самой вещи
-        final old = await tx.query('pack_checks', where: 'item_id = ? AND member_id = ?', whereArgs: [d['item'], d['member']]);
-        if (old.isNotEmpty && (old.first['ts'] as int) > e.ts) return;
-        await tx.insert('pack_checks', {'item_id': d['item'], 'member_id': d['member'], 'trip_id': e.tripId, 'done': d['done'] == true ? 1 : 0, 'ts': e.ts},
+        // своя галочка (или за ребёнка без телефона): последняя по времени побеждает; может прийти раньше самой вещи
+        if (!await _ownMember(tx, e, d['member']) && !await _privAt(tx, e)) return EvSt.rejected;
+        final old = (await tx.query('pack_checks', where: 'item_id = ? AND member_id = ?', whereArgs: [d['item'], d['member']])).firstOrNull;
+        if (old != null && !_newer(e, old['ts'] as int?, old['dev'] as String?)) return ok;
+        await tx.insert('pack_checks',
+            {'item_id': d['item'], 'member_id': d['member'], 'trip_id': e.tripId, 'done': d['done'] == true ? 1 : 0, 'ts': e.ts, 'dev': e.id},
             conflictAlgorithm: ConflictAlgorithm.replace);
       case 'booking':
-        if (await _isDeleted(tx, d['id'] as String)) return;
-        final old = await tx.query('bookings', columns: ['ts'], where: 'id = ?', whereArgs: [d['id']]);
-        if (old.isNotEmpty && (old.first['ts'] as int) > e.ts) return;
-        await tx.insert('bookings', {...Booking.fromJson(d).toRow(), 'trip_id': e.tripId, 'ts': e.ts}, conflictAlgorithm: ConflictAlgorithm.replace);
+        // бронь: создаёт любой, правит автор или гид/помощник; последняя правка побеждает
+        final id = d['id'] as String;
+        if (await _isDeleted(tx, id)) return ok;
+        final old = (await tx.query('bookings', columns: ['ts', 'ev', 'device'], where: 'id = ?', whereArgs: [id])).firstOrNull;
+        if (old != null) {
+          if (old['device'] != null && old['device'] != e.device && !await _privAt(tx, e)) return wait;
+          if (!_newer(e, old['ts'] as int?, old['ev'] as String?)) return ok;
+        }
+        await tx.insert('bookings', {...Booking.fromJson(d).toRow(), 'trip_id': e.tripId, 'ts': e.ts, 'ev': e.id, 'device': old?['device'] ?? e.device},
+            conflictAlgorithm: ConflictAlgorithm.replace);
       case 'booking.del':
-        await tx.insert('deleted', {'id': d['id'], 'trip_id': e.tripId}, conflictAlgorithm: ignore);
-        await tx.delete('bookings', where: 'id = ?', whereArgs: [d['id']]);
-      case 'doc.share' || 'doc.unshare' || 'doc.seen':
-        break; // документы для гида: обрабатывает docs/docs_service.dart
-      case 'plan.del':
-        await tx.insert('deleted', {'id': d['id'], 'trip_id': e.tripId}, conflictAlgorithm: ignore);
-        await tx.delete('plan_items', where: 'id = ?', whereArgs: [d['id']]);
+        final id = d['id'] as String;
+        final row = (await tx.query('bookings', columns: ['device'], where: 'id = ?', whereArgs: [id])).firstOrNull;
+        if (row == null) return await _isDeleted(tx, id) ? ok : wait;
+        if (!await _authorOr(tx, e, row['device'] as String?)) return wait;
+        await tx.insert('deleted', {'id': id, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
+        await tx.delete('bookings', where: 'id = ?', whereArgs: [id]);
       case 'media':
         final m = Media.fromMap({...d, 'trip_id': e.tripId});
-        if (await _isDeleted(tx, m.id)) return;
-        final n = await tx.insert('media', m.toMap(), conflictAlgorithm: ignore);
-        if (n == 0) return;
-        if (m.channel == mediaAlbumOnly) return; // фото, добавленное само из галереи, — только в альбом, без строки в чате
+        if (await _isDeleted(tx, m.id)) return ok;
+        final n = await tx.insert('media', {...m.toMap(), 'device': e.device}, conflictAlgorithm: ignore);
+        if (n == 0) return ok;
+        if (m.channel == mediaAlbumOnly) return ok; // фото, добавленное само из галереи, — только в альбом, без строки в чате
         await tx.insert(
           'messages',
           Message(
@@ -1785,33 +2214,36 @@ class Repo extends ChangeNotifier {
             refId: 'media:${m.id}',
             created: m.created,
             channel: m.channel,
-          ).toMap(),
+          ).toMap()
+            ..['device'] = e.device,
           conflictAlgorithm: ignore,
         );
       case 'msg.edit':
-        // правит только автор; побеждает последняя правка
-        await tx.update('messages', {'text': d['text'], 'edited': e.ts},
-            where: 'id = ? AND author_id = ? AND (edited IS NULL OR edited < ?)', whereArgs: [d['id'], d['author'], e.ts]);
+        // правит только автор (его телефон); побеждает последняя правка
+        final row = (await tx.query('messages', columns: ['device', 'author_id'], where: 'id = ?', whereArgs: [d['id']])).firstOrNull;
+        if (row == null) return await _isDeleted(tx, d['id'] as String) ? ok : wait;
+        if ((row['device'] ?? e.device) != e.device || row['author_id'] != d['author']) return EvSt.rejected;
+        await tx.update('messages', {'text': d['text'], 'edited': e.ts}, where: 'id = ? AND (edited IS NULL OR edited < ?)', whereArgs: [d['id'], e.ts]);
       case 'msg.del':
+        // удаляет автор (его телефон) или гид/помощник; удаление раньше сообщения — ждёт его и проверяет автора
         final id = d['id'] as String;
-        final own = await tx.query('messages', columns: ['author_id'], where: 'id = ?', whereArgs: [id]);
-        if (own.isNotEmpty && own.first['author_id'] != d['author']) return;
+        final row = (await tx.query('messages', columns: ['device'], where: 'id = ?', whereArgs: [id])).firstOrNull;
+        if (row == null) return await _isDeleted(tx, id) ? ok : wait;
+        if (!await _authorOr(tx, e, row['device'] as String?)) return wait;
         await tx.insert('deleted', {'id': id, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
         await tx.delete('messages', where: 'id = ?', whereArgs: [id]);
         await tx.delete('reactions', where: 'msg_id = ?', whereArgs: [id]);
       case 'react':
+        if (!await _ownMember(tx, e, d['member'])) return EvSt.rejected;
         final emoji = (d['e'] as String?) ?? '';
-        final old = await tx.query('reactions', columns: ['ts'], where: 'msg_id = ? AND member_id = ?', whereArgs: [d['msg'], d['member']]);
-        if (old.isNotEmpty && ((old.first['ts'] as int?) ?? 0) > e.ts) return;
-        if (emoji.isEmpty) {
-          await tx.delete('reactions', where: 'msg_id = ? AND member_id = ?', whereArgs: [d['msg'], d['member']]);
-        } else {
-          await tx.insert('reactions', {'msg_id': d['msg'], 'trip_id': e.tripId, 'member_id': d['member'], 'emoji': emoji, 'ts': e.ts},
-              conflictAlgorithm: ConflictAlgorithm.replace);
-        }
+        final old = (await tx.query('reactions', columns: ['ts', 'dev'], where: 'msg_id = ? AND member_id = ?', whereArgs: [d['msg'], d['member']])).firstOrNull;
+        if (old != null && !_newer(e, old['ts'] as int?, old['dev'] as String?)) return ok;
+        // пустая реакция — «убрали», но время остаётся (чтобы старая реакция не вернулась)
+        await tx.insert('reactions', {'msg_id': d['msg'], 'trip_id': e.tripId, 'member_id': d['member'], 'emoji': emoji, 'ts': e.ts, 'dev': e.id},
+            conflictAlgorithm: ConflictAlgorithm.replace);
       case 'poll':
         final id = d['id'] as String;
-        if (await _isDeleted(tx, id)) return;
+        if (await _isDeleted(tx, id)) return ok;
         final n = await tx.insert(
             'polls',
             {
@@ -1824,7 +2256,7 @@ class Repo extends ChangeNotifier {
               'created': (d['created'] as num?)?.toInt() ?? e.ts,
             },
             conflictAlgorithm: ignore);
-        if (n == 0) return;
+        if (n == 0) return ok;
         await tx.insert(
           'messages',
           Message(
@@ -1836,33 +2268,26 @@ class Repo extends ChangeNotifier {
             refId: 'poll:$id',
             created: DateTime.fromMillisecondsSinceEpoch((d['created'] as num?)?.toInt() ?? e.ts),
             channel: (d['channel'] as num?)?.toInt() ?? 0,
-          ).toMap(),
+          ).toMap()
+            ..['device'] = e.device,
           conflictAlgorithm: ignore,
         );
       case 'vote':
-        final old = await tx.query('votes', columns: ['ts'], where: 'poll_id = ? AND member_id = ?', whereArgs: [d['poll'], d['member']]);
-        if (old.isNotEmpty && ((old.first['ts'] as int?) ?? 0) > e.ts) return;
-        await tx.insert('votes', {'poll_id': d['poll'], 'trip_id': e.tripId, 'member_id': d['member'], 'choices': jsonEncode(d['c'] ?? []), 'ts': e.ts},
+        if (!await _ownMember(tx, e, d['member'])) return EvSt.rejected;
+        final old = (await tx.query('votes', columns: ['ts', 'dev'], where: 'poll_id = ? AND member_id = ?', whereArgs: [d['poll'], d['member']])).firstOrNull;
+        if (old != null && !_newer(e, old['ts'] as int?, old['dev'] as String?)) return ok;
+        await tx.insert('votes', {'poll_id': d['poll'], 'trip_id': e.tripId, 'member_id': d['member'], 'choices': jsonEncode(d['c'] ?? []), 'ts': e.ts, 'dev': e.id},
             conflictAlgorithm: ConflictAlgorithm.replace);
       case 'arrived':
+        if (!await _ownMember(tx, e, d['member'])) return EvSt.rejected;
         final n = await tx.insert('arrivals', {'trip_id': e.tripId, 'member_id': d['member'], 'mkey': d['key'], 'ts': e.ts},
             conflictAlgorithm: ignore);
-        if (n > 0) {
-          await tx.insert(
-            'messages',
-            Message(
-              id: 'm-${e.id}',
-              tripId: e.tripId,
-              kind: MsgKind.system,
-              text: '📍 ${d['name'] ?? ''} на месте',
-              created: DateTime.fromMillisecondsSinceEpoch(e.ts),
-              channel: 1,
-            ).toMap(),
-            conflictAlgorithm: ignore,
-          );
-        }
+        if (n > 0) await _sysLine(tx, 'm-${e.id}', e, '📍 ${d['name'] ?? ''} на месте', channel: 1);
       case 'media.del':
         final id = d['id'] as String;
+        final row = (await tx.query('media', columns: ['device'], where: 'id = ?', whereArgs: [id])).firstOrNull;
+        if (row == null) return await _isDeleted(tx, id) ? ok : wait;
+        if (!await _authorOr(tx, e, row['device'] as String?)) return wait;
         await tx.insert('deleted', {'id': id, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
         for (final f in await tx.query('media_files', where: 'media_id = ?', whereArgs: [id])) {
           try {
@@ -1873,6 +2298,7 @@ class Repo extends ChangeNotifier {
         await tx.delete('media', where: 'id = ?', whereArgs: [id]);
         await tx.delete('messages', where: 'ref_id = ?', whereArgs: ['media:$id']);
       case 'obj':
+        if (!await _objAllowed(tx, e)) return wait;
         final id = d['id'] as String;
         final old = (await tx.query('objs', columns: ['ts', 'device'], where: 'id = ?', whereArgs: [id])).firstOrNull;
         final newer = old == null ||
@@ -1894,62 +2320,34 @@ class Repo extends ChangeNotifier {
         }
       case 'role':
         break; // роли считаются из журнала (roles()), чтобы чужая запись не перебила права гида
-      case 'expense.edit2':
-        // полная правка траты (описание, сумма, валюта, кто платил, доли); последняя побеждает по ts
-        final id = d['id'] as String;
-        final row = (await tx.query('expenses', columns: ['edit_ts'], where: 'id = ?', whereArgs: [id])).firstOrNull;
-        if (row == null || e.ts <= ((row['edit_ts'] as int?) ?? 0)) break;
-        await tx.update(
-            'expenses',
-            {
-              'edit_ts': e.ts,
-              for (final k in const ['title', 'category', 'amount_cents', 'currency', 'rate', 'trip_cents', 'payer_id', 'mode'])
-                if (d[k] != null) k: d[k],
-            },
-            where: 'id = ?',
-            whereArgs: [id]);
-        if (d['p'] is Map) {
-          await tx.delete('expense_parts', where: 'expense_id = ?', whereArgs: [id]);
-          for (final entry in (d['p'] as Map).entries) {
-            await tx.insert('expense_parts', {'expense_id': id, 'wallet_id': entry.key, 'cents': entry.value});
-          }
-        }
-        await tx.update('messages', {if (d['title'] != null) 'text': d['title'], if (d['payer_id'] != null) 'author_id': d['payer_id']},
-            where: 'ref_id = ? AND trip_id = ?', whereArgs: [id, e.tripId]);
-      case 'transfer.del':
-        // отмена возврата: перевод исчезает из балансов, в чате — строка, кто отменил
-        final id = d['id'] as String;
-        await tx.insert('deleted', {'id': id, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
-        final n = await tx.delete('transfers', where: 'id = ?', whereArgs: [id]);
-        await tx.delete('messages', where: 'id = ?', whereArgs: ['m-$id']);
-        final text = d['text'] as String?;
-        if (n > 0 && text != null && text.isNotEmpty) {
-          await tx.insert(
-            'messages',
-            Message(id: 'm-${e.id}', tripId: e.tripId, kind: MsgKind.system, text: text, created: DateTime.fromMillisecondsSinceEpoch(e.ts)).toMap(),
-            conflictAlgorithm: ignore,
-          );
-        }
-      case 'trip.unfinish':
-        // гид вернул поездку: отменяет завершение, сделанное раньше этой записи
-        final n = await tx.rawUpdate('UPDATE trips SET finished_at = 0, finished_by = NULL WHERE id = ? AND finished_at > 0 AND finished_at <= ?', [e.tripId, e.ts]);
-        if (n > 0) {
-          await tx.insert(
-            'messages',
-            Message(
-              id: 'm-${e.id}',
-              tripId: e.tripId,
-              kind: MsgKind.system,
-              text: '↩️ ${d['name'] ?? ''} вернул(а) поездку — она снова идёт',
-              created: DateTime.fromMillisecondsSinceEpoch(e.ts),
-              channel: 1,
-            ).toMap(),
-            conflictAlgorithm: ignore,
-          );
-        }
       default:
-        debugPrint('sync: неизвестный тип записи ${e.type} — пропускаем (новая версия у соседа)');
+        debugPrint('sync: неизвестный тип записи ${e.type} — применится после обновления приложения');
+        return EvSt.unknown;
     }
+    return ok;
+  }
+
+  /// Общие объекты: что ведут гид и помощники (распределение, анкеты, запись, сборы, памятки, дни, треки, билеты…),
+  /// а что — сам участник о себе (ответ, запись на активность, отметка «сдал», выбывание, «билет получил»).
+  static const _staffKinds = {'alloc', 'form', 'signup', 'fund', 'memo', 'day', 'tz', 'track', 'tkt', 'spay'};
+
+  Future<bool> _objAllowed(DatabaseExecutor tx, SyncEvent e) async {
+    final d = e.data;
+    final kind = d['kind'] as String? ?? '';
+    if (await _kindOf(tx, e.tripId) != 0) return true;
+    if (_staffKinds.contains(kind)) return _privAt(tx, e);
+    if (await _privAt(tx, e)) return true;
+    // о себе: участник в данных (или в прежней версии объекта при удалении) — это сам телефон
+    Object? member = (d['data'] as Map?)?['member'];
+    if (member == null && d['del'] == true) {
+      final old = (await tx.query('objs', columns: ['data'], where: 'id = ?', whereArgs: [d['id']])).firstOrNull;
+      if (old == null) return false; // удалять ещё нечего — подождём сам объект
+      try {
+        member = (jsonDecode(old['data'] as String) as Map)['member'];
+      } catch (_) {}
+    }
+    if (member == null) return true;
+    return _ownMember(tx, e, member);
   }
 
   // ---------- личное: ключи, отметки, контакты ----------
@@ -2161,6 +2559,8 @@ class Repo extends ChangeNotifier {
   }
 
   Future<void> createTrip(Trip trip, List<Wallet> wallets, List<Member> members, {String? systemText}) async {
+    // создатель — организатор (гид по умолчанию); так его знают и вступившие без связи (поле 'o' в приглашении)
+    if ((trip.organizer ?? '').isEmpty) trip.organizer = deviceId;
     final evs = <SyncEvent>[];
     await _db.transaction((tx) async {
       await tx.insert('trips', trip.toMap());
@@ -2241,8 +2641,11 @@ class Repo extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Удаляет поездку только с этого телефона.
+  /// Удаляет поездку только с этого телефона — со всем, что о ней хранится (таблицы, отметки, файлы).
+  /// Вступив снова, телефон получит историю с сервера и от соседей заново.
   Future<void> deleteTrip(String tripId) async {
+    final objIds = [for (final r in await _db.query('objs', columns: ['id'], where: 'trip_id = ?', whereArgs: [tripId])) r['id'] as String];
+    final forms = [for (final r in await _db.query('objs', columns: ['id'], where: "trip_id = ? AND kind = 'form'", whereArgs: [tripId])) r['id'] as String];
     await _db.transaction((tx) async {
       final ex = await tx.query('expenses', columns: ['id'], where: 'trip_id = ?', whereArgs: [tripId]);
       for (final e in ex) {
@@ -2256,11 +2659,31 @@ class Repo extends ChangeNotifier {
         } catch (_) {}
       }
       await tx.rawDelete('DELETE FROM media_files WHERE media_id IN (SELECT id FROM media WHERE trip_id = ?)', [tripId]);
-      for (final t in ['expenses', 'messages', 'members', 'wallets', 'transfers', 'plan_items', 'events', 'deleted', 'media', 'reactions', 'polls', 'votes', 'arrivals', 'pins', 'sos']) {
+      for (final t in [
+        'expenses', 'messages', 'members', 'wallets', 'transfers', 'plan_items', 'events', 'deleted', 'media', 'reactions', 'polls', //
+        'votes', 'arrivals', 'pins', 'sos', 'objs', 'pack_items', 'pack_checks', 'bookings', 'receipts',
+      ]) {
         await tx.delete(t, where: 'trip_id = ?', whereArgs: [tripId]);
       }
       await tx.delete('trips', where: 'id = ?', whereArgs: [tripId]);
+      // отметки на телефоне: <ключ>:<беседа>[:…], курсор сервера (по хешу), свои ответы анкет, билеты
+      await tx.delete('kv', where: "k LIKE ? OR k LIKE ? OR k = ?", whereArgs: ['%:$tripId', '%:$tripId:%', 'srv_cur:${tripHashOf(tripId)}']);
+      for (final f in forms) {
+        await tx.delete('kv', where: 'k LIKE ?', whereArgs: ['my_ans:$f:%']);
+      }
+      for (final o in objIds) {
+        await tx.delete('kv', where: 'k = ? OR k = ?', whereArgs: ['tkt:$o', 'tkt_src:$o']);
+      }
+      if (await getSetting('notes_trip') == tripId) await tx.delete('kv', where: 'k = ?', whereArgs: ['notes_trip']);
     });
+    // папки документов гида и организации (ответы-файлы, билеты)
+    try {
+      final docs = await getApplicationDocumentsDirectory();
+      for (final sub in ['guide', 'org']) {
+        final d = Directory(p.join(docs.path, sub, tripId));
+        if (d.existsSync()) d.deleteSync(recursive: true);
+      }
+    } catch (_) {} // нет path_provider (тесты)
     notifyListeners();
   }
 
@@ -2328,7 +2751,7 @@ class Repo extends ChangeNotifier {
     return Expense.fromMap(r.first, {for (final pRow in parts) pRow['wallet_id'] as String: pRow['cents'] as int});
   }
 
-  Future<void> addExpense(Expense e, String? authorId) => _one(e.tripId, 'expense', {'e': e.toMap(), 'p': e.parts});
+  Future<void> addExpense(Expense e, String? authorId) => _one(e.tripId, 'expense', {'e': e.toMap(), 'p': e.parts, if (authorId != null) 'author': authorId});
 
   /// Правка долей траты (выбывание, обновление траты за запись): у всех, последняя побеждает.
   Future<void> editExpense(Expense e) => _one(e.tripId, 'expense.edit', {
@@ -2374,6 +2797,18 @@ class Repo extends ChangeNotifier {
         'link': i.link,
         'files': i.files,
       });
+
+  /// Изменить только эти поля пункта плана (day — мс, at, time, title, lat, lng, note, link, files — список id) — у всех.
+  /// Правки разных полей с разных телефонов не затирают друг друга.
+  Future<void> editPlanFields(String tripId, String id, Map<String, Object?> fields) {
+    const allowed = {'day', 'time', 'title', 'lat', 'lng', 'at', 'note', 'link', 'files'};
+    final f = {
+      for (final e in fields.entries)
+        if (allowed.contains(e.key)) e.key: e.value is DateTime ? (e.value as DateTime).millisecondsSinceEpoch : e.value,
+    };
+    if (f.isEmpty) return Future.value();
+    return _one(tripId, 'plan.edit', {'id': id, ...f});
+  }
 
   Future<void> togglePlanItem(PlanItem i) async {
     i.done = !i.done;
@@ -2461,7 +2896,7 @@ class Repo extends ChangeNotifier {
   /// Реакции беседы: msgId → {memberId → emoji}.
   Future<Map<String, Map<String, String>>> reactions(String tripId) async {
     final out = <String, Map<String, String>>{};
-    for (final r in await _db.query('reactions', where: 'trip_id = ?', whereArgs: [tripId])) {
+    for (final r in await _db.query('reactions', where: "trip_id = ? AND emoji != ''", whereArgs: [tripId])) {
       (out[r['msg_id'] as String] ??= {})[r['member_id'] as String? ?? ''] = r['emoji'] as String;
     }
     return out;
@@ -2857,7 +3292,7 @@ class Repo extends ChangeNotifier {
 
   /// Записи журнала одного типа (новые в конце) — для служебных журналов вроде «гид открыл документ».
   Future<List<SyncEvent>> eventsOfType(String tripId, String type) async {
-    final r = await _db.query('events', where: 'trip_id = ? AND type = ?', whereArgs: [tripId, type], orderBy: 'ts ASC');
+    final r = await _db.query('events', where: 'trip_id = ? AND type = ?', whereArgs: [tripId, type], orderBy: 'ts ASC, id ASC');
     return r.map(SyncEvent.fromRow).toList();
   }
 
@@ -2869,9 +3304,17 @@ class Repo extends ChangeNotifier {
 
   // ---------- завершение поездки и фотокнига (ТЗ 6.12) ----------
 
-  /// Телефон организатора — того, кто создал поездку (первая запись в журнале).
-  Future<String?> organizerDevice(String tripId) async {
-    final r = await _db.query('events', columns: ['device'], where: 'trip_id = ?', whereArgs: [tripId], orderBy: 'ts ASC, seq ASC', limit: 1);
+  /// Телефон организатора — того, кто создал беседу (Trip.organizer; приходит в приглашении).
+  /// Старая беседа или приглашение без организатора — самая ранняя запись другого телефона: себя организатором
+  /// без явной отметки не считаем (вступивший без связи иначе стал бы гидом у себя).
+  Future<String?> organizerDevice(String tripId) => _organizerTx(_db, tripId);
+
+  Future<String?> _organizerTx(DatabaseExecutor tx, String tripId) async {
+    final t = (await tx.query('trips', columns: ['organizer'], where: 'id = ?', whereArgs: [tripId])).firstOrNull;
+    final o = t?['organizer'] as String?;
+    if (o != null && o.isNotEmpty) return o;
+    final r = await tx.query('events',
+        columns: ['device'], where: 'trip_id = ? AND device != ?', whereArgs: [tripId, deviceId], orderBy: 'ts ASC, device ASC, seq ASC', limit: 1);
     return r.firstOrNull?['device'] as String?;
   }
 
@@ -3028,17 +3471,25 @@ class Repo extends ChangeNotifier {
 
   /// Роли в поездке. Гид — организатор (создатель), пока роль не передана. Запись о роли принимается,
   /// только если её сделал телефон гида или помощника на тот момент — участник сам себя не повысит.
-  Future<Roles> roles(String tripId) async {
-    final members = await _db.query('members', columns: ['id', 'device'], where: 'trip_id = ?', whereArgs: [tripId]);
+  Future<Roles> roles(String tripId) => _rolesTx(_db, tripId);
+
+  /// Роли по журналу до момента [at] (мс; null — все записи). Порядок — время, затем id записи (одинаково везде).
+  Future<Roles> _rolesTx(DatabaseExecutor tx, String tripId, {int? at}) async {
+    final members = await tx.query('members', columns: ['id', 'device'], where: 'trip_id = ?', whereArgs: [tripId]);
     final devOf = {for (final m in members) m['id'] as String: m['device'] as String?};
-    final org = await organizerDevice(tripId);
+    final org = await _organizerTx(tx, tripId);
     String? guide = devOf.entries.where((e) => e.value != null && e.value == org).firstOrNull?.key;
     final assistants = <String>{};
     bool can(String device) =>
         device == org && guide == null ||
         (guide != null && devOf[guide] == device) ||
         assistants.any((a) => devOf[a] == device);
-    for (final e in await eventsOfType(tripId, 'role')) {
+    final rows = await tx.query('events',
+        where: at == null ? "trip_id = ? AND type = 'role'" : "trip_id = ? AND type = 'role' AND ts <= ?",
+        whereArgs: [tripId, if (at != null) at],
+        orderBy: 'ts ASC, id ASC');
+    for (final r in rows) {
+      final e = SyncEvent.fromRow(r);
       if (!can(e.device)) continue;
       final m = e.data['member'] as String?;
       if (m == null) continue;
@@ -3120,5 +3571,27 @@ class Repo extends ChangeNotifier {
     ).toMap());
     final e = await emitEvent(tripId, 'member.del', {'member': me['id']});
     return e.id;
+  }
+
+  // ---------- 1.2: фундамент ----------
+
+  /// Кто добавил участника в беседу (телефон автора записи «member»): ему можно убрать участника.
+  Future<String?> memberAddedBy(String tripId, String memberId) async {
+    for (final e in await eventsOfType(tripId, 'member')) {
+      if (e.data['id'] == memberId) return e.device;
+    }
+    return null;
+  }
+
+  /// Сколько телефонов в беседе (участники с известным телефоном, включая этот).
+  Future<int> phonesInTrip(String tripId) async {
+    final r = await _db.rawQuery('SELECT COUNT(DISTINCT device) AS n FROM members WHERE trip_id = ? AND device IS NOT NULL', [tripId]);
+    return (r.first['n'] as int?) ?? 0;
+  }
+
+  /// Записи, отложенные или отвергнутые при применении (для диагностики): тип → сколько.
+  Future<Map<String, int>> notAppliedStats(String tripId) async {
+    final r = await _db.rawQuery('SELECT type, st, COUNT(*) AS n FROM events WHERE trip_id = ? AND st > 0 GROUP BY type, st', [tripId]);
+    return {for (final x in r) '${x['type']}/${x['st']}': x['n'] as int};
   }
 }
