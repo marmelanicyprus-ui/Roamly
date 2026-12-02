@@ -12,6 +12,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../data.dart';
+import '../i18n.dart';
 import '../money.dart';
 
 /// Больше фото в книге — тяжелее файл; лучшие выбираются по реакциям, поровну по дням.
@@ -81,7 +82,7 @@ Future<PhotobookResult> buildPhotobook(Repo repo, TripBundle b) async {
   final expenses = await repo.expenses(t.id);
   final total = expenses.fold<int>(0, (a, e) => a + e.tripCents);
 
-  final dayFmt = DateFormat('d MMMM, EEEE', 'ru');
+  final dayFmt = DateFormat('d MMMM, EEEE', lang);
   final days = <DateTime>[];
   for (var d = DateTime(t.start.year, t.start.month, t.start.day);
       !d.isAfter(DateTime(t.end.year, t.end.month, t.end.day)) && days.length < 60;
@@ -97,8 +98,8 @@ Future<PhotobookResult> buildPhotobook(Repo repo, TripBundle b) async {
         return false;
       }).toList();
 
-  final doc = pw.Document(title: 'Фотокнига — ${_clean(t.name)}', author: 'Roamly Rest', theme: theme);
-  final dates = '${DateFormat('d MMMM', 'ru').format(t.start)} — ${DateFormat('d MMMM yyyy', 'ru').format(t.end)}';
+  final doc = pw.Document(title: '${tr('Фотокнига')} — ${_clean(t.name)}', author: 'Roamly Rest', theme: theme);
+  final dates = '${DateFormat('d MMMM', lang).format(t.start)} — ${DateFormat('d MMMM yyyy', lang).format(t.end)}';
   final best = [...photos]..sort((a, c) => (score[c.id] ?? 0).compareTo(score[a.id] ?? 0));
 
   // обложка
@@ -136,7 +137,7 @@ Future<PhotobookResult> buildPhotobook(Repo repo, TripBundle b) async {
       pageFormat: PdfPageFormat.a4,
       margin: const pw.EdgeInsets.all(32),
       build: (_) => [
-        pw.Text('День ${i + 1}', style: const pw.TextStyle(fontSize: 12, color: muted)),
+        pw.Text(trf('День {0}', [i + 1]), style: const pw.TextStyle(fontSize: 12, color: muted)),
         pw.Text(dayFmt.format(d), style: pw.TextStyle(fontSize: 22, fontWeight: pw.FontWeight.bold, color: accent)),
         pw.SizedBox(height: 8),
         for (final n in notes.take(12)) pw.Bullet(text: n, style: const pw.TextStyle(fontSize: 11)),
@@ -172,13 +173,13 @@ Future<PhotobookResult> buildPhotobook(Repo repo, TripBundle b) async {
     pageFormat: PdfPageFormat.a4,
     margin: const pw.EdgeInsets.all(36),
     build: (_) => pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
-      pw.Text('Итоги', style: pw.TextStyle(fontSize: 26, fontWeight: pw.FontWeight.bold, color: accent)),
+      pw.Text(tr('Итоги'), style: pw.TextStyle(fontSize: 26, fontWeight: pw.FontWeight.bold, color: accent)),
       pw.SizedBox(height: 14),
       for (final (k, v) in [
-        ('Дней', '${days.length}'),
-        ('Участников', '${b.members.length}'),
-        ('Фото', '${all.length}'),
-        if (total > 0) ('Общие траты', money(total, t.currency)),
+        (tr('Дней'), '${days.length}'),
+        (tr('Участников'), '${b.members.length}'),
+        (tr('Фото'), '${all.length}'),
+        if (total > 0) (tr('Общие траты'), money(total, t.currency)),
       ])
         pw.Padding(
           padding: const pw.EdgeInsets.symmetric(vertical: 3),
@@ -189,7 +190,7 @@ Future<PhotobookResult> buildPhotobook(Repo repo, TripBundle b) async {
         ),
       if (best.length > 1) ...[
         pw.SizedBox(height: 20),
-        pw.Text('Лучшие фото', style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold)),
+        pw.Text(tr('Лучшие фото'), style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold)),
         pw.SizedBox(height: 8),
         pw.Wrap(spacing: 8, runSpacing: 8, children: [
           for (final m in best.take(6))
@@ -201,7 +202,7 @@ Future<PhotobookResult> buildPhotobook(Repo repo, TripBundle b) async {
         ]),
       ],
       pw.Spacer(),
-      pw.Text('Собрано в Roamly Rest · ${DateFormat('d MMMM yyyy', 'ru').format(DateTime.now())}',
+      pw.Text('${tr('Собрано в Roamly Rest')} · ${DateFormat('d MMMM yyyy', lang).format(DateTime.now())}',
           style: const pw.TextStyle(fontSize: 10, color: muted)),
     ]),
   ));
@@ -209,7 +210,7 @@ Future<PhotobookResult> buildPhotobook(Repo repo, TripBundle b) async {
   final dir = Directory(p.join((await getApplicationDocumentsDirectory()).path, 'photobooks'));
   await dir.create(recursive: true);
   final safe = _clean(t.name).replaceAll(RegExp(r'[^\p{L}\p{N} _-]', unicode: true), '').trim();
-  final path = p.join(dir.path, 'Фотокнига — ${safe.isEmpty ? 'поездка' : safe}.pdf');
+  final path = p.join(dir.path, '${tr('Фотокнига')} — ${safe.isEmpty ? tr('поездка') : safe}.pdf');
   await File(path).writeAsBytes(await doc.save());
   return PhotobookResult(path, photos.length, missing);
 }

@@ -22,7 +22,7 @@ import 'media_service.dart';
 
 enum Attach { gallery, camera, videoGallery, videoCamera, note, file }
 
-/// Выбрать и отправить вложение в беседу.
+/// Выбрать и отправить вложение в беседу. [channel]: 0 — «Чат», 1 — «Важное», 2 — только альбом.
 Future<void> pickAndSend(BuildContext context, TripBundle b, Attach what, {int channel = 0}) async {
   final s = App.read(context);
   final messenger = ScaffoldMessenger.of(context);
@@ -32,16 +32,24 @@ Future<void> pickAndSend(BuildContext context, TripBundle b, Attach what, {int c
   try {
     switch (what) {
       case Attach.gallery:
-        final files = await picker.pickMultiImage();
-        if (files.isEmpty) return;
-        busy(files.length == 1 ? tr('Отправляю фото…') : trf('Отправляю {0} фото…', [files.length]));
-        for (final f in files) {
-          await s.media.addPhoto(b, f.path, channel: channel);
-        }
       case Attach.camera:
-        final f = await picker.pickImage(source: ImageSource.camera);
-        if (f == null) return;
-        await s.media.addPhoto(b, f.path, channel: channel);
+        final List<String> paths;
+        if (what == Attach.gallery) {
+          paths = [for (final f in await picker.pickMultiImage()) f.path];
+        } else {
+          final f = await picker.pickImage(source: ImageSource.camera);
+          paths = f == null ? [] : [f.path];
+        }
+        if (paths.isEmpty || !context.mounted) return;
+        // предпросмотр: подпись и куда отправить («Чат» или «Важное»)
+        final r = await nav.push<(String, int)>(MaterialPageRoute(builder: (_) => PhotoPreviewScreen(paths: paths, channel: channel, offerChannel: b.trip.isTrip || b.trip.isGroup)));
+        if (r == null) return;
+        busy(paths.length == 1 ? tr('Отправляю фото…') : trf('Отправляю {0} фото…', [paths.length]));
+        var first = true;
+        for (final path in paths) {
+          await s.media.addPhoto(b, path, channel: r.$2, caption: first && r.$1.isNotEmpty ? r.$1 : null);
+          first = false;
+        }
       case Attach.videoGallery:
       case Attach.videoCamera:
         final f = await picker.pickVideo(
@@ -51,9 +59,23 @@ Future<void> pickAndSend(BuildContext context, TripBundle b, Attach what, {int c
         if (f == null) return;
         final size = await File(f.path).length();
         if (size > 50 * 1024 * 1024) {
-          busy(trf('Видео {0}: через интернет такое не уйдёт, только рядом по Wi‑Fi', [formatSize(size)]));
+          if (!context.mounted) return;
+          // через интернет такое не уйдёт: честно спросить, что делать
+          final ok = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: Text(trf('Видео {0}', [formatSize(size)])),
+              content: Text(tr('Больше 50 МБ — через интернет оно не уйдёт, только рядом по Wi‑Fi. Можно записать видео покороче или отправить его только тем, кто рядом.')),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
+                FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Только рядом'))),
+              ],
+            ),
+          );
+          if (ok != true) return;
+          busy(tr('Видео уйдёт только тем, кто рядом'));
         } else {
-          busy(tr('Отправляю видео…'));
+          busy(s.economyNow ? tr('Видео ждёт Wi‑Fi — или нажмите «Отправить» под ним') : tr('Отправляю видео…'));
         }
         await s.media.addVideo(b, f.path, durMs: await videoDuration(f.path), channel: channel);
       case Attach.note:
@@ -70,6 +92,91 @@ Future<void> pickAndSend(BuildContext context, TripBundle b, Attach what, {int c
   }
 }
 
+/// Предпросмотр фото перед отправкой: листание, подпись, «Чат» или «Важное». Возвращает (подпись, канал).
+class PhotoPreviewScreen extends StatefulWidget {
+  const PhotoPreviewScreen({super.key, required this.paths, required this.channel, this.offerChannel = false});
+  final List<String> paths;
+  final int channel;
+  final bool offerChannel;
+  @override
+  State<PhotoPreviewScreen> createState() => _PhotoPreviewScreenState();
+}
+
+class _PhotoPreviewScreenState extends State<PhotoPreviewScreen> {
+  final _caption = TextEditingController();
+  late int _channel = widget.channel;
+  int _page = 0;
+
+  @override
+  void dispose() {
+    _caption.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: Text(widget.paths.length > 1 ? '${_page + 1} / ${widget.paths.length}' : tr('Фото')),
+      ),
+      body: Column(children: [
+        Expanded(
+          child: PageView(
+            onPageChanged: (i) => setState(() => _page = i),
+            children: [
+              for (final path in widget.paths) InteractiveViewer(child: Center(child: Image.file(File(path), fit: BoxFit.contain))),
+            ],
+          ),
+        ),
+        Material(
+          color: Theme.of(context).colorScheme.surface,
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(12, 8, 12, 8 + MediaQuery.of(context).viewInsets.bottom),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                if (widget.offerChannel && widget.channel != 2)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: SegmentedButton<int>(
+                      segments: [
+                        ButtonSegment(value: 0, label: Text(tr('Чат')), icon: const Icon(Icons.chat_bubble_outline)),
+                        ButtonSegment(value: 1, label: Text(tr('Важное')), icon: const Icon(Icons.priority_high)),
+                      ],
+                      selected: {_channel},
+                      showSelectedIcon: false,
+                      onSelectionChanged: (v) => setState(() => _channel = v.first),
+                    ),
+                  ),
+                Row(children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _caption,
+                      minLines: 1,
+                      maxLines: 3,
+                      textCapitalization: TextCapitalization.sentences,
+                      decoration: InputDecoration(hintText: tr('Подпись'), isDense: true, border: const OutlineInputBorder()),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    icon: const Icon(Icons.send),
+                    tooltip: tr('Отправить'),
+                    onPressed: () => Navigator.pop(context, (_caption.text.trim(), _channel)),
+                  ),
+                ]),
+              ]),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
 Future<int> videoDuration(String path) async {
   final c = VideoPlayerController.file(File(path));
   try {
@@ -82,30 +189,51 @@ Future<int> videoDuration(String path) async {
   }
 }
 
-/// Меню «прикрепить» с вложениями (+ дополнительные пункты беседы сверху).
+/// Меню «прикрепить»: сначала сетка значков (галерея и камера — первыми), ниже дополнительные пункты беседы.
 void showAttachSheet(BuildContext context, TripBundle b, {int channel = 0, List<Widget> extra = const []}) {
   showModalBottomSheet(
     context: context,
     showDragHandle: true,
+    isScrollControlled: true,
     builder: (ctx) {
-      Widget item(IconData icon, String title, Attach a) => ListTile(
-            leading: Icon(icon),
-            title: Text(title),
+      Widget item(IconData icon, String title, Attach a) => InkWell(
+            borderRadius: BorderRadius.circular(12),
             onTap: () {
               Navigator.pop(ctx);
               pickAndSend(context, b, a, channel: channel);
             },
+            child: SizedBox(
+              width: 92,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  CircleAvatar(
+                    radius: 24,
+                    backgroundColor: Theme.of(ctx).colorScheme.primaryContainer,
+                    child: Icon(icon, color: Theme.of(ctx).colorScheme.onPrimaryContainer),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(title, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+                ]),
+              ),
+            ),
           );
       return SafeArea(
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Wrap(alignment: WrapAlignment.center, spacing: 4, runSpacing: 4, children: [
+                item(Icons.photo_library_outlined, tr('Галерея'), Attach.gallery),
+                item(Icons.photo_camera_outlined, tr('Камера'), Attach.camera),
+                item(Icons.video_library_outlined, tr('Видео'), Attach.videoGallery),
+                item(Icons.videocam_outlined, tr('Снять видео'), Attach.videoCamera),
+                item(Icons.radio_button_checked, tr('Кружок'), Attach.note),
+                item(Icons.description_outlined, tr('Файл'), Attach.file),
+              ]),
+            ),
+            if (extra.isNotEmpty) const Divider(),
             ...extra,
-            item(Icons.photo_library_outlined, tr('Фото из галереи'), Attach.gallery),
-            item(Icons.photo_camera_outlined, tr('Снять фото'), Attach.camera),
-            item(Icons.video_library_outlined, tr('Видео из галереи'), Attach.videoGallery),
-            item(Icons.videocam_outlined, tr('Снять видео'), Attach.videoCamera),
-            item(Icons.radio_button_checked, tr('Видеосообщение (кружок)'), Attach.note),
-            item(Icons.description_outlined, tr('Файл: билет, бронь, PDF'), Attach.file),
           ]),
         ),
       );
@@ -162,11 +290,27 @@ class MediaBubble extends StatelessWidget {
       listenable: svc,
       builder: (context, _) => switch (media.kind) {
         MediaKind.photo => _photo(context),
-        MediaKind.video => _video(context),
+        MediaKind.video => Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [_video(context), _holdBar(context)]),
         MediaKind.note => NoteBubble(media: media, path: local['v']),
         MediaKind.voice => VoiceBubble(media: media, path: local['a']),
         MediaKind.file => _file(context),
       },
+    );
+  }
+
+  /// Экономный режим придержал своё вложение — «Отправить сейчас».
+  Widget _holdBar(BuildContext context) {
+    final svc = App.read(context).media;
+    final mine = b.me?.id != null && b.me?.id == media.authorId;
+    if (!mine || !svc.held.contains(media.id)) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: TextButton.icon(
+        style: TextButton.styleFrom(padding: EdgeInsets.zero, visualDensity: VisualDensity.compact),
+        onPressed: () => svc.sendNow(media),
+        icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+        label: Text(tr('Экономный режим: отправить сейчас')),
+      ),
     );
   }
 
@@ -456,8 +600,18 @@ class PhotoViewer extends StatefulWidget {
 }
 
 class _PhotoViewerState extends State<PhotoViewer> {
-  Map<String, String> _local = {};
+  Map<String, Map<String, String>> _all = {};
+  List<Media> _items = [];
+  late final PageController _page;
+  int _cur = 0;
   Repo? _repo;
+
+  @override
+  void initState() {
+    super.initState();
+    _items = [widget.media];
+    _page = PageController();
+  }
 
   @override
   void didChangeDependencies() {
@@ -472,19 +626,35 @@ class _PhotoViewerState extends State<PhotoViewer> {
   @override
   void dispose() {
     _repo?.removeListener(_load);
+    _page.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
     final all = await _repo!.localMediaFiles();
-    if (mounted) setState(() => _local = all[widget.media.id] ?? {});
+    // все фото беседы по порядку — листаем пальцем влево-вправо
+    final photos = await _repo!.mediaList(tripId: widget.media.tripId, kinds: {MediaKind.photo})
+      ..sort((a, b) => a.created.compareTo(b.created));
+    if (!mounted) return;
+    final first = _items.length == 1 && photos.length > 1;
+    setState(() {
+      _all = all;
+      if (photos.isNotEmpty) {
+        final curId = _items[_cur.clamp(0, _items.length - 1)].id;
+        _items = photos;
+        final at = photos.indexWhere((m) => m.id == curId);
+        _cur = at < 0 ? 0 : at;
+      }
+    });
+    if (first) WidgetsBinding.instance.addPostFrameCallback((_) => _page.hasClients ? _page.jumpToPage(_cur) : null);
   }
 
   @override
   Widget build(BuildContext context) {
     final s = App.of(context);
-    final m = widget.media;
-    final path = _local['o'] ?? _local['p'];
+    final m = _items[_cur.clamp(0, _items.length - 1)];
+    final local = _all[m.id] ?? {};
+    final path = local['o'] ?? local['p'];
     final mine = widget.b.me?.id != null && widget.b.me?.id == m.authorId;
     final author = widget.b.member(m.authorId)?.name ?? '';
     return ListenableBuilder(
@@ -495,9 +665,9 @@ class _PhotoViewerState extends State<PhotoViewer> {
           appBar: AppBar(
             backgroundColor: Colors.black,
             foregroundColor: Colors.white,
-            title: Text(author, style: const TextStyle(fontSize: 16)),
+            title: Text(_items.length > 1 ? '$author · ${_cur + 1} / ${_items.length}' : author, style: const TextStyle(fontSize: 16)),
             actions: [
-              if (_local['o'] == null && m.parts.containsKey('o'))
+              if (local['o'] == null && m.parts.containsKey('o'))
                 IconButton(
                   tooltip: trf('Скачать оригинал ({0}) — только рядом', [formatSize(m.parts['o']!.size)]),
                   icon: s.media.isActive(m.id, 'o')
@@ -521,13 +691,25 @@ class _PhotoViewerState extends State<PhotoViewer> {
           ),
           body: Column(children: [
             Expanded(
-              child: InteractiveViewer(
-                maxScale: 5,
-                child: Center(
-                  child: path != null ? Image.file(File(path), fit: BoxFit.contain, gaplessPlayback: true) : _thumbImage(m, fit: BoxFit.contain),
-                ),
+              child: PageView.builder(
+                controller: _page,
+                itemCount: _items.length,
+                onPageChanged: (i) => setState(() => _cur = i),
+                itemBuilder: (_, i) {
+                  final mi = _items[i];
+                  final l = _all[mi.id] ?? {};
+                  final pi = l['o'] ?? l['p'];
+                  return InteractiveViewer(
+                    maxScale: 5,
+                    child: Center(
+                      child: pi != null ? Image.file(File(pi), fit: BoxFit.contain, gaplessPlayback: true) : _thumbImage(mi, fit: BoxFit.contain),
+                    ),
+                  );
+                },
               ),
             ),
+            if (m.caption != null && m.caption!.isNotEmpty)
+              Container(width: double.infinity, color: Colors.black54, padding: const EdgeInsets.fromLTRB(16, 8, 16, 8), child: Text(m.caption!, style: const TextStyle(color: Colors.white))),
             if (path == null || s.media.failure(m.id, 'o') != null)
               Padding(
                 padding: const EdgeInsets.all(12),

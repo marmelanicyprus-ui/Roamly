@@ -1268,7 +1268,9 @@ class OrgService extends ChangeNotifier {
       DateTime? move(DateTime? t) {
         if (t == null) return null;
         final (d, hm) = tripWall(old, t);
-        return DateTime.fromMillisecondsSinceEpoch(tripMoment(tz, d, hm) + t.second * 1000);
+        // бронь «только дата» (метка 7 мс) остаётся полуднем нового пояса
+        if (t.millisecond == 7) return DateTime.fromMillisecondsSinceEpoch(tripMoment(tz, d, '12:00') ~/ 1000 * 1000 + 7);
+        return DateTime.fromMillisecondsSinceEpoch(tripMoment(tz, d, hm));
       }
       final s = move(x.start), e = move(x.end);
       if (s == x.start && e == x.end) continue;

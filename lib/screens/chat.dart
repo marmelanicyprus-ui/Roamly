@@ -13,6 +13,7 @@ import '../app_state.dart';
 import '../org/roles_ui.dart' show nameWithRole;
 import '../share/maps_link.dart';
 import '../share/share_in.dart' show addPlaceToTrip, addTextToTrip;
+import '../share/suggest.dart' show SuggestionAction, isSuggestionRef;
 import 'pack_list.dart' show parsePackLines, pastePackList;
 import '../calls/call_screen.dart';
 import '../data.dart';
@@ -1230,6 +1231,12 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab> {
             icon: const Icon(Icons.directions, size: 18),
             label: Text(tr('Маршрут')),
           ),
+      ]);
+    } else if (isSuggestionRef(m.refId)) {
+      // предложение в план / точку сбора: у гида и помощников — кнопка «Добавить»
+      body = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        _richText(m.text, cs),
+        SuggestionAction(b: widget.b, refId: m.refId!),
       ]);
     } else if (poll != null) {
       body = _pollBody(poll, cs);

@@ -21,6 +21,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../app_state.dart' show TrafficMeter;
 import '../data.dart';
+import '../i18n.dart';
 import '../sync/nearby_sync.dart';
 import '../sync/server_sync.dart' show serverHost, ServerAuth;
 import 'photo_geo.dart';
@@ -57,6 +58,25 @@ class MediaService extends ChangeNotifier {
   final Map<String, double> active = {};
   final Map<String, DateTime> _lastTry = {};
   final Map<String, String> _failed = {}; // "id:part" → причина (для подписи)
+
+  /// Свои вложения, которые экономный режим пока не отправил (видео, большие файлы): ждут Wi‑Fi или кнопку.
+  final Set<String> held = {};
+  final Set<String> _force = {};
+
+  /// Кнопка «Отправить сейчас» у своего вложения в экономном режиме.
+  void sendNow(Media m) {
+    _force.add(m.id);
+    held.remove(m.id);
+    notifyListeners();
+    schedule(const Duration(milliseconds: 300));
+  }
+
+  /// Экономный режим: само уходит лёгкое — миниатюры, голосовые, файлы до 2 МБ; видео и большое — по кнопке или в Wi‑Fi.
+  static bool _sendInEconomy(Media m, String part) {
+    if (part == 'o') return false;
+    if (part == 'p' || part == 'a') return true;
+    return (m.parts[part]?.size ?? 0) <= _roamingFileMax;
+  }
 
   String? failure(String mediaId, String part) => _failed['$mediaId:$part'];
   bool isActive(String mediaId, String part) => active.containsKey('$mediaId:$part');
@@ -124,7 +144,7 @@ class MediaService extends ChangeNotifier {
     geo ??= await exifLatLng(orig);
     final prevPath = await _pathFor(t, id, 'p', '.jpg');
     final prev = await FlutterImageCompress.compressWithFile(orig, minWidth: 1600, minHeight: 1600, quality: 80);
-    if (prev == null) throw 'Не удалось обработать фото';
+    if (prev == null) throw tr('Не удалось обработать фото');
     await File(prevPath).writeAsBytes(prev);
     final thumb = await _thumbFromImage(prevPath);
     final m = Media(
@@ -247,8 +267,14 @@ class MediaService extends ChangeNotifier {
   Future<void> _uploadAll() async {
     if (!serverOn()) return;
     final roaming = isRoaming();
+    final economy = isEconomy();
+    final stillHeld = <String>{};
     for (final (m, part, path) in await repo.pendingUploads()) {
       if (roaming && !auto(m, part, Via.roaming)) continue;
+      if (economy && !_force.contains(m.id) && !_sendInEconomy(m, part)) {
+        stillHeld.add(m.id);
+        continue;
+      }
       if ((m.parts[part]?.size ?? 0) > _serverMax) {
         await repo.markUploaded(m.id, part); // только рядом
         continue;
@@ -259,6 +285,12 @@ class MediaService extends ChangeNotifier {
       } catch (e) {
         debugPrint('media: загрузка ${m.id}.$part: $e');
       }
+    }
+    if (!(held.length == stillHeld.length && held.containsAll(stillHeld))) {
+      held
+        ..clear()
+        ..addAll(stillHeld);
+      notifyListeners();
     }
   }
 
@@ -307,12 +339,12 @@ class MediaService extends ChangeNotifier {
       return;
     }
     if (part == 'o') {
-      _failed[key] = 'Оригинал передаётся только рядом';
+      _failed[key] = tr('Оригинал передаётся только рядом');
       notifyListeners();
       return;
     }
     if (!serverOn()) {
-      _failed[key] = isRoaming() ? 'Роуминг: интернет выключен' : 'Нет связи';
+      _failed[key] = isRoaming() ? tr('Роуминг: интернет выключен') : tr('Нет связи');
       notifyListeners();
       return;
     }
@@ -354,7 +386,7 @@ class MediaService extends ChangeNotifier {
     try {
       final r = await http.get(_blobUri(m, part));
       if (r.statusCode == 404) {
-        _failed[key] = 'Ещё не загружено отправителем';
+        _failed[key] = tr('Ещё не загружено отправителем');
         return;
       }
       if (r.statusCode != 200) throw 'сервер ответил ${r.statusCode}';
@@ -365,7 +397,7 @@ class MediaService extends ChangeNotifier {
       await File(tmp).writeAsBytes(plain);
       await accept(m.id, part, tmp);
     } catch (e) {
-      _failed[key] = 'Не загрузилось';
+      _failed[key] = tr('Не загрузилось');
       debugPrint('media: скачивание $key: $e');
     } finally {
       active.remove(key);
@@ -452,9 +484,9 @@ Future<Uint8List> _decrypt(List<Uint8List> a) async {
 }
 
 String formatSize(int bytes) {
-  if (bytes < 1024) return '$bytes Б';
-  if (bytes < 1024 * 1024) return '${(bytes / 1024).round()} КБ';
-  return '${(bytes / 1024 / 1024).toStringAsFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} МБ';
+  if (bytes < 1024) return '$bytes ${tr('Б')}';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).round()} ${tr('КБ')}';
+  return '${(bytes / 1024 / 1024).toStringAsFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} ${tr('МБ')}';
 }
 
 String formatDur(int ms) {
