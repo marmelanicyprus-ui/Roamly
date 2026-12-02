@@ -9,12 +9,12 @@ class MapPlace {
   const MapPlace(this.lat, this.lng, this.name);
 }
 
-final _linkRe = RegExp(r'https?://(?:www\.)?(?:google\.[a-z.]+/maps\S*|maps\.google\.[a-z.]+\S*|maps\.app\.goo\.gl/\S+|goo\.gl/maps/\S+|maps\.apple\.com/\S*|(?:www\.)?openstreetmap\.org/\S*|yandex\.[a-z]+/maps\S*)', caseSensitive: false);
+final _linkRe = RegExp(r'https?://(?:www\.)?(?:google\.[a-z.]+/maps\S*|maps\.google\.[a-z.]+\S*|maps\.app\.goo\.gl/\S+|goo\.gl/maps/\S+|maps\.apple\.com/\S*|(?:www\.)?openstreetmap\.org/\S*|yandex\.[a-z.]+/maps\S*)', caseSensitive: false);
 
 /// Первая ссылка на карту в тексте (или null).
 String? findMapsLink(String text) => _linkRe.firstMatch(text)?.group(0)?.replaceAll(RegExp(r'[).,;!?»"]+$'), '');
 
-bool isShortMapsLink(String url) => RegExp(r'maps\.app\.goo\.gl|goo\.gl/maps', caseSensitive: false).hasMatch(url);
+bool isShortMapsLink(String url) => RegExp(r'maps\.app\.goo\.gl|goo\.gl/maps|yandex\.[a-z.]+/maps/-/', caseSensitive: false).hasMatch(url);
 
 bool _ok(double lat, double lng) => lat.abs() <= 90 && lng.abs() <= 180 && !(lat == 0 && lng == 0);
 
@@ -22,6 +22,20 @@ bool _ok(double lat, double lng) => lat.abs() <= 90 && lng.abs() <= 180 && !(lat
 MapPlace? parseMapsLink(String url) {
   final u = Uri.decodeFull(url.replaceAll('+', ' '));
   double? lat, lng;
+  // Яндекс.Карты: ll=<долгота>,<широта> и pt=<долгота>,<широта> (порядок — наоборот, чем у Google)
+  if (RegExp(r'yandex\.[a-z.]+/', caseSensitive: false).hasMatch(u)) {
+    // метка (pt) точнее центра карты (ll)
+    const num = r'(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)';
+    final y = RegExp(r'[?&](?:pt|whatshere\[point\])=' + num).firstMatch(u) ?? RegExp(r'[?&]ll=' + num).firstMatch(u);
+    if (y != null) {
+      final la = double.tryParse(y.group(2)!), lo = double.tryParse(y.group(1)!);
+      if (la != null && lo != null && _ok(la, lo)) {
+        final name = RegExp(r'[?&]text=([^&]+)').firstMatch(u)?.group(1) ?? '';
+        return MapPlace(la, lo, name.trim());
+      }
+    }
+    return null;
+  }
   // !3d<lat>!4d<lng> — точное место (точнее, чем центр карты @…)
   var m = RegExp(r'!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)').firstMatch(u);
   m ??= RegExp(r'[?&](?:q|query|ll|sll|daddr|destination|center|mlat)=(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)').firstMatch(u);

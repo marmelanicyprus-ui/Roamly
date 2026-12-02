@@ -176,7 +176,8 @@ class _PlanTabState extends State<PlanTab> with RepoListener<PlanTab> {
     final tz = await org.tripTz(t);
     final su = {for (final o in await repo.objs(t, kSignup)) '${o.data['plan']}'};
     final r = await org.roles(t);
-    if (mounted) setState(() {
+    if (!mounted) return;
+    setState(() {
       _items = items;
       _bookings = bookings;
       _pack = pack;

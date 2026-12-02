@@ -12,7 +12,9 @@ import 'package:roamly/i18n.dart';
 
 import '../app_state.dart';
 import '../data.dart';
+import 'package:path/path.dart' as p;
 import '../screens/bookings.dart' show addBookingFromFile;
+import '../screens/plan_tab.dart' show addPlanDialog;
 import '../screens/trip.dart' show TripScreen;
 import 'maps_link.dart';
 
@@ -54,21 +56,32 @@ class _ShareInScreenState extends State<ShareInScreen> {
   List<Trip> _trips = [];
   MapPlace? _place;
   bool _resolving = false;
+  bool _loaded = false;
 
   @override
   void initState() {
     super.initState();
     final repo = App.read(context).repo;
-    repo.trips().then((l) {
+    repo.trips().then((l) async {
       final now = DateTime.now();
-      final list = l.where((t) => t.isTrip && !t.archived).toList()
+      // завершённые поездки не предлагаем — в них уже ничего не добавить
+      final open = <Trip>[];
+      for (final t in l) {
+        if (t.isTrip && !t.archived && !await repo.isFinished(t.id)) open.add(t);
+      }
+      final list = open
         // сначала идущие и будущие, ближайшие — выше
         ..sort((a, b) {
           int rank(Trip t) => t.end.isBefore(now.subtract(const Duration(days: 1))) ? 1 : 0;
           final r = rank(a).compareTo(rank(b));
           return r != 0 ? r : a.start.compareTo(b.start);
         });
-      if (mounted) setState(() => _trips = list);
+      if (mounted) {
+        setState(() {
+          _trips = list;
+          _loaded = true;
+        });
+      }
     });
     final link = findMapsLink(widget.shared.text);
     if (link != null) {
@@ -93,10 +106,10 @@ class _ShareInScreenState extends State<ShareInScreen> {
     if (sh.files.isNotEmpty) {
       for (final f in sh.files) {
         if (!mounted) return;
-        await addBookingFromFile(context, b, f);
+        await _shareFile(context, b, f);
       }
     } else if (_place != null) {
-      await addPlaceToTrip(context, b, _place!, note: sh.text);
+      await addPlaceToTrip(context, b, _place!, note: _noteWithoutLink(sh.text), link: findMapsLink(sh.text) ?? '');
     } else {
       await addTextToTrip(context, b, sh.text);
     }
@@ -109,7 +122,7 @@ class _ShareInScreenState extends State<ShareInScreen> {
     final cs = Theme.of(context).colorScheme;
     final sh = widget.shared;
     final what = sh.files.isNotEmpty
-        ? trf('Файлов: {0} — станут бронями в плане', [sh.files.length])
+        ? trf('Файлов: {0} — бронь, чат или фото поездки', [sh.files.length])
         : _resolving
             ? tr('Ищу место по ссылке…')
             : _place != null
@@ -124,7 +137,8 @@ class _ShareInScreenState extends State<ShareInScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Text(tr('Координаты из ссылки не получились (короткой ссылке нужен интернет) — добавлю как текст'), style: TextStyle(fontSize: 12, color: cs.error)),
           ),
-        if (_trips.isEmpty) ListTile(title: Text(tr('Поездок пока нет'))),
+        if (!_loaded) const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator())),
+        if (_loaded && _trips.isEmpty) ListTile(title: Text(tr('Поездок пока нет'))),
         for (final t in _trips)
           ListTile(
             leading: const Icon(Icons.luggage_outlined),
@@ -137,23 +151,43 @@ class _ShareInScreenState extends State<ShareInScreen> {
   }
 }
 
-DateTime _dayOnly(DateTime d) => DateTime(d.year, d.month, d.day);
-
-/// Выбрать день поездки и время.
-Future<(DateTime, TimeOfDay)?> _pickDayTime(BuildContext context, Trip t) async {
-  final now = DateTime.now();
-  var init = _dayOnly(now);
-  if (init.isBefore(_dayOnly(t.start)) || init.isAfter(_dayOnly(t.end))) init = _dayOnly(t.start);
-  final d = await showDatePicker(context: context, firstDate: _dayOnly(t.start), lastDate: _dayOnly(t.end), initialDate: init, helpText: tr('День в плане'));
-  if (d == null || !context.mounted) return null;
-  final tm = await showTimePicker(context: context, initialTime: const TimeOfDay(hour: 10, minute: 0));
-  return (d, tm ?? const TimeOfDay(hour: 10, minute: 0));
+/// Текст без самой ссылки на карту — в описание пункта плана.
+String _noteWithoutLink(String text) {
+  final l = findMapsLink(text);
+  return (l == null ? text : text.replaceAll(l, '')).trim();
 }
 
-String _hm(TimeOfDay t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+/// Файл из «Поделиться»: бронь, файл в чат или фото в альбом поездки.
+Future<void> _shareFile(BuildContext context, TripBundle b, String path) async {
+  final ext = p.extension(path).toLowerCase();
+  final isImage = const {'.jpg', '.jpeg', '.png', '.webp', '.heic'}.contains(ext);
+  final s = App.read(context);
+  final v = await showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) => SafeArea(
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(title: Text(p.basename(path), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
+        ListTile(leading: const Icon(Icons.confirmation_number_outlined), title: Text(tr('Бронь или билет')), subtitle: Text(tr('Распознается, попадёт в план')), onTap: () => Navigator.pop(ctx, 'booking')),
+        ListTile(leading: const Icon(Icons.chat_outlined), title: Text(tr('В чат поездки')), onTap: () => Navigator.pop(ctx, 'chat')),
+        if (isImage) ListTile(leading: const Icon(Icons.photo_outlined), title: Text(tr('В фото поездки')), onTap: () => Navigator.pop(ctx, 'photo')),
+      ]),
+    ),
+  );
+  if (v == null || !context.mounted) return;
+  switch (v) {
+    case 'booking':
+      await addBookingFromFile(context, b, path);
+    case 'chat':
+      await s.media.addFile(b, path, p.basename(path), mime: ext == '.pdf' ? 'application/pdf' : null);
+    case 'photo':
+      await s.media.addPhoto(b, path, channel: mediaAlbumOnly);
+  }
+}
+
 
 /// Место (из ссылки) → в план поездки с точкой на карте или меткой на карте.
-Future<void> addPlaceToTrip(BuildContext context, TripBundle b, MapPlace place, {String note = ''}) async {
+Future<void> addPlaceToTrip(BuildContext context, TripBundle b, MapPlace place, {String note = '', String link = ''}) async {
   final s = App.read(context);
   final messenger = ScaffoldMessenger.of(context);
   final title = TextEditingController(text: place.name);
@@ -178,10 +212,8 @@ Future<void> addPlaceToTrip(BuildContext context, TripBundle b, MapPlace place, 
   if (where == null || !context.mounted) return;
   final name = title.text.trim().isEmpty ? tr('Место') : title.text.trim();
   if (where == 'plan') {
-    final dt = await _pickDayTime(context, b.trip);
-    if (dt == null) return;
-    await s.repo.addPlanItem(PlanItem(id: newId(), tripId: b.trip.id, day: dt.$1, time: _hm(dt.$2), title: name, lat: place.lat, lng: place.lng, at: planAt(dt.$1, _hm(dt.$2))));
-    messenger.showSnackBar(SnackBar(content: Text(trf('«{0}» в плане на {1}', [name, DateFormat('d MMM', lang).format(dt.$1)]))));
+    // участник не правит план сам — addPlanDialog предложит пункт гиду; у гида добавит сразу
+    await addPlanDialog(context, b, title: name, lat: place.lat, lng: place.lng, note: note, link: link);
   } else {
     final end = DateTime(b.trip.end.year, b.trip.end.month, b.trip.end.day, 23, 59);
     await s.repo.addPin(b.trip.id, authorId: b.me?.id, authorName: b.me?.name ?? s.myName, lat: place.lat, lng: place.lng, text: name, until: end.millisecondsSinceEpoch);
@@ -204,10 +236,10 @@ Future<void> addTextToTrip(BuildContext context, TripBundle b, String text, {boo
   );
   if (where == null || !context.mounted) return;
   if (where == 'plan') {
-    final dt = await _pickDayTime(context, b.trip);
-    if (dt == null) return;
-    final first = text.trim().split('\n').first;
-    await s.repo.addPlanItem(PlanItem(id: newId(), tripId: b.trip.id, day: dt.$1, time: _hm(dt.$2), title: first.length > 120 ? '${first.substring(0, 120)}…' : first, at: planAt(dt.$1, _hm(dt.$2))));
+    final lines = text.trim().split('\n');
+    final first = lines.first;
+    await addPlanDialog(context, b,
+        title: first.length > 120 ? '${first.substring(0, 120)}…' : first, note: lines.skip(1).join('\n').trim());
   } else {
     await s.repo.sendText(Message(id: newId(), tripId: b.trip.id, authorId: b.me?.id, kind: MsgKind.text, text: text.trim(), created: DateTime.now()));
   }

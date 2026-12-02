@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:roamly/i18n.dart';
 
 import '../app_state.dart';
@@ -292,10 +293,16 @@ class AboutScreen extends StatelessWidget {
         ListTile(
           leading: const Icon(Icons.support_agent),
           title: Text(tr('Написать в поддержку')),
-          subtitle: Text(tr('Скопируем ID телефона и версию — вставьте их в письмо')),
-          onTap: () {
+          subtitle: Text(tr('Скопируем ID телефона и версию — вставьте их в обращение')),
+          onTap: () async {
+            final messenger = ScaffoldMessenger.of(context);
             Clipboard.setData(ClipboardData(text: 'Roamly ${s.updater.current.isEmpty ? appVersion : s.updater.current} · ID ${s.repo.deviceId}'));
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Скопировано'))));
+            // адреса почты поддержки пока нет — открываем страницу поддержки на сайте
+            var ok = false;
+            try {
+              ok = await launchUrl(Uri.parse('https://roamly.rest/#support'), mode: LaunchMode.externalApplication);
+            } catch (_) {}
+            messenger.showSnackBar(SnackBar(content: Text(ok ? tr('Скопировано — вставьте в обращение') : tr('Скопировано'))));
           },
         ),
         const Divider(),

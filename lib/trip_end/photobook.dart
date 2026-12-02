@@ -210,7 +210,8 @@ Future<PhotobookResult> buildPhotobook(Repo repo, TripBundle b) async {
   final dir = Directory(p.join((await getApplicationDocumentsDirectory()).path, 'photobooks'));
   await dir.create(recursive: true);
   final safe = _clean(t.name).replaceAll(RegExp(r'[^\p{L}\p{N} _-]', unicode: true), '').trim();
-  final path = p.join(dir.path, '${tr('Фотокнига')} — ${safe.isEmpty ? tr('поездка') : safe}.pdf');
+  // имя по-русски: по нему фотокнигу находят у остальных (Repo.photobook)
+  final path = p.join(dir.path, 'Фотокнига — ${safe.isEmpty ? 'поездка' : safe}.pdf');
   await File(path).writeAsBytes(await doc.save());
   return PhotobookResult(path, photos.length, missing);
 }
