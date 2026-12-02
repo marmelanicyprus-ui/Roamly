@@ -796,6 +796,10 @@ class Media {
 }
 
 /// Запись журнала изменений. Неизменяема; правка — новая запись.
+///
+/// С 1.2 каждая запись подписана ключом телефона-автора (Ed25519): подпись и открытый ключ лежат
+/// внутри данных (поля `_g` и `_k`) — так их сохраняют и пересылают дальше даже телефоны старых версий,
+/// которые о подписи ничего не знают. Подписывается всё, кроме самих `_g`/`_k`.
 class SyncEvent {
   final String id;
   final String tripId;
@@ -804,11 +808,11 @@ class SyncEvent {
   final int ts; // время создания, мс
   final String type;
   final Map<String, dynamic> data;
+  SyncEvent(this.id, this.tripId, this.device, this.seq, this.ts, this.type, this.data);
 
-  /// Подпись записи ключом телефона-автора (Ed25519, base64) и его открытый ключ. null — запись старой версии.
-  final String? sig;
-  final String? pk;
-  SyncEvent(this.id, this.tripId, this.device, this.seq, this.ts, this.type, this.data, {this.sig, this.pk});
+  /// Подпись (base64) и открытый ключ телефона-автора (base64). null — запись телефона старой версии.
+  String? get sig => data['_g'] as String?;
+  String? get pk => data['_k'] as String?;
 
   Map<String, Object?> toRow() => {
         'id': id,
@@ -818,8 +822,6 @@ class SyncEvent {
         'ts': ts,
         'type': type,
         'data': jsonEncode(data),
-        'sig': sig,
-        'pk': pk,
       };
 
   static SyncEvent fromRow(Map<String, Object?> r) => SyncEvent(
@@ -830,16 +832,18 @@ class SyncEvent {
         r['ts'] as int,
         r['type'] as String,
         (jsonDecode(r['data'] as String) as Map).cast<String, dynamic>(),
-        sig: r['sig'] as String?,
-        pk: r['pk'] as String?,
       );
 
-  /// Что подписывается: всё содержимое записи.
-  List<int> signedBytes() => utf8.encode('roamly-ev1\n$id\n$tripId\n$device\n$seq\n$ts\n$type\n${jsonEncode(data)}');
+  /// Что подписывается: всё содержимое записи, кроме самой подписи.
+  List<int> signedBytes() {
+    final d = Map<String, dynamic>.of(data)
+      ..remove('_g')
+      ..remove('_k');
+    return utf8.encode('roamly-ev1\n$id\n$tripId\n$device\n$seq\n$ts\n$type\n${jsonEncode(d)}');
+  }
 
   // Компактный вид для передачи между телефонами.
-  Map<String, Object?> toWire() =>
-      {'i': id, 't': tripId, 'd': device, 's': seq, 'ts': ts, 'y': type, 'x': data, if (sig != null) 'g': sig, if (pk != null) 'k': pk};
+  Map<String, Object?> toWire() => {'i': id, 't': tripId, 'd': device, 's': seq, 'ts': ts, 'y': type, 'x': data};
   static SyncEvent fromWire(Map<String, dynamic> m) => SyncEvent(
         m['i'] as String,
         m['t'] as String,
@@ -848,9 +852,26 @@ class SyncEvent {
         (m['ts'] as num).toInt(),
         m['y'] as String,
         (m['x'] as Map).cast<String, dynamic>(),
-        sig: m['g'] as String?,
-        pk: m['k'] as String?,
       );
+}
+
+/// Id телефона, выведенный из его ключа подписи (телефоны с 1.2): чужой id со своим ключом не подделать.
+/// Тот же расчёт — на сервере (server/index.mjs: devFromPk).
+String deviceIdFromKey(String pkB64) {
+  final h = hash.sha256.convert(utf8.encode('roamly-dev:$pkB64')).toString();
+  return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20, 32)}';
+}
+
+/// Хеш поездки (так её знают сервер и соседи рядом) — тот же, что NearbySync.tripHash.
+String tripHashOf(String tripId) => hash.sha256.convert(utf8.encode('roamly-trip:$tripId')).toString().substring(0, 24);
+
+/// Состояние записи журнала (events.st).
+abstract final class EvSt {
+  static const applied = 0;
+  static const pending = 1; // нет прав на момент записи или ещё нет объекта — повторяется, когда придёт недостающее
+  static const unknown = 2; // тип записи этой версии неизвестен — повторится после обновления приложения
+  static const failed = 3; // ошибка при применении — повторится после обновления приложения
+  static const rejected = 4; // подделка (чужой телефон в ident и т.п.) — не применяется никогда
 }
 
 /// Общий объект поездки (1.1): распределение, анкета, ответ, запись, сбор, памятка, день плана…
@@ -883,7 +904,7 @@ class Repo extends ChangeNotifier {
   Repo._(this._db, this.deviceId, this._seq, this._signKp, this.signPub);
   final Database _db;
 
-  /// Id этого телефона (случайный, создаётся при первом запуске).
+  /// Id этого телефона (с 1.2 у нового телефона — выведен из ключа подписи, см. [deviceIdFromKey]).
   final String deviceId;
   int _seq;
 
@@ -892,7 +913,7 @@ class Repo extends ChangeNotifier {
   final String signPub;
   static final _ed = Ed25519();
 
-  /// Подписать байты ключом телефона (base64) — для запросов к серверу.
+  /// Подписать байты ключом телефона (base64) — записи журнала и запросы к серверу.
   Future<String> sign(List<int> bytes) async => base64Encode((await _ed.sign(bytes, keyPair: _signKp)).bytes);
 
   /// Перечитать экраны (например, вернулись в приложение).
@@ -903,6 +924,26 @@ class Repo extends ChangeNotifier {
 
   /// Подписчики на записи, пришедшие с других телефонов (входящие звонки и т.п.).
   final ingestListeners = <void Function(List<SyncEvent> events)>[];
+
+  /// У участника появился (или сменился) открытый ключ X25519: (беседа, участник).
+  /// Нужен, чтобы дослать ему то, что ждало ключа (приватные ответы анкет, документы).
+  final memberKeyListeners = <void Function(String tripId, String memberId)>[];
+  final List<(String, String)> _keyEvents = [];
+
+  void _fireKeyEvents() {
+    if (_keyEvents.isEmpty) return;
+    final list = List.of(_keyEvents);
+    _keyEvents.clear();
+    for (final (t, m) in list) {
+      for (final l in List.of(memberKeyListeners)) {
+        try {
+          l(t, m);
+        } catch (e) {
+          debugPrint('repo: memberKeyListener: $e');
+        }
+      }
+    }
+  }
 
   /// [path] — другой файл базы (для тестов: несколько «телефонов» в одном процессе).
   static Future<Repo> open({String? path}) async {
@@ -1001,24 +1042,7 @@ class Repo extends ChangeNotifier {
         await _createV17Tables(db);
       },
     );
-    var dev = (await db.query('kv', where: 'k = ?', whereArgs: ['device_id'])).firstOrNull?['v'] as String?;
-    if (dev == null) {
-      dev = newId();
-      await db.insert('kv', {'k': 'device_id', 'v': dev}, conflictAlgorithm: ConflictAlgorithm.replace);
-    }
-    final r = await db.rawQuery('SELECT MAX(seq) AS m FROM events WHERE device = ?', [dev]);
-    var seq = (r.first['m'] as int?) ?? 0;
-    // Восстановили старую копию: номера записей этого телефона уже есть у других — перепрыгнуть далеко вперёд,
-    // а курсоры сервера сбросить, чтобы свои записи после копии вернулись с сервера.
-    final restored = File('$dbPath.restored');
-    if (restored.existsSync()) {
-      seq += 1000000;
-      await db.delete('kv', where: "k LIKE 'srv_cur:%'");
-      try {
-        restored.deleteSync();
-      } catch (_) {}
-    }
-    // ключ подписи записей
+    // ключ подписи записей: создаётся один раз; новый телефон получает id из ключа
     var seed = (await db.query('kv', where: 'k = ?', whereArgs: ['ed25519_seed'])).firstOrNull?['v'] as String?;
     if (seed == null) {
       seed = base64Encode(List<int>.generate(32, (_) => _rnd.nextInt(256)));
@@ -1026,7 +1050,26 @@ class Repo extends ChangeNotifier {
     }
     final kp = await _ed.newKeyPairFromSeed(base64Decode(seed));
     final pub = base64Encode((await kp.extractPublicKey()).bytes);
-    await db.insert('dev_keys', {'device': dev, 'pk': pub, 'since': 0}, conflictAlgorithm: ConflictAlgorithm.replace);
+    var dev = (await db.query('kv', where: 'k = ?', whereArgs: ['device_id'])).firstOrNull?['v'] as String?;
+    if (dev == null) {
+      dev = deviceIdFromKey(pub);
+      await db.insert('kv', {'k': 'device_id', 'v': dev}, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    final r = await db.rawQuery('SELECT MAX(seq) AS m FROM events WHERE device = ?', [dev]);
+    var seq = (r.first['m'] as int?) ?? 0;
+    // Восстановили копию: часть своих записей (сделанных после копии) уже есть у других с теми же номерами.
+    // Номера — вперёд, за время в мс (больше любого прежнего, и при повторном восстановлении той же копии тоже),
+    // курсоры сервера — сбросить, чтобы свои записи после копии вернулись с сервера.
+    final restored = File('$dbPath.restored');
+    if (restored.existsSync()) {
+      seq = seq + 1 > DateTime.now().millisecondsSinceEpoch ? seq + 1 : DateTime.now().millisecondsSinceEpoch;
+      await db.delete('kv', where: "k LIKE 'srv_cur:%'");
+      try {
+        restored.deleteSync();
+      } catch (_) {}
+    }
+    // свой ключ закреплён за своим id; записи с номером от since подписаны (раньше — нет)
+    await db.insert('dev_keys', {'device': dev, 'pk': pub, 'since': seq + 1}, conflictAlgorithm: ConflictAlgorithm.ignore);
     // быстрые выборки для главной и чата
     await db.execute('CREATE INDEX IF NOT EXISTS messages_trip ON messages (trip_id, created)');
     await db.execute('CREATE INDEX IF NOT EXISTS members_trip ON members (trip_id)');
@@ -1035,15 +1078,15 @@ class Repo extends ChangeNotifier {
     }
     final repo = Repo._(db, dev, seq, kp, pub);
     if (upgradedFrom > 0 && upgradedFrom < 17) await repo._afterUpgrade17();
-    await repo._reapplyPending();
+    await repo._reapplyAfterUpdate();
     return repo;
   }
 
   static final _rnd = Random.secure();
 
   static Future<void> _createV17Tables(Database db) async {
-    // 1.2: организатор беседы, подписи записей, «отложенные» записи, телефон автора у объектов
-    // (права на правку и удаление), телефон последней правки (ничья по времени решается одинаково везде).
+    // 1.2: организатор беседы, состояние записей (отложена / неизвестна / ошибка), телефон автора у объектов
+    // (права на правку и удаление), id записи последней правки (ничья по времени решается одинаково везде).
     Future<void> col(String t, String c) async {
       try {
         await db.execute('ALTER TABLE $t ADD COLUMN $c');
@@ -1053,9 +1096,6 @@ class Repo extends ChangeNotifier {
     await col('trips', 'organizer TEXT');
     await col('trips', 'meeting_dev TEXT');
     await col('trips', 'avatar_dev TEXT');
-    // st: 0 — применена, 1 — отложена (нет прав или ещё нет объекта), 2 — неизвестный тип, 3 — ошибка
-    await col('events', 'sig TEXT');
-    await col('events', 'pk TEXT');
     await col('events', 'st INTEGER DEFAULT 0');
     await col('members', 'dev_ts INTEGER DEFAULT 0');
     await col('messages', 'device TEXT');
@@ -1064,18 +1104,19 @@ class Repo extends ChangeNotifier {
     await col('expenses', 'author_id TEXT');
     await col('expenses', 'edit_dev TEXT');
     await col('transfers', 'device TEXT');
-    await col('plan_items', 'edit_dev TEXT');
+    await col('plan_items', 'edit_f TEXT');
     await col('plan_items', 'done_dev TEXT');
     await col('pins', 'device TEXT');
     await col('bookings', 'device TEXT');
+    await col('bookings', 'ev TEXT');
     await col('pack_items', 'device TEXT');
     await col('pack_checks', 'dev TEXT');
     await col('reactions', 'dev TEXT');
     await col('votes', 'dev TEXT');
-    // ключи подписи телефонов: первый увиденный закрепляется (since — с какой записи телефон подписывает)
+    // ключи подписи телефонов: первый увиденный закрепляется; since — с какого номера записи телефон подписывает
     await db.execute('CREATE TABLE IF NOT EXISTS dev_keys (device TEXT PRIMARY KEY, pk TEXT, since INTEGER)');
     await db.execute('CREATE INDEX IF NOT EXISTS events_type ON events (trip_id, type, ts)');
-    await db.execute('CREATE INDEX IF NOT EXISTS events_ts ON events (trip_id, ts)');
+    await db.execute('CREATE INDEX IF NOT EXISTS events_st ON events (st)');
   }
 
   static Future<void> _createV16Tables(Database db) async {
