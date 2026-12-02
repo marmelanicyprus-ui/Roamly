@@ -20,7 +20,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../data.dart';
-import '../sync/server_sync.dart' show serverHost;
+import '../i18n.dart';
+import '../sync/server_sync.dart' show serverHost, ServerAuth;
 
 const _magic = [0x52, 0x4D, 0x42, 0x31]; // RMB1
 const _maxWithMedia = 300 * 1024 * 1024;
@@ -70,7 +71,7 @@ Future<Uint8List> _seal(Uint8List zip, SecretKey key, List<int> salt, int mode) 
 }
 
 Future<Uint8List> _unseal(Uint8List data, {String? password, List<int>? rawKey}) async {
-  if (data.length < 40 || !listEquals(data.sublist(0, 4), _magic)) throw 'Это не копия Roamly';
+  if (data.length < 40 || !listEquals(data.sublist(0, 4), _magic)) throw tr('Это не копия Roamly');
   final mode = data[4];
   final salt = data.sublist(5, 21);
   final key = mode == 0 ? await _passKey(password ?? '', salt) : SecretKey(rawKey ?? const []);
@@ -78,7 +79,7 @@ Future<Uint8List> _unseal(Uint8List data, {String? password, List<int>? rawKey})
     final box = SecretBox.fromConcatenation(data.sublist(21), nonceLength: 12, macLength: 16);
     return Uint8List.fromList(await AesGcm.with256bits().decrypt(box, secretKey: key));
   } on SecretBoxAuthenticationError {
-    throw mode == 0 ? 'Неверный пароль' : 'Копия повреждена';
+    throw mode == 0 ? tr('Неверный пароль') : tr('Копия повреждена');
   }
 }
 
@@ -101,7 +102,7 @@ Future<String> makeBackupFile(Repo repo, String password, {required bool media})
 Future<void> stageRestore(Uint8List data, {String? password, List<int>? rawKey}) async {
   final zip = await _unseal(data, password: password, rawKey: rawKey);
   final a = ZipDecoder().decodeBytes(zip);
-  if (a.findFile('roamly.db') == null) throw 'В копии нет данных';
+  if (a.findFile('roamly.db') == null) throw tr('В копии нет данных');
   final dir = await getApplicationSupportDirectory();
   await File(p.join(dir.path, 'restore_pending.zip')).writeAsBytes(zip);
 }
@@ -129,6 +130,9 @@ Future<bool> applyPendingRestore() async {
       await File(out).parent.create(recursive: true);
       await File(out).writeAsBytes(e.content as List<int>);
     }
+    // метка для Repo.open: номера своих записей — вперёд, курсоры сервера — заново (иначе соседи
+    // посчитают новые записи уже полученными)
+    await File('$db.restored').writeAsString('${DateTime.now().millisecondsSinceEpoch}');
     await f.delete();
     return true;
   } catch (e) {
@@ -168,8 +172,10 @@ Future<(Transfer, bool)> startTransfer(Repo repo) async {
   final key = _random(32);
   final data = await _seal(zip, SecretKey(key), _random(16), 1);
   final t = Transfer(_hex(_random(12)), 'xfer-${newId()}', base64Url.encode(key).replaceAll('=', ''));
-  final r = await http.put(t.uri, body: data, headers: {'content-type': 'application/octet-stream', 'x-dev': repo.deviceId}).timeout(const Duration(minutes: 5));
-  if (r.statusCode != 200) throw 'Сервер ответил ${r.statusCode}';
+  final r = await http
+      .put(t.uri, body: data, headers: {'content-type': 'application/octet-stream', ...await ServerAuth.headers('PUT', t.uri.path)})
+      .timeout(const Duration(minutes: 5));
+  if (r.statusCode != 200) throw trf('Сервер ответил {0}', [r.statusCode]);
   return (t, noMedia);
 }
 
@@ -186,8 +192,8 @@ Future<bool> transferTaken(Transfer t) async {
 /// Новый телефон: скачать, проверить, подготовить восстановление, сказать серверу «получено» (он удалит).
 Future<void> receiveTransfer(Transfer t) async {
   final r = await http.get(t.uri).timeout(const Duration(minutes: 5));
-  if (r.statusCode == 404) throw 'Копия не найдена: её уже забрали или прошло много времени. Начните перенос заново';
-  if (r.statusCode != 200) throw 'Сервер ответил ${r.statusCode}';
+  if (r.statusCode == 404) throw tr('Копия не найдена: её уже забрали или прошло много времени. Начните перенос заново');
+  if (r.statusCode != 200) throw trf('Сервер ответил {0}', [r.statusCode]);
   var k = t.key;
   while (k.length % 4 != 0) {
     k += '=';

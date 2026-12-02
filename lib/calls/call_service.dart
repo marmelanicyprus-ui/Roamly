@@ -12,7 +12,7 @@ import 'package:http/http.dart' as http;
 import '../data.dart';
 import '../sync/nearby_sync.dart' show NearbySync;
 import '../sync/push.dart' show showCallNotification, cancelCallNotification, showSosNotification, cancelSosNotification;
-import '../sync/server_sync.dart' show serverHost;
+import '../sync/server_sync.dart' show serverHost, ServerAuth;
 
 class IncomingCall {
   IncomingCall({required this.tripId, required this.room, required this.name, required this.video, this.device});
@@ -156,7 +156,7 @@ class CallService extends ChangeNotifier {
     final r = await http
         .post(
           Uri.https(serverHost, '/call-token'),
-          headers: {'content-type': 'application/json'},
+          headers: {'content-type': 'application/json', ...await ServerAuth.headers('POST', '/call-token')},
           body: jsonEncode({'t': NearbySync.tripHash(tripId), 'room': room, 'id': repo.deviceId, 'name': name}),
         )
         .timeout(const Duration(seconds: 15));

@@ -17,7 +17,7 @@ import '../app_state.dart';
 import '../data.dart';
 import '../money.dart';
 import '../sync/nearby_sync.dart' show NearbySync;
-import '../sync/server_sync.dart' show serverHost;
+import '../sync/server_sync.dart' show serverHost, ServerAuth;
 import 'photobook.dart';
 
 DateFormat get _dm => DateFormat('d MMMM', lang);
@@ -35,7 +35,8 @@ Future<void> reportFinished(String tripId, int at) async {
   try {
     await http
         .post(Uri.https(serverHost, '/trip-finished'),
-            headers: {'content-type': 'application/json'}, body: jsonEncode({'t': NearbySync.tripHash(tripId), 'at': at}))
+            headers: {'content-type': 'application/json', ...await ServerAuth.headers('POST', '/trip-finished')},
+            body: jsonEncode({'t': NearbySync.tripHash(tripId), 'at': at}))
         .timeout(const Duration(seconds: 10));
   } catch (_) {}
 }

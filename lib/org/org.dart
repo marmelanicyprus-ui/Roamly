@@ -26,7 +26,7 @@ import '../docs/docs_service.dart' show DocsService;
 import '../sync/direct.dart';
 import '../sync/nearby_sync.dart';
 import '../sync/push.dart' show showTripNotice;
-import '../sync/server_sync.dart' show serverHost;
+import '../sync/server_sync.dart' show serverHost, ServerAuth;
 
 // ---------------- виды объектов ----------------
 
@@ -1130,8 +1130,10 @@ class OrgService extends ChangeNotifier {
       final key = Uint8List.fromList(List.generate(32, (_) => Random.secure().nextInt(256)));
       final enc = await compute(_encrypt, [key, plain]);
       final res = await http
-          .put(Uri.https(serverHost, '/blob/${NearbySync.tripHash(tripId)}/$share'),
-              body: enc, headers: {'content-type': 'application/octet-stream', 'x-dev': repo.deviceId})
+          .put(Uri.https(serverHost, '/blob/${NearbySync.tripHash(tripId)}/$share'), body: enc, headers: {
+            'content-type': 'application/octet-stream',
+            ...await ServerAuth.headers('PUT', '/blob/${NearbySync.tripHash(tripId)}/$share'),
+          })
           .timeout(const Duration(minutes: 3));
       TrafficMeter.add(enc.length);
       if (res.statusCode != 200) throw trf('Сервер ответил {0}', [res.statusCode]);
@@ -1155,7 +1157,8 @@ class OrgService extends ChangeNotifier {
       final plain = await compute(_decrypt, [Uint8List.fromList(base64Decode(key)), r.bodyBytes]);
       await File(path).writeAsBytes(plain);
       await http.post(Uri.https(serverHost, '/blob-have'),
-          headers: {'content-type': 'application/json'}, body: jsonEncode({'t': NearbySync.tripHash(tripId), 'dev': repo.deviceId, 'ids': [share]}));
+          headers: {'content-type': 'application/json', ...await ServerAuth.headers('POST', '/blob-have')},
+          body: jsonEncode({'t': NearbySync.tripHash(tripId), 'dev': repo.deviceId, 'ids': [share]}));
       return path;
     } catch (e) {
       debugPrint('org: файл $share: $e');

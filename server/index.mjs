@@ -4,7 +4,10 @@
 // поездка известна ему только по хешу, содержимое зашифровано ключом поездки из QR.
 //
 // WebSocket /ws (JSON):
-//   → {k:"hello", dev, v}                     кто я
+//   ← {k:"nonce", n}                          сразу после соединения: вызов для подписи (1.2)
+//   → {k:"hello", dev, v, pk?, sig?}          кто я; sig = Ed25519(«roamly-ws1\n<n>\n<dev>») ключом телефона.
+//                                            Телефон, чей ключ уже известен, без верной подписи не пускается.
+//   → {k:"got", t, s}                         телефон обработал записи до s — сервер шлёт историю дальше
 //   → {k:"sub", trips:{<hash>: <cursor>}}     на какие поездки подписан и что уже получил
 //   ← {k:"ev", t:<hash>, e:[{s, b}]}          записи после cursor (s — номер на сервере, b — шифр)
 //   → {k:"put", e:[{t, id, b}]}               новые записи с телефона
@@ -19,9 +22,11 @@
 //   POST /blob-have {t, dev, ids}          вложения получены (когда у всех — удаляются)
 //   POST /trip-finished {t, at}            поездка завершена (вложения живут ещё 8 дней)
 //   GET  /rates                            курсы валют ЕЦБ (кеш 12 ч)
-//   GET  /tz?lat&lng                       часовой пояс места {tz, off}
+//   GET  /tz?lat&lng[&date=YYYY-MM-DD]     часовой пояс места {tz, off} (смещение — на эту дату, с летним временем)
 //   GET  /weather?lat&lng                  прогноз по дням (open-meteo, кеш 3 ч)
 //   GET  /climate?lat&lng&from&to          «обычно в эти даты» (прошлый год, кеш 7 дней)
+// Запросы телефонов 1.2 подписаны: заголовки x-dev, x-ts, x-pk, x-sig (см. authReq); старые версии — по x-dev/dev,
+// пока у этого телефона нет известного ключа.
 //   PUT|GET /blob/<hash>/<id>              вложения (зашифрованы ключом поездки): пока не получили все,
 //                                          но не дольше 8 дней после завершения поездки (без завершения — 30 дней)
 //   GET  /tiles/z/x/y.png                  карта
@@ -29,7 +34,7 @@
 //   POST /report {dev, t, reason, text, author, authorDev}   жалоба
 //   /admin                                 админка владельца (admin.mjs)
 import { createServer } from 'node:http';
-import { createHmac, createSign } from 'node:crypto';
+import { createHmac, createSign, createHash, createPublicKey, verify as edVerify, randomBytes } from 'node:crypto';
 import { readFileSync, mkdirSync } from 'node:fs';
 import { readFile, writeFile, mkdir, stat, rename, unlink, readdir, rm } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -68,6 +73,64 @@ db.exec(`
 const rooms = new Map();
 const online = new Map(); // dev → ws
 
+// ---------- ключи телефонов (1.2) ----------
+try { db.exec('ALTER TABLE devices ADD COLUMN pk TEXT'); } catch {}
+try { db.exec('ALTER TABLE events ADD COLUMN own INTEGER'); } catch {}
+const ED_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+/** Id телефона 1.2 — из его ключа (как deviceIdFromKey в приложении). */
+function devFromPk(pk) {
+  const h = createHash('sha256').update(`roamly-dev:${pk}`).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-e${h.slice(13, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+const isDerived = (dev) => typeof dev === 'string' && dev.length === 36 && dev[14] === 'e' && dev[8] === '-';
+function edOk(pkB64, msg, sigB64) {
+  try {
+    const raw = Buffer.from(String(pkB64), 'base64');
+    if (raw.length !== 32) return false;
+    const key = createPublicKey({ key: Buffer.concat([ED_PREFIX, raw]), format: 'der', type: 'spki' });
+    return edVerify(null, Buffer.from(msg), key, Buffer.from(String(sigB64), 'base64'));
+  } catch {
+    return false;
+  }
+}
+const qPk = db.prepare('SELECT pk FROM devices WHERE dev = ?');
+const qSetPk = db.prepare('INSERT INTO devices (dev, seen, pk) VALUES (?, ?, ?) ON CONFLICT(dev) DO UPDATE SET pk = COALESCE(devices.pk, excluded.pk)');
+/**
+ * Кто прислал: 'signed' — подпись ключом телефона верна (ключ закрепляется при первой встрече; у id 1.2 — сверяется с id),
+ * 'legacy' — старая версия без подписи (только пока у телефона нет известного ключа), null — подделка.
+ */
+function checkDev(dev, pk, msg, sig) {
+  if (typeof dev !== 'string' || dev.length < 8 || dev.length > 64) return null;
+  const known = qPk.get(dev)?.pk;
+  if (sig) {
+    const key = known || pk;
+    if (!key || (known && pk && pk !== known)) return null;
+    if (!known && isDerived(dev) && devFromPk(pk) !== dev) return null;
+    if (!edOk(key, msg, sig)) return null;
+    if (!known) qSetPk.run(dev, Date.now(), pk);
+    return 'signed';
+  }
+  if (known || isDerived(dev)) return null; // телефон 1.2 всегда подписывает
+  return 'legacy';
+}
+/** Подпись HTTP-запроса: x-dev, x-ts (±10 мин), x-pk, x-sig над «roamly-http1\n<МЕТОД> <путь>\n<dev>\n<ts>». */
+function authReq(req, fallbackDev) {
+  const h = req.headers;
+  const path = req.url.split('?')[0];
+  if (h['x-sig']) {
+    const ts = Number(h['x-ts']);
+    if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > 600e3) return null;
+    const dev = String(h['x-dev'] || '');
+    const kind = checkDev(dev, h['x-pk'], `roamly-http1\n${req.method} ${path}\n${dev}\n${h['x-ts']}`, h['x-sig']);
+    return kind ? { dev, kind } : null;
+  }
+  const dev = typeof h['x-dev'] === 'string' ? h['x-dev'] : fallbackDev;
+  const kind = checkDev(dev, null, '', null);
+  return kind ? { dev, kind } : null;
+}
+const qMember = db.prepare('SELECT 1 FROM device_trips WHERE dev = ? AND trip = ?');
+const inTrip = (dev, trip) => Boolean(dev && qMember.get(dev, trip));
+
 const q = {
 
   after: db.prepare('SELECT s, b FROM events WHERE trip = ? AND s > ? ORDER BY s LIMIT 500'),
@@ -97,7 +160,11 @@ const admin = setupAdmin({
   health: () => healthInfo(),
 });
 // колонки dev/ver/first добавляет admin.mjs
-q.insert = db.prepare('INSERT OR IGNORE INTO events (trip, id, b, ts, dev) VALUES (?, ?, ?, ?, ?)');
+q.insert = db.prepare('INSERT OR IGNORE INTO events (trip, id, b, ts, dev, own) VALUES (?, ?, ?, ?, ?, ?)');
+const putLimits = new Map(); // dev → {start, n, bytes}
+setInterval(() => {
+  for (const [k, v] of putLimits) if (Date.now() - v.start > 120e3) putLimits.delete(k);
+}, 300e3);
 q.token = db.prepare('INSERT INTO devices (dev, token, seen, rich) VALUES (?, ?, ?, ?) ON CONFLICT(dev) DO UPDATE SET token = excluded.token, seen = excluded.seen, rich = excluded.rich');
 q.tokensFor = db.prepare('SELECT d.dev, d.token, d.rich FROM device_trips t JOIN devices d ON d.dev = t.dev WHERE t.trip = ? AND d.token IS NOT NULL');
 q.seen = db.prepare('INSERT INTO devices (dev, seen, ver, first) VALUES (?, ?, ?, ?) ON CONFLICT(dev) DO UPDATE SET seen = excluded.seen, ver = COALESCE(excluded.ver, devices.ver)');
@@ -111,13 +178,30 @@ function send(ws, msg) {
   if (ws.readyState === 1) ws.send(JSON.stringify(msg));
 }
 
-function sendBacklog(ws, trip, cursor) {
-  for (;;) {
+/**
+ * История поездки после cursor: телефон 1.2 подтверждает приём (got) — следующая страница по подтверждению;
+ * старые версии — по мере освобождения буфера соединения (не больше ~1 МБ в очереди).
+ */
+async function sendBacklog(ws, trip, cursor) {
+  const pages = ws.pages ?? (ws.pages = new Map());
+  pages.set(trip, cursor);
+  for (let i = 0; i < 10000; i++) {
+    if (ws.readyState !== 1 || pages.get(trip) !== cursor) return; // соединение закрыто или начата новая выдача
     const rows = q.after.all(trip, cursor);
     if (rows.length === 0) return;
+    while (ws.bufferedAmount > 1 << 20 && ws.readyState === 1) await new Promise((r) => setTimeout(r, 100));
     send(ws, { k: 'ev', t: trip, e: rows });
     cursor = rows[rows.length - 1].s;
+    pages.set(trip, cursor);
     if (rows.length < 500) return;
+    if (ws.v >= 2) {
+      // ждём подтверждения (got) до 60 с
+      const ok = await new Promise((r) => {
+        const t = setTimeout(() => r(false), 60e3);
+        (ws.waiters ?? (ws.waiters = new Map())).set(trip, () => (clearTimeout(t), r(true)));
+      });
+      if (!ok) return;
+    }
   }
 }
 
@@ -131,12 +215,21 @@ function onMessage(ws, raw) {
   switch (m.k) {
     case 'hello': {
       if (typeof m.dev !== 'string' || m.dev.length > 64) return;
+      // телефон 1.2 подписывает вызов сервера; чей ключ известен — без подписи не пускаем (подмена push, подписок)
+      const kind = checkDev(m.dev, m.pk, `roamly-ws1\n${ws.nonce}\n${m.dev}`, m.sig);
+      if (!kind) {
+        send(ws, { k: 'auth' });
+        ws.close();
+        return;
+      }
       if (admin.isBlocked(m.dev)) {
         send(ws, { k: 'blocked' });
         ws.close();
         return;
       }
       ws.dev = m.dev;
+      ws.v = Number(m.v) || 1;
+      ws.signed = kind === 'signed';
       online.set(m.dev, ws);
       q.seen.run(m.dev, Date.now(), typeof m.app === 'string' ? m.app.slice(0, 20) : null, Date.now());
       send(ws, { k: 'welcome' }); // не заблокирован (телефон снимает пометку «заблокирован»)
@@ -152,7 +245,7 @@ function onMessage(ws, raw) {
       for (const t of ws.trips) rooms.get(t)?.delete(ws);
       ws.trips = new Set();
       if (ws.dev) q.subDel.run(ws.dev);
-      for (const [t, cur] of Object.entries(trips)) {
+      for (const [t, cur] of Object.entries(trips).slice(0, 2000)) {
         if (!HASH_RE.test(t)) continue;
         ws.trips.add(t);
         if (!rooms.has(t)) rooms.set(t, new Set());
@@ -170,9 +263,20 @@ function onMessage(ws, raw) {
       }
       return;
     }
+    case 'got': {
+      // телефон обработал страницу истории — следующую
+      if (HASH_RE.test(m.t)) ws.waiters?.get(m.t)?.();
+      return;
+    }
     case 'put': {
       if (!ws.dev) return;
       const list = Array.isArray(m.e) ? m.e.slice(0, 500) : [];
+      // лимит: не больше 3000 записей и ~16 МБ в минуту с телефона; лишнее — «пришли позже»
+      const now = Date.now();
+      const rl = putLimits.get(ws.dev) ?? { start: now, n: 0, bytes: 0 };
+      if (now - rl.start > 60e3) Object.assign(rl, { start: now, n: 0, bytes: 0 });
+      putLimits.set(ws.dev, rl);
+      const later = [];
       const ids = [];
       const fresh = new Map(); // trip → [{s,b}]
       const calls = new Set(); // поездки, где начался звонок
@@ -183,7 +287,13 @@ function onMessage(ws, raw) {
       for (const e of list) {
         if (!e || !HASH_RE.test(e.t) || typeof e.id !== 'string' || e.id.length > 64) continue;
         if (typeof e.b !== 'string' || e.b.length > MAX_BLOB) continue;
-        const r = q.insert.run(e.t, e.id, e.b, Date.now(), ws.dev ?? null);
+        if (rl.n >= 3000 || rl.bytes + e.b.length > 16 << 20) {
+          later.push(e.id);
+          continue;
+        }
+        rl.n++;
+        rl.bytes += e.b.length;
+        const r = q.insert.run(e.t, e.id, e.b, Date.now(), ws.dev ?? null, e.o === 1 ? 1 : 0);
         ids.push(e.id);
         if (r.changes > 0) {
           if (!fresh.has(e.t)) fresh.set(e.t, []);
@@ -202,6 +312,7 @@ function onMessage(ws, raw) {
         }
       }
       send(ws, { k: 'ack', ids });
+      if (later.length) send(ws, { k: 'retry', ids: later });
       for (const [t, rows] of fresh) {
         for (const other of rooms.get(t) ?? []) if (other !== ws) send(other, { k: 'ev', t, e: rows });
         if (loud.has(t)) notifyOffline(t, ws.dev, calls.has(t), at.get(t), last.get(t));
@@ -422,6 +533,13 @@ async function getRates() {
 }
 
 // Погода и часовой пояс (open-meteo, без ключей): телефоны не ходят на чужие сайты, сервер кеширует.
+// Общий предел обращений к open-meteo (бесплатный тариф ~10 000 в сутки): не больше 300 в час.
+let upstream = { start: 0, n: 0 };
+function upstreamOk() {
+  const now = Date.now();
+  if (now - upstream.start > 3600e3) upstream = { start: now, n: 0 };
+  return ++upstream.n <= 300;
+}
 const wxCache = new Map(); // ключ → {at, data}
 async function cached(key, ttl, fn) {
   const c = wxCache.get(key);
@@ -438,9 +556,13 @@ function coord(u) {
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
   return [Math.round(lat * 100) / 100, Math.round(lng * 100) / 100];
 }
-async function getTz(lat, lng) {
-  return cached(`tz:${lat},${lng}`, 30 * 86400e3, async () => {
-    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&timezone=auto&forecast_days=1&daily=sunrise`);
+async function getTz(lat, lng, date = '') {
+  // date — смещение на этот день (летнее время); без даты — на сегодня
+  const range = date ? `&start_date=${date}&end_date=${date}` : '&forecast_days=1';
+  const host = date && date < new Date(Date.now() - 2 * 864e5).toISOString().slice(0, 10) ? 'archive-api.open-meteo.com/v1/archive' : 'api.open-meteo.com/v1/forecast';
+  return cached(`tz:${lat},${lng},${date}`, 30 * 86400e3, async () => {
+    if (!upstreamOk()) return null;
+    const r = await fetch(`https://${host}?latitude=${lat}&longitude=${lng}&timezone=auto${range}&daily=sunrise`);
     if (!r.ok) return null;
     const j = await r.json();
     return { tz: j.timezone, off: j.utc_offset_seconds };
@@ -448,6 +570,7 @@ async function getTz(lat, lng) {
 }
 async function getWeather(lat, lng) {
   return cached(`wx:${lat},${lng}`, 3 * 3600e3, async () => {
+    if (!upstreamOk()) return null;
     const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&timezone=auto&forecast_days=16` +
       '&daily=temperature_2m_min,temperature_2m_max,wind_speed_10m_max,precipitation_probability_max,weather_code');
     if (!r.ok) return null;
@@ -460,6 +583,7 @@ async function getWeather(lat, lng) {
 async function getClimate(lat, lng, from, to) {
   const y = (s) => { const d = new Date(s); d.setFullYear(d.getFullYear() - 1); return d.toISOString().slice(0, 10); };
   return cached(`cl:${lat},${lng},${from},${to}`, 7 * 86400e3, async () => {
+    if (!upstreamOk()) return null;
     const r = await fetch(`https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lng}&start_date=${y(from)}&end_date=${y(to)}` +
       '&daily=temperature_2m_min,temperature_2m_max,wind_speed_10m_max,precipitation_sum&timezone=auto');
     if (!r.ok) return null;
@@ -529,12 +653,17 @@ const http = createServer(async (req, res) => {
   if (req.method === 'POST' && req.url === '/call-token') {
     if (!LK_KEY || !LK_SECRET || !LK_URL) return json(503, { error: 'calls not configured' });
     const b = await readJson(req);
-    if (b && admin.isBlocked(b.id)) return json(403, { error: 'blocked' });
     if (!b || !HASH_RE.test(b.t) || typeof b.room !== 'string' || !/^[A-Za-z0-9-]{1,64}$/.test(b.room)) return json(400, { error: 'bad request' });
     if (typeof b.id !== 'string' || b.id.length > 64) return json(400, { error: 'bad id' });
+    // кто звонит — по подписи (старые версии — по id, пока у телефона нет известного ключа); только участник поездки
+    const who = authReq(req, b.id);
+    if (!who) return json(401, { error: 'auth' });
+    if (admin.isBlocked(who.dev)) return json(403, { error: 'blocked' });
+    if (!allow(`call:${ip}`, 120) || !allow(`call:${who.dev}`, 60)) return json(429, { error: 'too many requests' });
+    if (!inTrip(who.dev, b.t)) return json(403, { error: 'not a member' });
     const name = typeof b.name === 'string' ? b.name.slice(0, 60) : '';
     // Комната всегда привязана к поездке: чужую комнату по хешу другой поездки не открыть.
-    return json(200, { url: LK_URL, token: livekitToken({ room: `${b.t}-${b.room}`, id: b.id, name }) });
+    return json(200, { url: LK_URL, token: livekitToken({ room: `${b.t}-${b.room}`, id: who.dev, name }) });
   }
   if (req.method === 'GET' && req.url === '/rates') return json(200, await getRates());
   if (req.method === 'GET' && /^\/(tz|weather|climate)\?/.test(req.url)) {
@@ -543,10 +672,17 @@ const http = createServer(async (req, res) => {
     const c = coord(u);
     if (!c) return json(400, { error: 'bad coords' });
     try {
-      if (u.pathname === '/tz') { const r = await getTz(...c); return json(r ? 200 : 502, r || { error: 'no data' }); }
+      if (u.pathname === '/tz') {
+        const date = u.searchParams.get('date') || '';
+        if (date && !/^\d{4}-\d\d-\d\d$/.test(date)) return json(400, { error: 'bad date' });
+        const r = await getTz(...c, date);
+        return json(r ? 200 : 502, r || { error: 'no data' });
+      }
       if (u.pathname === '/weather') { const r = await getWeather(...c); return json(r ? 200 : 502, r || { error: 'no data' }); }
       const from = u.searchParams.get('from') || '', to = u.searchParams.get('to') || '';
       if (!/^\d{4}-\d\d-\d\d$/.test(from) || !/^\d{4}-\d\d-\d\d$/.test(to)) return json(400, { error: 'bad dates' });
+      const span = (Date.parse(to) - Date.parse(from)) / 864e5;
+      if (!(span >= 0 && span <= 60)) return json(400, { error: 'range: up to 60 days' });
       const cl = await getClimate(...c, from, to);
       return json(cl ? 200 : 502, cl || { error: 'no data' });
     } catch (e) {
@@ -557,9 +693,16 @@ const http = createServer(async (req, res) => {
     // телефон получил вложения (с сервера или рядом): когда получили все — удаляем
     const b = await readJson(req, 32768);
     if (!b || !HASH_RE.test(b.t) || typeof b.dev !== 'string' || b.dev.length > 64 || !Array.isArray(b.ids)) return json(400, { error: 'bad request' });
+    if (!allow(`have:${ip}`, 2000)) return json(429, { error: 'too many requests' });
+    // перенос на новый телефон (xfer-): получатель ещё без id — достаточно знать случайное имя
+    const xfer = b.ids.length === 1 && typeof b.ids[0] === 'string' && b.ids[0].startsWith('xfer-');
+    const who = xfer ? { dev: b.dev } : authReq(req, b.dev);
+    if (!who) return json(401, { error: 'auth' });
+    if (!xfer && !inTrip(who.dev, b.t)) return json(403, { error: 'not a member' });
     for (const n of b.ids.slice(0, 200)) {
       if (typeof n !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(n)) continue;
-      qb.have.run(b.t, n, b.dev);
+      if (xfer !== n.startsWith('xfer-')) continue;
+      qb.have.run(b.t, n, who.dev);
       await maybeDropBlob(b.t, n);
     }
     return json(200, { ok: true });
@@ -567,10 +710,15 @@ const http = createServer(async (req, res) => {
   if (req.method === 'POST' && req.url === '/trip-finished') {
     // поездка завершена: вложения хранятся ещё 8 дней (ТЗ 6.12)
     const b = await readJson(req);
-    const at = Number(b?.at);
+    let at = Number(b?.at);
     if (!b || !HASH_RE.test(b.t) || !Number.isFinite(at) || at <= 0 || at > Date.now() + 864e5) return json(400, { error: 'bad request' });
-    qb.finished.run(b.t, Math.round(at));
-    return json(200, { ok: true, until: Math.round(at) + AFTER_FINISH });
+    // только участник поездки (подписанный запрос); старое время не стирает вложения сразу — не раньше чем через сутки
+    const who = authReq(req, b.dev);
+    if (!who || who.kind !== 'signed') return json(401, { error: 'auth' });
+    if (!inTrip(who.dev, b.t)) return json(403, { error: 'not a member' });
+    at = Math.max(Math.round(at), Date.now() - AFTER_FINISH + 864e5);
+    qb.finished.run(b.t, at);
+    return json(200, { ok: true, until: at + AFTER_FINISH });
   }
   if (req.method === 'POST' && req.url === '/call-active') {
     // есть ли кто-то в звонке — чтобы не входить в пустую комнату давно закончившегося звонка
@@ -626,10 +774,11 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS blob_have (trip TEXT, name TEXT, dev TEXT, PRIMARY KEY (trip, name, dev));
   CREATE TABLE IF NOT EXISTS trip_finished (trip TEXT PRIMARY KEY, at INTEGER);
 `);
+try { db.exec('ALTER TABLE blob_owner ADD COLUMN need INTEGER'); } catch {}
 const qb = {
-  owner: db.prepare('INSERT OR REPLACE INTO blob_owner (trip, name, dev) VALUES (?, ?, ?)'),
+  owner: db.prepare('INSERT OR REPLACE INTO blob_owner (trip, name, dev, need) VALUES (?, ?, ?, ?)'),
   have: db.prepare('INSERT OR IGNORE INTO blob_have (trip, name, dev) VALUES (?, ?, ?)'),
-  ownerOf: db.prepare('SELECT dev FROM blob_owner WHERE trip = ? AND name = ?'),
+  ownerOf: db.prepare('SELECT dev, need FROM blob_owner WHERE trip = ? AND name = ?'),
   haveCount: db.prepare('SELECT COUNT(DISTINCT dev) AS n FROM blob_have WHERE trip = ? AND name = ? AND dev != ?'),
   members: db.prepare('SELECT COUNT(*) AS n FROM device_trips WHERE trip = ?'),
   forget: db.prepare('DELETE FROM blob_have WHERE trip = ? AND name = ?'),
@@ -642,12 +791,16 @@ const qb = {
 
 /** Все участники (кроме загрузившего) получили вложение — удалить с сервера. */
 async function maybeDropBlob(trip, name) {
-  const owner = qb.ownerOf.get(trip, name)?.dev;
+  const o = qb.ownerOf.get(trip, name);
+  const owner = o?.dev;
   if (!owner) return; // не знаем, кто загрузил (до 0.15) — удалится по сроку
   const members = qb.members.get(trip).n;
   // документ для гида (ТЗ 6.13) — получатель один: удаляем, как только он скачал
-  // перенос на новый телефон (xfer-) — тоже один получатель
-  const need = name.startsWith('doc-') || name.startsWith('xfer-') ? 1 : members - 1;
+  // перенос на новый телефон (xfer-) — тоже один получатель.
+  // Остальное — когда получили все телефоны беседы: сколько их, говорит загрузивший (x-need, 1.2) — участник,
+  // ни разу не бывший на связи, тоже считается. Без x-need (старые версии) — только по сроку.
+  if (!name.startsWith('doc-') && !name.startsWith('xfer-') && o.need == null) return;
+  const need = name.startsWith('doc-') || name.startsWith('xfer-') ? 1 : Math.max(members - 1, Number(o.need) || 0);
   if (need < 1) return;
   if (qb.haveCount.get(trip, name, owner).n >= need) {
     await unlink(`${BLOB_DIR}/${trip}/${name}`).catch(() => {});
@@ -655,6 +808,21 @@ async function maybeDropBlob(trip, name) {
     qb.forgetOwner.run(trip, name);
   }
 }
+const quotas = new Map(); // ключ → {day, used}
+function quota(key, amount, max) {
+  const day = Math.floor(Date.now() / 864e5);
+  const q0 = quotas.get(key);
+  const qq = q0 && q0.day === day ? q0 : { day, used: 0 };
+  quotas.set(key, qq);
+  if (qq.used + amount > max) return false;
+  qq.used += amount;
+  return true;
+}
+setInterval(() => {
+  const day = Math.floor(Date.now() / 864e5);
+  for (const [k, v] of quotas) if (v.day !== day) quotas.delete(k);
+}, 3600e3);
+
 async function blob(req, res, trip, id) {
   const dir = `${BLOB_DIR}/${trip}`;
   const file = `${dir}/${id}`;
@@ -663,7 +831,10 @@ async function blob(req, res, trip, id) {
       const st = await stat(file);
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': st.size });
       if (req.method === 'HEAD') return res.end();
-      return createReadStream(file).pipe(res);
+      const rs = createReadStream(file);
+      // перенос на новый телефон — одноразово: отдали целиком — удалить
+      if (id.startsWith('xfer-')) res.on('finish', () => unlink(file).catch(() => {}));
+      return rs.pipe(res);
     } catch {
       res.writeHead(404);
       return res.end();
@@ -674,6 +845,28 @@ async function blob(req, res, trip, id) {
     res.writeHead(413);
     return res.end();
   }
+  const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || '';
+  const fail = (code) => {
+    res.writeHead(code);
+    res.end();
+    req.resume();
+  };
+  // кто загружает: подпись (старые версии — x-dev); участник этой поездки (перенос xfer- — любой, имя случайное)
+  const who = authReq(req, undefined);
+  if (!who) return fail(401);
+  if (admin.isBlocked(who.dev)) return fail(403);
+  if (!id.startsWith('xfer-') && !inTrip(who.dev, trip)) return fail(403);
+  // квоты: 300 загрузок и 2 ГБ в сутки с телефона, 4 ГБ с адреса
+  if (!quota(`n:${who.dev}`, 1, 300) || !quota(`b:${who.dev}`, len, 2 * 2 ** 30) || !quota(`ip:${ip}`, len, 4 * 2 ** 30)) return fail(429);
+  // чужой файл не перезаписывается; свой повтор — «уже есть»
+  const prev = qb.ownerOf.get(trip, id);
+  try {
+    await stat(file);
+    if (prev?.dev && prev.dev !== who.dev) return fail(409);
+    req.resume();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end('{"ok":true,"exists":true}');
+  } catch {}
   await mkdir(dir, { recursive: true });
   const tmp = `${file}.${Date.now()}.part`;
   let size = 0;
@@ -695,8 +888,8 @@ async function blob(req, res, trip, id) {
     if (tooBig) return;
     try {
       await rename(tmp, file);
-      const dev = req.headers['x-dev'];
-      if (typeof dev === 'string' && dev.length <= 64) qb.owner.run(trip, id, dev);
+      const need = Number(req.headers['x-need']);
+      qb.owner.run(trip, id, who.dev, Number.isFinite(need) && need >= 0 && need < 1000 ? Math.round(need) : null);
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{"ok":true}');
     } catch (e) {
@@ -777,11 +970,14 @@ async function tile(res, z, x, y) {
 const wss = new WebSocketServer({ server: http, path: '/ws', maxPayload: 4 * 1024 * 1024 });
 wss.on('connection', (ws) => {
   ws.trips = new Set();
+  ws.nonce = randomBytes(18).toString('base64');
+  send(ws, { k: 'nonce', n: ws.nonce });
   ws.alive = true;
   ws.on('pong', () => (ws.alive = true));
   ws.on('message', (raw) => onMessage(ws, raw.toString()));
   ws.on('close', () => {
     for (const t of ws.trips) rooms.get(t)?.delete(ws);
+    for (const w of ws.waiters?.values() ?? []) w();
     if (ws.dev && online.get(ws.dev) === ws) {
       online.delete(ws.dev);
       db.prepare('UPDATE devices SET seen = ? WHERE dev = ?').run(Date.now(), ws.dev);

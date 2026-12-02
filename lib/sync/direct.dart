@@ -128,8 +128,13 @@ class DirectService {
     _deliveredTimers[tripId]?.cancel();
     _deliveredTimers[tripId] = Timer(const Duration(seconds: 3), () async {
       _deliveredTimers.remove(tripId);
-      final b = await repo.bundle(tripId);
-      await repo.emitEvent(tripId, 'rcpt', {'member': b.me?.id, 'd': DateTime.now().millisecondsSinceEpoch});
+      try {
+        if (!await repo.hasTrip(tripId)) return; // беседу успели удалить
+        final b = await repo.bundle(tripId);
+        await repo.emitEvent(tripId, 'rcpt', {'member': b.me?.id, 'd': DateTime.now().millisecondsSinceEpoch});
+      } catch (e) {
+        debugPrint('direct: отметка «доставлено»: $e');
+      }
     });
   }
 
@@ -226,6 +231,9 @@ class DirectService {
       final b = await repo.bundle(id);
       final m = b.member(e.data['member'] as String?);
       if (m == null || m.isMe) return;
+      // убирает один телефон — тот, кто приглашал (добавил участника), иначе гид; остальные увидят его запись
+      final adder = await repo.memberAddedBy(id, m.id);
+      if (adder != repo.deviceId && !(adder == null && await repo.isPrivileged(id))) return;
       await repo.removeMember(id, m.id, '${e.data['name'] ?? m.name} отказался(ась) от приглашения');
       return;
     }

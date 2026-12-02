@@ -14,6 +14,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../app_state.dart' show TrafficMeter;
 import '../data.dart';
+import '../i18n.dart';
 import 'nearby_sync.dart' show NearbySync;
 
 /// Адрес сервера: свой домен (старый адрес 88-218-76-167.sslip.io тоже работает — для старых версий).
@@ -21,8 +22,24 @@ const serverHost = 'api.roamly.rest';
 
 enum ServerState { off, connecting, online, offline }
 
+/// Подпись запросов к серверу ключом телефона (1.2): сервер знает открытый ключ телефона (из hello) и проверяет,
+/// что запрос от этого телефона, — подменить чужой id (push-токен, «получено», звонок) нельзя.
+/// Заголовки: x-dev, x-ts, x-pk, x-sig = Ed25519(«roamly-http1\n<МЕТОД> <путь>\n<dev>\n<ts>»).
+class ServerAuth {
+  static Repo? repo;
+
+  static Future<Map<String, String>> headers(String method, String path) async {
+    final r = repo;
+    if (r == null) return const {};
+    final ts = '${DateTime.now().millisecondsSinceEpoch}';
+    final sig = await r.sign(utf8.encode('roamly-http1\n$method $path\n${r.deviceId}\n$ts'));
+    return {'x-dev': r.deviceId, 'x-ts': ts, 'x-pk': r.signPub, 'x-sig': sig};
+  }
+}
+
 class ServerSync extends ChangeNotifier {
   ServerSync(this.repo) {
+    ServerAuth.repo = repo;
     repo.addListener(_scheduleFlush);
   }
 
@@ -85,11 +102,11 @@ class ServerSync extends ChangeNotifier {
   }
 
   String get label => switch (state) {
-        ServerState.off => 'Интернет выключен (роуминг)',
-        ServerState.connecting => 'Подключаюсь к серверу',
-        ServerState.online => 'Сервер: на связи',
-        _ when blocked => 'Телефон заблокирован администратором',
-        ServerState.offline => 'Нет интернета — отправлю позже',
+        ServerState.off => tr('Интернет выключен (роуминг)'),
+        ServerState.connecting => tr('Подключаюсь к серверу'),
+        ServerState.online => tr('Сервер: на связи'),
+        _ when blocked => tr('Телефон заблокирован администратором'),
+        ServerState.offline => tr('Нет интернета — отправлю позже'),
       };
 
   /// Включить/выключить (режим «Роуминг» — без интернета).
@@ -127,10 +144,21 @@ class ServerSync extends ChangeNotifier {
       final ch = WebSocketChannel.connect(Uri.parse('wss://$serverHost/ws'));
       _ch = ch;
       await ch.ready.timeout(const Duration(seconds: 15));
+      _nonce = Completer<String?>();
       _sub = ch.stream.listen(_onData, onDone: _onClosed, onError: (_) => _onClosed());
       _attempt = 0;
+      // сервер 1.2 сразу шлёт вызов: подписываем его ключом телефона (старый сервер — без подписи)
+      final n = await _nonce!.future.timeout(const Duration(seconds: 5), onTimeout: () => null);
+      if (_ch != ch) return;
       _set(ServerState.online);
-      _send({'k': 'hello', 'dev': repo.deviceId, 'v': 1, if (appVersion.isNotEmpty) 'app': appVersion});
+      _send({
+        'k': 'hello',
+        'dev': repo.deviceId,
+        'v': 2,
+        if (appVersion.isNotEmpty) 'app': appVersion,
+        if (n != null) 'pk': repo.signPub,
+        if (n != null) 'sig': await repo.sign(utf8.encode('roamly-ws1\n$n\n${repo.deviceId}')),
+      });
       _send({'k': 'state', 'fg': _fg});
       if (_pushToken != null) _send({'k': 'push', 'token': _pushToken, 'rich': true});
       await _subscribe();
@@ -151,6 +179,9 @@ class ServerSync extends ChangeNotifier {
     _retry?.cancel();
     _retry = Timer(Duration(seconds: d), _connect);
   }
+
+  Completer<String?>? _nonce;
+  Future<void> _evQueue = Future.value();
 
   void _close() {
     _sub?.cancel();
@@ -192,6 +223,9 @@ class ServerSync extends ChangeNotifier {
       return;
     }
     switch (m['k']) {
+      case 'nonce':
+        final c = _nonce;
+        if (c != null && !c.isCompleted) c.complete(m['n'] as String?);
       case 'blocked':
         blocked = true;
         notifyListeners();
@@ -215,21 +249,8 @@ class ServerSync extends ChangeNotifier {
           notifyListeners();
         }
       case 'ev':
-        final h = m['t'] as String;
-        final tripId = _hashToTrip[h];
-        if (tripId == null) return;
-        final out = <SyncEvent>[];
-        var cursor = 0;
-        for (final row in (m['e'] as List)) {
-          final r = (row as Map).cast<String, dynamic>();
-          cursor = max(cursor, (r['s'] as num).toInt());
-          final e = await _decrypt(tripId, r['b'] as String);
-          if (e != null && e.tripId == tripId) out.add(e);
-        }
-        if (out.isNotEmpty) await repo.ingest(out, fromServer: true);
-        if (cursor > 0) await repo.setSetting('srv_cur:$h', '$cursor');
-        lastSync = DateTime.now();
-        notifyListeners();
+        // пакеты — строго по очереди, курсор только растёт (иначе поздний меньший пакет откатил бы его)
+        _evQueue = _evQueue.then((_) => _onEvents(m)).catchError((e) => debugPrint('server: приём: $e'));
       case 'loc':
         final tripId = _hashToTrip[m['t']];
         if (tripId == null) return;
@@ -238,6 +259,13 @@ class ServerSync extends ChangeNotifier {
           final clear = await _aes.decrypt(box, secretKey: _key(tripId));
           onLoc?.call(tripId, (jsonDecode(utf8.decode(clear)) as Map).cast<String, dynamic>());
         } catch (_) {}
+      case 'retry':
+        // сервер просит прислать позже (слишком много за раз)
+        final ids = [for (final i in (m['ids'] as List? ?? const [])) '$i'];
+        Timer(const Duration(seconds: 30), () {
+          _inFlight.removeAll(ids);
+          _scheduleFlush();
+        });
       case 'ack':
         final ids = [for (final i in (m['ids'] as List)) i as String];
         _inFlight.removeAll(ids);
@@ -245,6 +273,27 @@ class ServerSync extends ChangeNotifier {
         lastSync = DateTime.now();
         notifyListeners();
     }
+  }
+
+  Future<void> _onEvents(Map<String, dynamic> m) async {
+    final h = m['t'] as String;
+    final tripId = _hashToTrip[h];
+    if (tripId == null) return;
+    final out = <SyncEvent>[];
+    var cursor = 0;
+    for (final row in (m['e'] as List)) {
+      final r = (row as Map).cast<String, dynamic>();
+      cursor = max(cursor, (r['s'] as num).toInt());
+      final e = await _decrypt(tripId, r['b'] as String);
+      if (e != null && e.tripId == tripId) out.add(e);
+    }
+    if (out.isNotEmpty) await repo.ingest(out, fromServer: true);
+    final old = int.tryParse(await repo.getSetting('srv_cur:$h') ?? '') ?? 0;
+    if (cursor > old) await repo.setSetting('srv_cur:$h', '$cursor');
+    // подтвердить приём: сервер 1.2 шлёт историю дальше по подтверждениям
+    _send({'k': 'got', 't': h, 's': cursor});
+    lastSync = DateTime.now();
+    notifyListeners();
   }
 
   /// «Печатает…»: беседа → телефон → когда пришло (живёт 6 с).
@@ -317,6 +366,7 @@ class ServerSync extends ChangeNotifier {
           't': NearbySync.tripHash(e.tripId),
           'id': e.id,
           'b': await _encrypt(e),
+          if (e.device == repo.deviceId) 'o': 1, // своя запись (не пересланная от соседа) — для «удалить данные» в админке
           // подсказка серверу для push «входящий звонок» (сам звонок зашифрован)
           if (e.type == 'call' || e.type == 'sos') 'n': 'call', // тревога пробивает «без звука», как звонок
           if (e.type == 'call.end') 'n': 'callend', // сервер пришлёт «звонок закончился» — у остальных замолчит рингтон

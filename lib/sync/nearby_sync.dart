@@ -4,21 +4,27 @@
 // система сама выбирает Bluetooth, BLE или Wi‑Fi. Найденные телефоны соединяются без вопросов
 // пользователю и обмениваются записями журнала (Repo) по поездкам, которые есть у обоих.
 //
-// Протокол (JSON в байтовых пакетах до ~30 КБ):
-//   hello: {k:"hello", v:1, trips:{<хеш поездки>: {<device>: maxSeq}}}
-//   ev:    {k:"ev", e:[<запись>...]}
+// Протокол v2 (1.2; JSON в байтовых пакетах до ~30 КБ). Соединиться может любой телефон рядом, но данные
+// поездки получает только тот, кто доказал, что знает её ключ (был в поездке, видел QR):
+//   hello: {k:"hello", v:2, dev, n:<случайный вызов>}
+//   sync:  {k:"sync", p:{<хеш>: {m:<HMAC(ключ поездки, вызов соседа|я|сосед)>, x:<вектор, шифр>}}}
+//   ev2:   {k:"ev2", t:<хеш>, x:<записи, шифр ключом поездки>}
 //   want:  {k:"want", t:<хеш>, i:["<mediaId>:<часть>", ...]}   каких частей вложений не хватает
-//   file:  {k:"file", pid, m, p}                               следом идёт файл с этим payloadId
-//   loc:   {k:"loc", t:<хеш>, d:{m, la, lo, a, t, b}}           где сейчас участник (в журнал не пишется)
-// Поездка называется соседу только хешем её id: чужой телефон рядом ничего о ней не узнает.
+//   file:  {k:"file", pid, m, p, t}                            следом идёт файл (зашифрован ключом поездки)
+//   loc2:  {k:"loc2", t:<хеш>, x:<место, шифр>}                где сейчас участник (в журнал не пишется)
+// Старые телефоны (v1: hello с открытыми векторами, ev открытым JSON) — их записи принимаем (подписи проверяет
+// Repo.ingest), но сами им ничего не отдаём: доказать знание ключа v1 не умеет. С ними обмен — через сервер.
+// Поездка называется соседу только хешем её id.
 // iPhone: Nearby Connections там нет — для него будет отдельный транспорт (общая Wi‑Fi сеть / BLE)
 // с тем же протоколом hello/ev.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
+
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'package:cryptography/cryptography.dart' as cg;
 import 'package:flutter/foundation.dart';
 import 'package:nearby_connections/nearby_connections.dart';
 import 'package:path/path.dart' as pth;
@@ -26,6 +32,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../data.dart';
+import '../i18n.dart';
 import 'package:roamly_net/multipeer.dart';
 
 enum SyncState { off, noPermission, error, searching, connected }
@@ -34,8 +41,11 @@ class Peer {
   Peer(this.endpointId);
   final String endpointId;
   String? device;
+  /// Поездки, ключ которых сосед доказал (только им отдаём записи, места и файлы).
   Set<String> tripHashes = {};
   DateTime? lastExchange;
+  String? nonce; // вызов соседа (для наших доказательств)
+  int v = 1; // версия протокола соседа
 }
 
 class NearbySync extends ChangeNotifier {
@@ -55,7 +65,7 @@ class NearbySync extends ChangeNotifier {
   Timer? _tick;
 
   // Передача файлов: что за файл (из сообщения «file») и сам принятый файл.
-  final Map<int, (String, String)> _fileMeta = {}; // payloadId → (mediaId, часть)
+  final Map<int, (String, String, String)> _fileMeta = {}; // payloadId → (mediaId, часть, поездка)
   final Map<int, Payload> _filePayload = {};
   final Set<int> _fileDone = {};
   final Set<String> _sending = {}; // "endpoint|media:part" — уже отправляем
@@ -76,7 +86,30 @@ class NearbySync extends ChangeNotifier {
   void sendLoc(String tripId, Map<String, Object?> data) {
     final h = tripHash(tripId);
     for (final peer in _peers.values.toList()) {
-      if (peer.tripHashes.contains(h)) _send(peer.endpointId, {'k': 'loc', 't': h, 'd': data});
+      if (!peer.tripHashes.contains(h)) continue;
+      _seal(tripId, utf8.encode(jsonEncode(data))).then((x) => _send(peer.endpointId, {'k': 'loc2', 't': h, 'x': x}));
+    }
+  }
+
+  // ---------------- ключ поездки: доказательство и шифр ----------------
+  final _aes = cg.AesGcm.with256bits();
+  final String _myNonce = base64Encode(List<int>.generate(16, (_) => Random.secure().nextInt(256)));
+
+  static List<int> tripKey(String tripId) => sha256.convert(utf8.encode('roamly-key:$tripId')).bytes;
+
+  /// Доказательство знания ключа поездки для вызова [nonce]: HMAC(ключ, «вызов|кто|кому»).
+  static String proof(String tripId, String nonce, String from, String to) =>
+      base64Encode(Hmac(sha256, tripKey(tripId)).convert(utf8.encode('roamly-nb2|$nonce|$from|$to')).bytes);
+
+  Future<String> _seal(String tripId, List<int> plain) async =>
+      base64Encode((await _aes.encrypt(plain, secretKey: cg.SecretKey(tripKey(tripId)))).concatenation());
+
+  Future<List<int>?> _open(String tripId, String b64) async {
+    try {
+      return await _aes.decrypt(cg.SecretBox.fromConcatenation(base64Decode(b64), nonceLength: 12, macLength: 16),
+          secretKey: cg.SecretKey(tripKey(tripId)));
+    } catch (_) {
+      return null;
     }
   }
 
@@ -129,7 +162,7 @@ class NearbySync extends ChangeNotifier {
         onDisconnected: _onDisconnected,
       );
       final okD = await _discover(true);
-      if (!okA && !okD) throw 'Nearby не запустился';
+      if (!okA && !okD) throw tr('Nearby не запустился');
       error = null;
       _set(_peers.isEmpty ? SyncState.searching : SyncState.connected);
       _tick?.cancel();
@@ -270,7 +303,7 @@ class NearbySync extends ChangeNotifier {
       _tick?.cancel();
       _tick = Timer.periodic(const Duration(minutes: 1), (_) => _helloAll());
     } catch (e) {
-      error = 'Ошибка связи рядом: $e';
+      error = trf('Ошибка связи рядом: {0}', [e]);
       _set(SyncState.error);
     }
   }
@@ -393,12 +426,25 @@ class NearbySync extends ChangeNotifier {
   }
 
   Future<void> _hello(String endpointId) async {
+    await _send(endpointId, {'k': 'hello', 'v': 2, 'dev': _me, 'n': _myNonce});
+    final peer = _peers[endpointId];
+    if (peer?.nonce != null) await _sendSync(endpointId);
+  }
+
+  /// Доказательства и (зашифрованные) векторы по всем своим поездкам — на вызов соседа.
+  Future<void> _sendSync(String endpointId) async {
+    final peer = _peers[endpointId];
+    final n = peer?.nonce;
+    if (peer == null || n == null) return;
     await _refreshHashes();
-    final trips = <String, Map<String, int>>{};
+    final p = <String, Object>{};
     for (final e in _hashToTrip.entries) {
-      trips[e.key] = await repo.vector(e.value);
+      p[e.key] = {
+        'm': proof(e.value, n, _me, peer.device ?? ''),
+        'x': await _seal(e.value, utf8.encode(jsonEncode(await repo.vector(e.value)))),
+      };
     }
-    await _send(endpointId, {'k': 'hello', 'v': 1, 'dev': _me, 'trips': trips});
+    await _send(endpointId, {'k': 'sync', 'p': p});
   }
 
   Future<void> _onPayload(String endpointId, Payload payload) async {
@@ -422,47 +468,87 @@ class NearbySync extends ChangeNotifier {
     switch (msg['k']) {
       case 'hello':
         peer.device = msg['dev'] as String? ?? peer.device;
-        await _refreshHashes();
-        final theirs = (msg['trips'] as Map? ?? {}).cast<String, dynamic>();
-        peer.tripHashes = theirs.keys.where(_hashToTrip.containsKey).toSet();
-        // Отдаём то, чего у соседа нет.
-        final out = <SyncEvent>[];
-        for (final h in peer.tripHashes) {
-          final have = (theirs[h] as Map).map((k, v) => MapEntry(k as String, (v as num).toInt()));
-          out.addAll(await repo.missingFor(_hashToTrip[h]!, have));
+        peer.v = (msg['v'] as num?)?.toInt() ?? 1;
+        if (peer.v >= 2 && msg['n'] is String) {
+          final first = peer.nonce == null;
+          peer.nonce = msg['n'] as String;
+          if (first) await _send(endpointId, {'k': 'hello', 'v': 2, 'dev': _me, 'n': _myNonce});
+          await _sendSync(endpointId);
         }
-        await _sendEvents(endpointId, out);
+        // v1 (старый телефон): векторы открытые — ничего не отдаём (не доказал знание ключа)
+        notifyListeners();
+      case 'sync':
+        await _refreshHashes();
+        final p = (msg['p'] as Map? ?? {}).cast<String, dynamic>();
+        final proven = <String>{};
+        for (final e in p.entries) {
+          final tripId = _hashToTrip[e.key];
+          final x = e.value;
+          if (tripId == null || x is! Map) continue;
+          if (x['m'] != proof(tripId, _myNonce, peer.device ?? '', _me)) continue;
+          proven.add(e.key);
+          final raw = await _open(tripId, '${x['x']}');
+          if (raw == null) continue;
+          Map<String, int> have;
+          try {
+            have = (jsonDecode(utf8.decode(raw)) as Map).map((k, v) => MapEntry(k as String, (v as num).toInt()));
+          } catch (_) {
+            continue;
+          }
+          await _sendEvents(endpointId, await repo.missingFor(tripId, have));
+        }
+        peer.tripHashes = proven;
         peer.lastExchange = DateTime.now();
         notifyListeners();
         onPeer?.call();
+      case 'ev2':
+        final tripId = _hashToTrip[msg['t']];
+        if (tripId == null || !peer.tripHashes.contains(msg['t'])) return;
+        final raw = await _open(tripId, '${msg['x']}');
+        if (raw == null) return;
+        List list;
+        try {
+          list = jsonDecode(utf8.decode(raw)) as List;
+        } catch (_) {
+          return;
+        }
+        await _ingest(endpointId, peer, [
+          for (final m in list) SyncEvent.fromWire((m as Map).cast<String, dynamic>()),
+        ].where((e) => e.tripId == tripId).toList());
       case 'ev':
+        // старый телефон (v1) прислал открытые записи: принимаем — подписи и права проверит Repo.ingest
         final list = [
           for (final m in (msg['e'] as List? ?? []))
             SyncEvent.fromWire((m as Map).cast<String, dynamic>()),
         ];
-        final fresh = await repo.ingest(list);
-        if (fresh.isNotEmpty) {
-          lastSync = DateTime.now();
-          peer.lastExchange = lastSync;
-          // Передаём дальше остальным соседям — так запись идёт по цепочке телефонов.
-          _broadcast(fresh, except: endpointId);
-          notifyListeners();
-        }
-        onPeer?.call();
-      case 'loc':
+        await _ingest(endpointId, peer, list);
+      case 'loc2':
         final tripId = _hashToTrip[msg['t']];
-        final d = msg['d'];
-        if (tripId != null && d is Map) onLoc?.call(tripId, d);
+        if (tripId == null || !peer.tripHashes.contains(msg['t'])) return;
+        final raw = await _open(tripId, '${msg['x']}');
+        if (raw == null) return;
+        try {
+          final d = jsonDecode(utf8.decode(raw));
+          if (d is Map) onLoc?.call(tripId, d);
+        } catch (_) {}
       case 'want':
-        final items = (msg['i'] as List? ?? []).cast<String>();
+        // только соседу, доказавшему ключ этой поездки, и только вложения этой поездки
+        final h = msg['t'] as String?;
+        final tripId = _hashToTrip[h];
+        if (tripId == null || !peer.tripHashes.contains(h)) return;
+        final items = (msg['i'] as List? ?? []).whereType<String>();
         for (final it in items.take(50)) {
           final i = it.lastIndexOf(':');
           if (i <= 0) continue;
-          await _sendFile(endpointId, it.substring(0, i), it.substring(i + 1));
+          final m = await repo.media(it.substring(0, i));
+          if (m == null || m.tripId != tripId) continue;
+          await _sendFile(endpointId, tripId, m.id, it.substring(i + 1));
         }
       case 'file':
+        final tripId = _hashToTrip[msg['t']];
+        if (tripId == null || !peer.tripHashes.contains(msg['t'])) return;
         final pid = (msg['pid'] as num).toInt();
-        _fileMeta[pid] = (msg['m'] as String, msg['p'] as String);
+        _fileMeta[pid] = (msg['m'] as String, msg['p'] as String, tripId);
         await _tryFinishFile(pid);
     }
   }
@@ -473,11 +559,11 @@ class NearbySync extends ChangeNotifier {
   void want(String tripId, List<String> items) {
     final h = tripHash(tripId);
     for (final peer in _peers.values.toList()) {
-      if (peer.tripHashes.contains(h)) _send(peer.endpointId, {'k': 'want', 't': h, 'i': items});
+      if (peer.tripHashes.contains(h) && peer.v >= 2) _send(peer.endpointId, {'k': 'want', 't': h, 'i': items});
     }
   }
 
-  Future<void> _sendFile(String endpointId, String mediaId, String part) async {
+  Future<void> _sendFile(String endpointId, String tripId, String mediaId, String part) async {
     if (_ios) return; // файлы между iPhone рядом — позже; пока через сервер
     final key = '$endpointId|$mediaId:$part';
     if (_sending.contains(key)) return;
@@ -485,8 +571,12 @@ class NearbySync extends ChangeNotifier {
     if (path == null || !await File(path).exists()) return;
     _sending.add(key);
     try {
-      final pid = await _nearby.sendFilePayload(endpointId, path);
-      await _send(endpointId, {'k': 'file', 'pid': pid, 'm': mediaId, 'p': part});
+      // файл — зашифрованной копией (ключ поездки), как на сервере
+      final enc = pth.join((await getTemporaryDirectory()).path, 'nbo_${DateTime.now().microsecondsSinceEpoch}');
+      await File(enc).writeAsBytes(await compute(_encryptFile, [Uint8List.fromList(tripKey(tripId)), await File(path).readAsBytes()]));
+      final pid = await _nearby.sendFilePayload(endpointId, enc);
+      Future.delayed(const Duration(minutes: 10), () => File(enc).delete().catchError((_) => File(enc)));
+      await _send(endpointId, {'k': 'file', 'pid': pid, 'm': mediaId, 'p': part, 't': tripHash(tripId)});
     } catch (e) {
       debugPrint('sync: файл $mediaId.$part: $e');
     } finally {
@@ -523,6 +613,14 @@ class NearbySync extends ChangeNotifier {
       } else {
         return;
       }
+      // расшифровать ключом поездки; не расшифровалось — не наш файл
+      try {
+        final plain = await compute(_decryptFile, [Uint8List.fromList(tripKey(meta.$3)), await File(tmp).readAsBytes()]);
+        await File(tmp).writeAsBytes(plain);
+      } catch (_) {
+        await File(tmp).delete().catchError((_) => File(tmp));
+        return;
+      }
       await onFile?.call(meta.$1, meta.$2, tmp);
     } catch (e) {
       debugPrint('sync: приём файла: $e');
@@ -541,21 +639,35 @@ class NearbySync extends ChangeNotifier {
     if (events.any((e) => !known.contains(tripHash(e.tripId)))) _helloAll();
   }
 
+  /// Записи — только соседу, доказавшему ключ их поездки; пакетами по поездке, зашифрованными её ключом.
   Future<void> _sendEvents(String endpointId, List<SyncEvent> events) async {
-    var batch = <Map<String, Object?>>[];
-    var size = 0;
+    final peer = _peers[endpointId];
+    if (peer == null || peer.v < 2) return;
+    final byTrip = <String, List<SyncEvent>>{};
     for (final e in events) {
-      final w = e.toWire();
-      final len = utf8.encode(jsonEncode(w)).length;
-      if (batch.isNotEmpty && size + len > _maxPacket) {
-        await _send(endpointId, {'k': 'ev', 'e': batch});
+      if (peer.tripHashes.contains(tripHash(e.tripId))) (byTrip[e.tripId] ??= []).add(e);
+    }
+    // шифр (base64) примерно на треть больше — пакет поменьше
+    const limit = _maxPacket * 2 ~/ 3;
+    for (final t in byTrip.entries) {
+      var batch = <Map<String, Object?>>[];
+      var size = 0;
+      Future<void> flush() async {
+        if (batch.isEmpty) return;
+        await _send(endpointId, {'k': 'ev2', 't': tripHash(t.key), 'x': await _seal(t.key, utf8.encode(jsonEncode(batch)))});
         batch = [];
         size = 0;
       }
-      batch.add(w);
-      size += len + 1;
+
+      for (final e in t.value) {
+        final w = e.toWire();
+        final len = utf8.encode(jsonEncode(w)).length;
+        if (batch.isNotEmpty && size + len > limit) await flush();
+        batch.add(w);
+        size += len + 1;
+      }
+      await flush();
     }
-    if (batch.isNotEmpty) await _send(endpointId, {'k': 'ev', 'e': batch});
     if (events.isNotEmpty) {
       lastSync = DateTime.now();
       notifyListeners();
@@ -574,6 +686,18 @@ class NearbySync extends ChangeNotifier {
     }
   }
 
+  Future<void> _ingest(String endpointId, Peer peer, List<SyncEvent> list) async {
+    final fresh = await repo.ingest(list);
+    if (fresh.isNotEmpty) {
+      lastSync = DateTime.now();
+      peer.lastExchange = lastSync;
+      // Передаём дальше остальным соседям — так запись идёт по цепочке телефонов.
+      _broadcast(fresh, except: endpointId);
+      notifyListeners();
+    }
+    onPeer?.call();
+  }
+
   // ---------------- прочее ----------------
 
   void _set(SyncState s) {
@@ -583,21 +707,21 @@ class NearbySync extends ChangeNotifier {
 
   String _human(Object e) {
     final t = e.toString();
-    if (t.contains('8034') || t.contains('BLUETOOTH')) return 'Включите Bluetooth';
-    if (t.contains('8029') || t.contains('LOCATION')) return 'Включите геолокацию';
-    return 'Ошибка связи рядом: $t';
+    if (t.contains('8034') || t.contains('BLUETOOTH')) return tr('Включите Bluetooth');
+    if (t.contains('8029') || t.contains('LOCATION')) return tr('Включите геолокацию');
+    return trf('Ошибка связи рядом: {0}', [t]);
   }
 
   /// Короткая подпись для экранов.
   String label([String? tripId]) => switch (state) {
-        SyncState.off => 'Связь рядом выключена',
-        SyncState.noPermission => 'Нет разрешений для связи рядом',
-        SyncState.error => error ?? 'Ошибка связи рядом',
-        SyncState.searching => 'Ищу телефоны рядом',
+        SyncState.off => tr('Связь рядом выключена'),
+        SyncState.noPermission => tr('Нет разрешений для связи рядом'),
+        SyncState.error => error ?? tr('Ошибка связи рядом'),
+        SyncState.searching => tr('Ищу телефоны рядом'),
         SyncState.connected => _nearLabel(peersFor(tripId)),
       };
 
-  static String _nearLabel(int n) => n == 0 ? 'Рядом: нет своих' : 'Рядом: $n ${_phones(n)}';
+  static String _nearLabel(int n) => n == 0 ? tr('Рядом: нет своих') : trf('Рядом: {0} {1}', [n, tr(_phones(n))]);
 
   static String _phones(int n) {
     final m10 = n % 10, m100 = n % 100;
@@ -605,4 +729,14 @@ class NearbySync extends ChangeNotifier {
     if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return 'телефона';
     return 'телефонов';
   }
+}
+
+Future<Uint8List> _encryptFile(List<Uint8List> a) async {
+  final box = await cg.AesGcm.with256bits().encrypt(a[1], secretKey: cg.SecretKey(a[0]));
+  return box.concatenation();
+}
+
+Future<Uint8List> _decryptFile(List<Uint8List> a) async {
+  final box = cg.SecretBox.fromConcatenation(a[1], nonceLength: 12, macLength: 16);
+  return Uint8List.fromList(await cg.AesGcm.with256bits().decrypt(box, secretKey: cg.SecretKey(a[0])));
 }

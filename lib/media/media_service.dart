@@ -22,7 +22,7 @@ import 'package:path_provider/path_provider.dart';
 import '../app_state.dart' show TrafficMeter;
 import '../data.dart';
 import '../sync/nearby_sync.dart';
-import '../sync/server_sync.dart' show serverHost;
+import '../sync/server_sync.dart' show serverHost, ServerAuth;
 import 'photo_geo.dart';
 
 /// Что можно качать само, без кнопки.
@@ -331,7 +331,14 @@ class MediaService extends ChangeNotifier {
       final plain = await File(path).readAsBytes();
       final k = await _key(m.tripId).extractBytes();
       final enc = await compute(_encrypt, [Uint8List.fromList(k), plain]);
-      final r = await http.put(_blobUri(m, part), body: enc, headers: {'content-type': 'application/octet-stream', 'x-dev': repo.deviceId});
+      final u = _blobUri(m, part);
+      // x-need — сколько ещё телефонов в беседе должны получить файл (сервер удалит его, когда получат все)
+      final need = (await repo.phonesInTrip(m.tripId)) - 1;
+      final r = await http.put(u, body: enc, headers: {
+        'content-type': 'application/octet-stream',
+        ...await ServerAuth.headers('PUT', u.path),
+        'x-need': '${need < 0 ? 0 : need}',
+      });
       TrafficMeter.add(enc.length);
       if (r.statusCode != 200) throw 'сервер ответил ${r.statusCode}';
     } finally {
@@ -416,7 +423,8 @@ class MediaService extends ChangeNotifier {
     for (final e in batch.entries) {
       try {
         await http.post(Uri.https(serverHost, '/blob-have'),
-            headers: {'content-type': 'application/json'}, body: jsonEncode({'t': e.key, 'dev': repo.deviceId, 'ids': e.value.take(200).toList()}));
+            headers: {'content-type': 'application/json', ...await ServerAuth.headers('POST', '/blob-have')},
+            body: jsonEncode({'t': e.key, 'dev': repo.deviceId, 'ids': e.value.take(200).toList()}));
       } catch (_) {
         (_haveQueue[e.key] ??= {}).addAll(e.value); // нет связи — отправим позже
       }

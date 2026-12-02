@@ -231,7 +231,21 @@ export function setupAdmin({ db, DATA, online, kick, health }) {
   }
 
   // ---------- сессии ----------
-  const fails = new Map(); // ip → {n, until}
+  const fails = new Map(); // 'ip:<адрес>' и 'login:<логин>' → {n, until}
+  const failed = (key) => {
+    const f = fails.get(key);
+    return f && f.until > Date.now() ? f : null;
+  };
+  const addFail = (key, max) => {
+    const f = failed(key);
+    const n = (f ? f.n : 0) + 1;
+    // после max попыток — пауза, с каждой новой неудачей длиннее (до суток)
+    const wait = n >= max ? Math.min(864e5, 15 * 60e3 * 2 ** (n - max)) : 15 * 60e3;
+    fails.set(key, { n, until: Date.now() + wait });
+  };
+  setInterval(() => {
+    for (const [k, f] of fails) if (f.until < Date.now()) fails.delete(k);
+  }, 3600e3);
   function session(req) {
     const m = /(?:^|;\s*)rs=([A-Za-z0-9_-]+)/.exec(req.headers.cookie || '');
     if (!m) return null;
@@ -423,17 +437,25 @@ ${err ? `<p class="err">${esc(err)}</p>` : ''}<p><input type="text" name="login"
     const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || '';
     if (url.pathname === '/admin/login') {
       if (req.method !== 'POST') return loginPage(res), true;
-      const f = fails.get(ip);
-      if (f && f.n >= 5 && f.until > Date.now()) return loginPage(res, 'Слишком много попыток, подождите 15 минут'), true;
       const b = await readForm(req);
-      const st = db.prepare('SELECT * FROM staff WHERE login = ?').get(String(b.login || '').trim());
+      const login = String(b.login || '').trim().toLowerCase().slice(0, 32);
+      // перебор: и с одного адреса (5 попыток), и по одному логину с любых адресов (10 попыток)
+      const fi = failed(`ip:${ip}`), fl = failed(`login:${login}`);
+      if ((fi && fi.n >= 5) || (fl && fl.n >= 10)) return loginPage(res, 'Слишком много попыток, попробуйте позже'), true;
+      const st = db.prepare('SELECT * FROM staff WHERE login = ?').get(login);
       if (!st || !passOk(b.pass, st.pass) || (st.totp && !totpOk(st.totp, b.code))) {
-        const n = (f && f.until > Date.now() ? f.n : 0) + 1;
-        fails.set(ip, { n, until: Date.now() + 15 * 60000 });
-        log(String(b.login || '?'), 'неудачный вход', ip);
+        addFail(`ip:${ip}`, 5);
+        if (st) addFail(`login:${login}`, 10);
+        // в журнал — только существующий логин (ввод атакующего не пишется) и не чаще раза в минуту с адреса
+        const lastLog = failed(`log:${ip}`);
+        if (!lastLog) {
+          fails.set(`log:${ip}`, { n: 1, until: Date.now() + 60e3 });
+          log(st ? st.login : '?', 'неудачный вход', ip.slice(0, 64));
+        }
         return loginPage(res, 'Неверный логин или пароль'), true;
       }
-      fails.delete(ip);
+      fails.delete(`ip:${ip}`);
+      fails.delete(`login:${login}`);
       const token = randomBytes(24).toString('base64url');
       db.prepare('INSERT INTO sessions (token, login, exp) VALUES (?, ?, ?)').run(token, st.login, Date.now() + 12 * 3600e3);
       db.prepare('DELETE FROM sessions WHERE exp < ?').run(Date.now());
@@ -496,7 +518,7 @@ ${err ? `<p class="err">${esc(err)}</p>` : ''}<p><input type="text" name="login"
               device: db.prepare('SELECT dev, seen, ver, premium, blocked, first, token IS NOT NULL AS push FROM devices WHERE dev = ?').get(dev),
               trips: db.prepare('SELECT trip FROM device_trips WHERE dev = ?').all(dev).map((r) => r.trip),
               muted: db.prepare('SELECT trip FROM mutes WHERE dev = ?').all(dev).map((r) => r.trip),
-              events: db.prepare('SELECT COUNT(*) AS n FROM events WHERE dev = ?').get(dev).n,
+              events: db.prepare('SELECT COUNT(*) AS n FROM events WHERE dev = ? AND own = 1').get(dev).n,
               reports: db.prepare('SELECT ts, reason FROM reports WHERE dev = ?').all(dev),
               note: 'Записи хранятся зашифрованными ключом поездки; сервер их прочитать не может.',
             };
@@ -512,7 +534,8 @@ ${err ? `<p class="err">${esc(err)}</p>` : ''}<p><input type="text" name="login"
           }
           if (b.a === 'delete') {
             kick(dev);
-            for (const t of ['events WHERE dev = ?', 'device_trips WHERE dev = ?', 'mutes WHERE dev = ?', 'devices WHERE dev = ?']) db.prepare(`DELETE FROM ${t}`).run(dev);
+            // записи — только свои (own = 1, с 1.2): пересланные этим телефоном записи других людей остаются
+            for (const t of ['events WHERE dev = ? AND own = 1', 'device_trips WHERE dev = ?', 'mutes WHERE dev = ?', 'devices WHERE dev = ?']) db.prepare(`DELETE FROM ${t}`).run(dev);
           }
           log(s.login, { premium: 'дать Premium', free: 'сделать Free', block: 'блокировка', unblock: 'разблокировка', delete: 'удаление данных' }[b.a] ?? b.a, dev);
           return redirect(res, `/admin/users?q=${encodeURIComponent(dev)}`), true;
@@ -565,6 +588,8 @@ ${err ? `<p class="err">${esc(err)}</p>` : ''}<p><input type="text" name="login"
               return true;
             }
             db.prepare('UPDATE staff SET pass = ? WHERE login = ?').run(hashPass(b.new), s.login);
+            // все другие входы этого логина завершаются (украденная сессия перестаёт работать)
+            db.prepare('DELETE FROM sessions WHERE login = ? AND token != ?').run(s.login, s.token);
             log(s.login, 'смена своего пароля');
             page(res, 'Сотрудники', s, '<div class="card ok">Пароль изменён.</div>' + (s.rights.has('staff') ? staffPage() : ''));
             return true;

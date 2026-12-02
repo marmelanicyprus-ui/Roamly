@@ -31,7 +31,7 @@ import '../i18n.dart';
 import '../sync/direct.dart';
 import '../sync/nearby_sync.dart';
 import '../sync/push.dart' show showTripNotice;
-import '../sync/server_sync.dart' show serverHost;
+import '../sync/server_sync.dart' show serverHost, ServerAuth;
 import 'doc_recognize.dart';
 
 /// Свой документ.
@@ -240,7 +240,8 @@ class DocsService extends ChangeNotifier {
   // x-dev — владелец копии: по нему сервер понимает, что получатель скачал, и удаляет её
   static Future<int> Function(String, String, Uint8List) _httpPut(String dev) => (trip, id, body) async {
         final r = await http
-            .put(Uri.https(serverHost, '/blob/$trip/$id'), body: body, headers: {'content-type': 'application/octet-stream', 'x-dev': dev})
+            .put(Uri.https(serverHost, '/blob/$trip/$id'),
+                body: body, headers: {'content-type': 'application/octet-stream', 'x-dev': dev, ...await ServerAuth.headers('PUT', '/blob/$trip/$id')})
             .timeout(const Duration(minutes: 3));
         return r.statusCode;
       };
@@ -252,7 +253,8 @@ class DocsService extends ChangeNotifier {
   }
 
   static Future<void> Function(String, String) _httpHave(String dev) => (trip, id) async {
-        await http.post(Uri.https(serverHost, '/blob-have'), headers: {'content-type': 'application/json'}, body: jsonEncode({'t': trip, 'dev': dev, 'ids': [id]}));
+        await http.post(Uri.https(serverHost, '/blob-have'),
+            headers: {'content-type': 'application/json', ...await ServerAuth.headers('POST', '/blob-have')}, body: jsonEncode({'t': trip, 'dev': dev, 'ids': [id]}));
       };
 
   // ---------------- свои документы ----------------
