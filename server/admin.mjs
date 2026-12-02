@@ -5,9 +5,10 @@
 // пользователи (телефоны: поиск, Premium, блокировка, выгрузка и удаление данных),
 // модерация (жалобы из приложения), система (состояние, минимальная версия приложения),
 // сотрудники (роли и права галками), журнал действий.
-// Вход: логин + пароль + код из приложения-аутентификатора (TOTP, второй фактор).
+// Вход: логин + пароль. Код из приложения-аутентификатора (TOTP) — только у тех, кому он выдан (сотрудники);
+// у владельца после сброса кода нет [упрощено 02.12.2026 по просьбе владельца].
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { writeFileSync, existsSync, unlinkSync, statSync, readdirSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, unlinkSync, statSync, readdirSync, mkdirSync } from 'node:fs';
 
 /** Функции приложения: ключ → название. Приложение присылает свои ключи само, новые появляются здесь бесплатными. */
 const KNOWN = {
@@ -136,25 +137,22 @@ export function setupAdmin({ db, DATA, online, kick, health }) {
   const resetFile = `${DATA}/admin-reset`;
   const hasOwner = db.prepare('SELECT 1 FROM staff WHERE owner = 1').get();
   if (!hasOwner || existsSync(resetFile)) {
-    const pass = randPass();
-    const secret = b32encode(randomBytes(20));
+    // пароль владельца: тот, что ввели в консоли при сбросе (install.sh кладёт его в файл сброса), иначе случайный
+    let given = '';
+    try {
+      given = readFileSync(resetFile, 'utf8').trim();
+    } catch {}
+    const pass = given.length >= 8 ? given : randPass();
     db.prepare('DELETE FROM staff WHERE owner = 1').run();
     db.prepare('DELETE FROM sessions').run();
     db.prepare('INSERT OR REPLACE INTO staff (login, pass, totp, rights, owner, created) VALUES (?, ?, ?, ?, 1, ?)').run(
-      'owner', hashPass(pass), secret, JSON.stringify(Object.keys(RIGHTS)), Date.now());
-    const text = [
-      'Админка Roamly Rest: https://<адрес сервера>/admin',
-      'Логин: owner',
-      `Пароль: ${pass}`,
-      `Ключ для Google Authenticator / Яндекс Ключа (ввести вручную, тип «по времени»): ${secret}`,
-      `Или ссылка: otpauth://totp/Roamly:owner?secret=${secret}&issuer=Roamly`,
-      '',
-    ].join('\n');
+      'owner', hashPass(pass), '', JSON.stringify(Object.keys(RIGHTS)), Date.now());
+    const text = ['Админка Roamly Rest: https://<адрес сервера>/admin', 'Логин: owner', given.length >= 8 ? 'Пароль: тот, что вы ввели' : `Пароль: ${pass}`, ''].join('\n');
     writeFileSync(`${DATA}/admin-initial.txt`, text, { mode: 0o600 });
     try {
       unlinkSync(resetFile);
     } catch {}
-    console.log('admin: создан владелец, данные для входа — в data/admin-initial.txt');
+    console.log('admin: вход владельца обновлён (логин owner), подробности — в data/admin-initial.txt');
   }
 
   // ---------- резервная копия базы и срок хранения записей ----------
@@ -414,7 +412,7 @@ ${rows.map((r) => `<tr><td>${fmt(r.ts)}</td><td>${esc(r.login)}</td><td>${esc(r.
     page(res, 'Вход', null, `<form method="post" action="/admin/login"><div class="card" style="max-width:380px">
 ${err ? `<p class="err">${esc(err)}</p>` : ''}<p><input type="text" name="login" placeholder="логин" autocomplete="username" required></p>
 <p><input type="password" name="pass" placeholder="пароль" autocomplete="current-password" required></p>
-<p><input type="text" name="code" placeholder="код из приложения (6 цифр)" inputmode="numeric" autocomplete="one-time-code" required></p>
+<p><input type="text" name="code" placeholder="код из приложения — если выдан" inputmode="numeric" autocomplete="one-time-code"></p>
 <button>Войти</button></div></form>`, err ? 401 : 200);
   }
 
@@ -429,11 +427,11 @@ ${err ? `<p class="err">${esc(err)}</p>` : ''}<p><input type="text" name="login"
       if (f && f.n >= 5 && f.until > Date.now()) return loginPage(res, 'Слишком много попыток, подождите 15 минут'), true;
       const b = await readForm(req);
       const st = db.prepare('SELECT * FROM staff WHERE login = ?').get(String(b.login || '').trim());
-      if (!st || !passOk(b.pass, st.pass) || !totpOk(st.totp, b.code)) {
+      if (!st || !passOk(b.pass, st.pass) || (st.totp && !totpOk(st.totp, b.code))) {
         const n = (f && f.until > Date.now() ? f.n : 0) + 1;
         fails.set(ip, { n, until: Date.now() + 15 * 60000 });
         log(String(b.login || '?'), 'неудачный вход', ip);
-        return loginPage(res, 'Неверный логин, пароль или код'), true;
+        return loginPage(res, 'Неверный логин или пароль'), true;
       }
       fails.delete(ip);
       const token = randomBytes(24).toString('base64url');

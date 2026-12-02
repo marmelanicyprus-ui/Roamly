@@ -58,7 +58,21 @@ echo "DOMAIN=$DOMAIN, $API_DOMAIN" > compose.env
 if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; fi
 
 # Сбросить вход владельца в админку: ROAMLY_RESET_ADMIN=1 bash install.sh
-[ "${ROAMLY_RESET_ADMIN:-}" = "1" ] && touch data/admin-reset
+# (с терминалом — спросит новый пароль; без терминала — придумает случайный и покажет в конце)
+if [ "${ROAMLY_RESET_ADMIN:-}" = "1" ]; then
+  NEWPASS=""
+  if [ -t 0 ]; then
+    while :; do
+      read -rsp "Новый пароль для админки (от 8 символов, Enter — случайный): " NEWPASS; echo
+      [ -z "$NEWPASS" ] && break
+      [ ${#NEWPASS} -lt 8 ] && { echo "Короче 8 символов"; continue; }
+      read -rsp "Ещё раз: " P2; echo
+      [ "$NEWPASS" = "$P2" ] && break
+      echo "Не совпадает, ещё раз"
+    done
+  fi
+  umask 077; printf '%s' "$NEWPASS" > data/admin-reset; umask 022
+fi
 
 echo "-- запускаю (адрес: https://$DOMAIN)"
 docker compose --env-file compose.env up -d --build
