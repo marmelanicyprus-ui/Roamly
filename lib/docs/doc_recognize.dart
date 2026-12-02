@@ -66,7 +66,14 @@ void _names(String line, DocFields f) {
 DocFields? parseMrz(String text, {DateTime? now}) {
   final lines = [
     for (final l in text.split('\n'))
-      if (l.contains('<')) l.toUpperCase().replaceAll(RegExp(r'[\s«»]'), '').replaceAll(RegExp(r'[^A-Z0-9<]'), '')
+      if (l.contains('<') || l.contains('«') || l.contains('»'))
+        l
+            .toUpperCase()
+            .replaceAll(RegExp(r'[«»]'), '<<') // распознавание часто склеивает «<<» в «»
+            .replaceAll(RegExp(r'\s'), '')
+            .replaceAll(RegExp(r'[^A-Z0-9<]'), '')
+            .replaceAllMapped(RegExp(r'<[K<]{3,}$'), (m) => '<' * m[0]!.length) // хвост «<<<<» прочитан как «KKKK»
+            .replaceFirstMapped(RegExp(r'^([PVAIC])<<(?=[A-Z]{3})'), (m) => '${m[1]}<') // «P«RUS» → «P<RUS»
   ].where((l) => l.length >= 28).toList();
   if (lines.length < 2) return null;
   final f = <String, String>{};
@@ -142,14 +149,15 @@ DocFields recognizeDoc(String text, {DateTime? now}) {
   bool has(List<String> w) => w.any(low.contains);
   f['type'] = has(['driving licence', 'driving license', 'permis de conduire', 'führerschein', 'водительское', 'permiso de conducción', 'carta de condução', 'patente'])
       ? 'license'
-      : has(['birth', 'рождении', 'geburt', 'nacimiento', 'nascimento'])
-          ? 'birth'
-          : has(['visa', 'виза'])
-              ? 'visa'
-              : has(['insurance', 'страхов', 'versicherung', 'seguro', 'policy'])
-                  ? 'insurance'
-                  : has(['passport', 'паспорт', 'reisepass', 'pasaporte', 'passaporte'])
-                      ? 'passport'
+      // паспорт — раньше свидетельства: в каждом паспорте есть «дата / место рождения»
+      : has(['passport', 'паспорт', 'reisepass', 'pasaporte', 'passaporte'])
+          ? 'passport'
+          : has(['birth certificate', 'свидетельство о рождении', 'geburtsurkunde', 'certificado de nacimiento', 'acta de nacimiento', 'certidão de nascimento'])
+              ? 'birth'
+              : has(['visa', 'виза'])
+                  ? 'visa'
+                  : has(['insurance', 'страхов', 'versicherung', 'seguro', 'policy'])
+                      ? 'insurance'
                       : has(['identity card', 'id card', 'personalausweis', 'удостоверение личности', 'documento nacional', 'carte d\'identité'])
                           ? 'id'
                           : 'other';

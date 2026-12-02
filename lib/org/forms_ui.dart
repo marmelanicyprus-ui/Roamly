@@ -480,9 +480,9 @@ class _FormFillScreenState extends State<FormFillScreen> {
     );
     if (how == null || !mounted) return;
     if (how == 'fields') {
-      setState(() => _v[x.id] = {'name': doc.name, 'fields': doc.fields});
+      setState(() => _v[x.id] = {'name': doc.name, 'fields': {for (final e in doc.fields.entries) if (!e.key.startsWith('_')) e.key: e.value}});
     } else {
-      await _file(x, path: doc.path, name: '${doc.name}${p.extension(doc.path)}', docFields: doc.fields);
+      await _file(x, path: doc.path, name: '${doc.name}${p.extension(doc.path)}', docFields: {for (final e in doc.fields.entries) if (!e.key.startsWith('_')) e.key: e.value});
     }
   }
 

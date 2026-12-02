@@ -49,4 +49,29 @@ DRIVING LICENCE
     expect(f['issued'], '01.03.2019');
     expect(f['number'], 'B072RRE2I55');
   });
+
+  test('загранпаспорт РФ без читаемой MRZ — паспорт, а не свидетельство о рождении', () {
+    final f = recognizeDoc('''РОССИЙСКАЯ ФЕДЕРАЦИЯ / RUSSIAN FEDERATION
+ПАСПОРТ / PASSPORT
+Дата рождения / Date of birth
+12.03.1985
+Место рождения / Place of birth
+МОСКВА / USSR
+Дата окончания срока / Date of expiry
+15.06.2031''', now: DateTime(2026, 12, 2));
+    expect(f['type'], 'passport');
+    expect(f['expiry'], '15.06.2031');
+  });
+
+  test('свидетельство о рождении по-прежнему распознаётся', () {
+    expect(recognizeDoc('СВИДЕТЕЛЬСТВО О РОЖДЕНИИ\nродился 01.02.2020', now: DateTime(2026, 12, 2))['type'], 'birth');
+  });
+
+  test('MRZ, где «<<» распознались как «»', () {
+    final f = recognizeDoc('''PASSPORT
+P«RUSIVANOV«IVAN««««««««««««««««««««««««««««
+7512345674RUS8503122M3106157««««««««««««««06''', now: DateTime(2026, 12, 2));
+    expect(f['type'], 'passport');
+    expect(f['surname'], 'IVANOV');
+  });
 }

@@ -158,13 +158,16 @@ class DocsService extends ChangeNotifier {
 
   /// Распознать документ на телефоне: тип, ФИО, номер, даты, срок действия (ТЗ 6.13).
   /// Название «Документ N» заменяется на «Паспорт — Anna», срок действия подставляется сам.
-  Future<MyDoc> recognize(MyDoc d) async {
+  /// [again] — «Распознать ещё раз»: новые данные заменяют распознанные раньше, но не исправленные вручную.
+  Future<MyDoc> recognize(MyDoc d, {bool again = false}) async {
     try {
       final text = await recognizeText(d.path);
       if (text.trim().isEmpty) return d;
       final f = recognizeDoc(text);
-      d.fields = {...f, ...d.fields};
-      if (RegExp(r'^Документ \d+$').hasMatch(d.name)) d.name = docTitle(d.fields);
+      final manual = manualKeys(d);
+      final autoName = isAutoName(d);
+      d.fields = again ? {...d.fields, ...f, for (final k in manual) if (d.fields[k] != null) k: d.fields[k]!} : {...f, ...d.fields};
+      if (autoName) d.name = docTitle(d.fields);
       if (d.expires == 0) d.expires = dmyToMs(d.fields['expiry']);
       await update(d);
     } catch (e) {
@@ -172,6 +175,15 @@ class DocsService extends ChangeNotifier {
     }
     return d;
   }
+
+  /// Поля, исправленные вручную (их не перезаписывает «Распознать ещё раз»).
+  static Set<String> manualKeys(MyDoc d) => {for (final k in (d.fields['_manual'] ?? '').split(',')) if (k.isNotEmpty) k};
+
+  static void markManual(MyDoc d, String key) => d.fields['_manual'] = {...manualKeys(d), key}.join(',');
+
+  /// Название придумано приложением («Документ 3», «Паспорт — Anna»), а не вписано человеком.
+  static bool isAutoName(MyDoc d) =>
+      RegExp(r'^Документ \d+$').hasMatch(d.name) || docTypes.keys.any((t) => d.name == docTitle({...d.fields, 'type': t}));
 
   Future<void> update(MyDoc d) async {
     final docs = await list();

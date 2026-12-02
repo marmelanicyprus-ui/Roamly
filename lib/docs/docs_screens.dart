@@ -626,7 +626,12 @@ class _DocDetailScreenState extends State<DocDetailScreen> {
       ),
     );
     if (v == null) return;
-    setState(() => v.isEmpty ? d.fields.remove(k) : d.fields[k] = v);
+    final autoName = DocsService.isAutoName(d);
+    setState(() {
+      v.isEmpty ? d.fields.remove(k) : d.fields[k] = v;
+      DocsService.markManual(d, k);
+      if (autoName) d.name = docTitle(d.fields);
+    });
     if (k == 'expiry') d.expires = dmyToMs(v);
     await App.read(context).docs.update(d);
   }
@@ -670,7 +675,12 @@ class _DocDetailScreenState extends State<DocDetailScreen> {
               ]),
             );
             if (v == null) return;
-            setState(() => d.fields['type'] = v);
+            final autoName = DocsService.isAutoName(d);
+            setState(() {
+              d.fields['type'] = v;
+              DocsService.markManual(d, 'type');
+              if (autoName) d.name = docTitle(d.fields); // «Свидетельство — …» → «Паспорт — …»
+            });
             if (!mounted) return;
             await App.read(context).docs.update(d);
           },
@@ -706,7 +716,7 @@ class _DocDetailScreenState extends State<DocDetailScreen> {
                   ? null
                   : () async {
                       setState(() => _busy = true);
-                      await App.read(context).docs.recognize(d);
+                      await App.read(context).docs.recognize(d, again: true);
                       if (mounted) setState(() => _busy = false);
                     },
               icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.document_scanner_outlined),
