@@ -6,7 +6,7 @@
 // Сами записи приложение потом всё равно забирает с сервера обычным путём.
 import 'dart:convert';
 import 'dart:typed_data';
-import 'dart:ui' show DartPluginRegistrant;
+import 'dart:ui' show DartPluginRegistrant, PlatformDispatcher;
 
 import 'package:crypto/crypto.dart' as hash;
 import 'package:cryptography/cryptography.dart';
@@ -29,12 +29,12 @@ const firebaseOptions = FirebaseOptions(
 
 final _local = FlutterLocalNotificationsPlugin();
 
-const _msgChannel = AndroidNotificationChannel('messages', 'Сообщения',
-    description: 'Новые сообщения в поездках, группах и личных чатах', importance: Importance.high);
+AndroidNotificationChannel get _msgChannel => AndroidNotificationChannel('messages', tr('Сообщения'),
+    description: tr('Новые сообщения в поездках, группах и личных чатах'), importance: Importance.high);
 // Канал звонков с рингтоном (у канала нельзя поменять звук после создания — поэтому новый id «ring»).
 const _ringtone = UriAndroidNotificationSound('content://settings/system/ringtone');
-const _callChannel = AndroidNotificationChannel('ring', 'Входящие звонки',
-    description: 'Звонит как телефон: рингтон, вибрация, экран включается сам',
+AndroidNotificationChannel get _callChannel => AndroidNotificationChannel('ring', tr('Входящие звонки'),
+    description: tr('Звонит как телефон: рингтон, вибрация, экран включается сам'),
     importance: Importance.max,
     sound: _ringtone,
     audioAttributesUsage: AudioAttributesUsage.notificationRingtone);
@@ -76,8 +76,8 @@ Future<void> showCallNotification({
   final payload = 'call|$tripId|$room|${video ? 1 : 0}|${name.replaceAll('|', ' ')}|${device ?? ''}|$when';
   await _local.show(
     id: callNotificationId(_tripHash(tripId)),
-    title: name.isEmpty ? 'Входящий звонок' : name,
-    body: '${video ? 'Видеозвонок' : 'Звонок'} · $where',
+    title: name.isEmpty ? tr('Входящий звонок') : name,
+    body: '${video ? tr('Видеозвонок') : tr('Звонок')} · $where',
     payload: payload,
     notificationDetails: NotificationDetails(
       android: AndroidNotificationDetails(
@@ -97,9 +97,9 @@ Future<void> showCallNotification({
         autoCancel: false,
         visibility: NotificationVisibility.public,
         timeoutAfter: 45000, // не ответили за 45 с — звонок пропущен
-        actions: const [
-          AndroidNotificationAction('decline', 'Отклонить', cancelNotification: true),
-          AndroidNotificationAction('answer', 'Ответить', showsUserInterface: true, cancelNotification: true),
+        actions: [
+          AndroidNotificationAction('decline', tr('Отклонить'), cancelNotification: true),
+          AndroidNotificationAction('answer', tr('Ответить'), showsUserInterface: true, cancelNotification: true),
         ],
       ),
     ),
@@ -112,7 +112,7 @@ Future<void> showSosNotification({required String tripId, required String sosId,
   await _local.show(
     id: 'sos$sosId'.hashCode & 0x7fffffff,
     title: '🆘 SOS: $name',
-    body: lat == null ? 'Тревога в группе — откройте Roamly' : 'Тревога в группе — нажмите, чтобы увидеть, где он и как добраться',
+    body: lat == null ? tr('Тревога в группе — откройте Roamly') : tr('Тревога в группе — нажмите, чтобы увидеть, где он и как добраться'),
     payload: payload,
     notificationDetails: NotificationDetails(
       android: AndroidNotificationDetails(
@@ -209,11 +209,26 @@ Future<void> _initLocal({void Function(String tripId)? onTap, void Function(Call
 Future<void> _onBackground(RemoteMessage m) async {
   DartPluginRegistrant.ensureInitialized();
   try {
+    // в фоне приложение не запущено — язык берём из базы (kv lang), иначе язык телефона
+    await _loadLang();
     await _initLocal();
     await showPushNotification(m.data);
   } catch (e) {
     debugPrint('push: фон: $e');
   }
+}
+
+Future<void> _loadLang() async {
+  try {
+    final db = await openDatabase(p.join(await getDatabasesPath(), 'roamly.db'), readOnly: true, singleInstance: false);
+    try {
+      final v = (await db.query('kv', where: 'k = ?', whereArgs: ['lang'])).firstOrNull?['v'] as String?;
+      final sys = PlatformDispatcher.instance.locale.languageCode;
+      setLanguage(v ?? (languages.containsKey(sys) ? sys : 'en'));
+    } finally {
+      await db.close();
+    }
+  } catch (_) {}
 }
 
 String _tripHash(String tripId) => hash.sha256.convert(utf8.encode('roamly-trip:$tripId')).toString().substring(0, 24);
@@ -247,6 +262,8 @@ Future<void> showPushNotification(Map<String, dynamic> data) async {
     String? author;
     String? text;
     var mention = data['m'] == '1';
+    var channel = 0; // 1 — «Важное»: «Без звука» его не глушит
+    var alwaysShow = false; // сбор, «где ты?», SOS — всегда
     final b = data['b'] as String?;
     if (b != null && b.isNotEmpty) {
       try {
@@ -285,42 +302,60 @@ Future<void> showPushNotification(Map<String, dynamic> data) async {
             video: x['video'] == true,
             name: author ?? '',
             device: dev,
-            where: kind == 1 ? 'личный звонок' : tripName,
+            where: kind == 1 ? tr('личный звонок') : tripName,
             ts: (e['ts'] as num?)?.toInt(),
           );
           return;
         }
+        channel = (x['channel'] as num?)?.toInt() ?? 0;
+        alwaysShow = const {'meeting', 'loc.ask', 'sos', 'pin'}.contains(e['y']);
         text = switch (e['y']) {
           'msg' => x['text'] as String?,
-          'media' => switch ((x['kind'] as num?)?.toInt()) { 0 => '📷 Фото', 1 => '🎬 Видео', 2 => '⏺ Видеосообщение', 3 => '🎤 Голосовое', _ => '📎 Файл' },
-          'expense' => '💶 Трата: ${(x['e'] as Map?)?['title'] ?? ''}',
-          'meeting' => '📍 Точка сбора: ${x['text'] ?? ''}',
+          'media' => switch ((x['kind'] as num?)?.toInt()) { 0 => tr('📷 Фото'), 1 => tr('🎬 Видео'), 2 => tr('⏺ Видеосообщение'), 3 => tr('🎤 Голосовое'), _ => tr('📎 Файл') },
+          'expense' => '💶 ${tr('Трата')}: ${(x['e'] as Map?)?['title'] ?? ''}',
+          'meeting' => '📍 ${tr('Точка сбора')}: ${x['text'] ?? ''}',
           'poll' => '📊 ${x['q'] ?? ''}',
           'pin' => '📌 ${x['text'] ?? ''}',
-          'loc.ask' => '📍 спрашивает, где вы — откройте, чтобы показать место',
+          'loc.ask' => tr('📍 спрашивает, где вы — откройте, чтобы показать место'),
           'sos' => '🆘 SOS',
-          'call' => x['video'] == true ? 'Видеозвонок' : 'Звонок',
+          'call' => x['video'] == true ? tr('Видеозвонок') : tr('Звонок'),
           _ => null,
         };
       } catch (_) {}
     }
-    if (muted && !isCall && !mention) return;
+    // «Без звука» глушит только «Чат»; «Важное», точка сбора, «где ты?», SOS и звонки — всегда
+    if (muted && !isCall && !mention && !alwaysShow && channel != 1) return;
     final title = isCall
-        ? '${author ?? 'Звонок'} · ${kind == 1 ? 'личный звонок' : tripName}'
+        ? '${author ?? tr('Звонок')} · ${kind == 1 ? tr('личный звонок') : tripName}'
         : kind == 1
             ? (author ?? tripName)
             : tripName;
     final body = isCall
-        ? 'Вам звонят — откройте приложение'
+        ? tr('Вам звонят — откройте приложение')
         : text == null
-            ? (mention ? 'Вас упомянули' : 'Новое сообщение')
+            ? (mention ? tr('Вас упомянули') : tr('Новое сообщение'))
             : (kind == 1 || author == null ? text : '$author: $text');
     final ch = isCall ? _callChannel : _msgChannel;
+    final nid = (isCall ? 'call$h' : h).hashCode & 0x7fffffff;
+    // несколько сообщений подряд — одно уведомление со списком последних строк (InboxStyle)
+    var lines = <String>[body];
+    if (!isCall) {
+      try {
+        for (final a in await _local.getActiveNotifications()) {
+          final pl = a.payload;
+          if (a.id == nid && pl != null && pl.split('\u0001').length > 2) {
+            lines = [...pl.split('\u0001')[2].split('\u0002').where((x) => x.isNotEmpty), body];
+          }
+        }
+      } catch (_) {}
+      if (lines.length > 6) lines = lines.sublist(lines.length - 6);
+    }
     await _local.show(
-      id: (isCall ? 'call$h' : h).hashCode & 0x7fffffff,
+      id: nid,
       title: title,
       body: body,
-      payload: tripId,
+      // «беседа \u0001 канал \u0001 последние строки»: нажатие открывает нужную вкладку
+      payload: isCall ? tripId : '$tripId\u0001$channel\u0001${lines.join('\u0002')}',
       notificationDetails: NotificationDetails(
         android: AndroidNotificationDetails(
           ch.id,
@@ -329,7 +364,9 @@ Future<void> showPushNotification(Map<String, dynamic> data) async {
           importance: ch.importance,
           priority: isCall ? Priority.max : Priority.high,
           category: isCall ? AndroidNotificationCategory.call : AndroidNotificationCategory.message,
-          styleInformation: BigTextStyleInformation(body),
+          styleInformation: isCall || lines.length < 2
+              ? BigTextStyleInformation(body)
+              : InboxStyleInformation(lines, contentTitle: title, summaryText: trf('Сообщений: {0}', [lines.length])),
           timeoutAfter: isCall ? 60000 : null,
         ),
       ),

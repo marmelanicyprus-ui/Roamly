@@ -69,7 +69,7 @@ class CallService extends ChangeNotifier {
       String where = '';
       try {
         final b = await repo.bundle(e.tripId);
-        where = b.trip.isDirect ? 'личный звонок' : b.trip.name;
+        where = b.trip.isDirect ? tr('личный звонок') : b.trip.name;
       } catch (_) {}
       showCallNotification(
         tripId: e.tripId,
