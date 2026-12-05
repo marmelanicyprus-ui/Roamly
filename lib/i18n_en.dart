@@ -1870,4 +1870,8 @@ const i18nEn = <String, String>{
   'Добавлено в план': 'Added to the plan',
   'Точка сбора поставлена': 'Meeting point set',
   'Сервер не принял ключ этого телефона — напишите в поддержку': 'The server rejected this phone\'s key — contact support',
+  // 1.2.3
+  'Обновить часовой пояс поездки?': 'Update the trip time zone?',
+  'Ваш телефон сейчас в поясе {0}, а поездка идёт по поясу {1}. Обновить пояс поездки у всех участников? Время в плане («09:00») останется прежним.': 'Your phone is now in {0}, but the trip runs on {1}. Update the trip time zone for all participants? Times in the plan (“09:00”) will stay the same.',
+  'Не менять': 'Keep as is',
 };

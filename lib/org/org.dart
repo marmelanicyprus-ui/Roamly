@@ -1432,7 +1432,6 @@ class OrgService extends ChangeNotifier {
     final mk = await marks(b.trip.id);
     PlanItem? find(String? id) => pts.where((i) => i.id == id).firstOrNull;
     final start = find(mk['start']) ?? pts.firstOrNull;
-    final end = find(mk['finish']) ?? pts.lastOrNull;
     double? sLat = start?.lat, sLng = start?.lng;
     if (sLat == null && b.trip.meetingLat != null) {
       sLat = b.trip.meetingLat;
@@ -1441,13 +1440,44 @@ class OrgService extends ChangeNotifier {
     if (sLat == null) return;
     final s = await tzAt(sLat, sLng!, date: b.trip.start);
     if (s == null) return;
-    var tz = TripTz(name: s.$1, off: s.$2);
-    if (end != null && end != start) {
-      final e = await tzAt(end.lat!, end.lng!, date: b.trip.end);
-      if (e != null && e.$1 != s.$1) tz = TripTz(name: s.$1, off: s.$2, endName: e.$1, endOff: e.$2);
-    }
-    if (tz.name == cur.name && tz.endName == cur.endName && !cur.manual) return;
+    // Один пояс — пояс начала [Решено 05.12.2026]; выехали из него — гид подтверждает смену (tzMoveOffer).
+    final tz = TripTz(name: s.$1, off: s.$2);
+    if (tz.name == cur.name && cur.endName.isEmpty && !cur.manual) return;
     await changeTripTz(b, tz);
+  }
+
+  /// Гид или помощник выехал из пояса поездки: смещение телефона (секунды), если пора спросить
+  /// «Обновить часовой пояс поездки?». null — спрашивать не нужно (не штаб, поездка не идёт, пояс тот же, уже отказались).
+  Future<int?> tzMoveOffer(TripBundle b) async {
+    final t = b.trip;
+    if (!t.isTrip || !await repo.isPrivileged(t.id) || await repo.isFinished(t.id)) return null;
+    final now = DateTime.now();
+    if (now.isBefore(t.start.subtract(const Duration(days: 1))) || now.isAfter(t.end.add(const Duration(days: 2)))) return null;
+    final tz = await tripTz(t.id);
+    if (!tz.known || !tz.differs(now)) return null;
+    final off = now.timeZoneOffset.inSeconds;
+    if (await repo.getSetting('tz_no:${t.id}') == '$off') return null;
+    return off;
+  }
+
+  /// «Не менять»: больше не спрашивать, пока телефон в этом же поясе.
+  Future<void> declineTzMove(String tripId) => repo.setSetting('tz_no:$tripId', '${DateTime.now().timeZoneOffset.inSeconds}');
+
+  /// Перевести поездку в пояс, где сейчас телефон гида, — у всех. Время пунктов плана и броней («ЧЧ:ММ») сохраняется.
+  /// Имя пояса — по месту ([lat], [lng], нужен интернет); без него — смещение («UTC+7»).
+  Future<TripTz> moveTzHere(TripBundle b, {double? lat, double? lng}) async {
+    final now = DateTime.now();
+    final off = now.timeZoneOffset.inSeconds;
+    var tz = TripTz(name: utcLabel(off), off: off, manual: true);
+    if (lat != null && lng != null) {
+      final r = await tzAt(lat, lng, date: now);
+      if (r != null && TripTz(name: r.$1, off: r.$2).offAt(now) == off) tz = TripTz(name: r.$1, off: r.$2, manual: true);
+    }
+    await changeTripTz(b, tz);
+    await repo.addMessage(Message(
+        id: newId(), tripId: b.trip.id, kind: MsgKind.system, created: DateTime.now(), channel: 1,
+        text: '🕒 Часовой пояс поездки теперь ${tz.label(now)}. Время в плане осталось прежним.'));
+    return tz;
   }
 
   /// Старт, финиш (id пунктов плана) и строка гида для «Главного».

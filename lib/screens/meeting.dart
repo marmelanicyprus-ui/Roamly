@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app_state.dart';
 import '../data.dart';
 import '../geo/offline_maps.dart' show mapStyle;
+import '../org/org.dart' show TripTz, tripMoment, hhmm;
 import '../share/suggest.dart' show suggestMeeting;
 
 Future<LatLng?> myLocation(BuildContext context) async {
@@ -42,28 +43,34 @@ Future<void> openInMaps(double lat, double lng, String label) async {
 }
 
 /// Когда сбор (момент): дата не хранится отдельно — её дают «висит до» и «ЧЧ:ММ» (сбор ≤ 24 ч до конца срока).
-DateTime? meetingAt(Trip t) {
+/// «ЧЧ:ММ» сбора — в поясе поездки [tz] (пояс неизвестен — по часам телефона) [Решено 05.12.2026].
+DateTime? meetingAt(Trip t, [TripTz tz = const TripTz()]) {
   final hm = t.meetingTime;
   if (hm == null || !hm.contains(':') || t.meetingUntil <= 0) return null;
-  final p = hm.split(':');
-  final until = DateTime.fromMillisecondsSinceEpoch(t.meetingUntil);
-  var c = DateTime(until.year, until.month, until.day, int.tryParse(p[0]) ?? 0, int.tryParse(p[1]) ?? 0);
-  if (c.isAfter(until)) c = DateTime(c.year, c.month, c.day - 1, c.hour, c.minute);
-  return c;
+  final d = tz.dayOf(DateTime.fromMillisecondsSinceEpoch(t.meetingUntil));
+  var c = tripMoment(tz, d, hm);
+  if (c > t.meetingUntil) c = tripMoment(tz, DateTime(d.year, d.month, d.day - 1), hm);
+  return DateTime.fromMillisecondsSinceEpoch(c);
+}
+
+/// «Часы на стене» в поясе поездки как обычный DateTime (для выбора дня и времени).
+DateTime tripWallClock(TripTz tz, DateTime m) {
+  final s = tz.shown(m);
+  return DateTime(s.year, s.month, s.day, s.hour, s.minute);
 }
 
 /// «09:00», «завтра 09:00», «чт, 12 июн 09:00» — время сбора с днём, если он не сегодня.
-String meetingWhenLabel(Trip t) {
-  final at = meetingAt(t);
+String meetingWhenLabel(Trip t, [TripTz tz = const TripTz()]) {
+  final at = meetingAt(t, tz);
   if (at == null) return t.meetingTime ?? '';
-  return dayTimeLabel(at);
+  return dayTimeLabel(at, tz);
 }
 
 /// «09:00» / «завтра 09:00» / «вчера 09:00» / «чт, 12 июн 09:00».
-String dayTimeLabel(DateTime at) {
-  final now = DateTime.now();
+String dayTimeLabel(DateTime moment, [TripTz tz = const TripTz()]) {
+  final at = tripWallClock(tz, moment), now = tripWallClock(tz, DateTime.now());
   final d = DateTime(at.year, at.month, at.day).difference(DateTime(now.year, now.month, now.day)).inDays;
-  final hm = DateFormat('HH:mm').format(at);
+  final hm = hhmm(at);
   return switch (d) {
     0 => hm,
     1 => trf('завтра {0}', [hm]),
@@ -244,18 +251,22 @@ Future<void> editMeeting(BuildContext context, TripBundle b, {String? text, Stri
   if (!context.mounted) return;
   final t = b.trip;
   final place = TextEditingController(text: text ?? t.meetingText ?? '');
-  final now = DateTime.now();
+  // день и время выбираются в поясе поездки
+  final tz = await s.org.tripTz(t.id);
+  if (!context.mounted) return;
+  DateTime wallNow() => tripWallClock(tz, DateTime.now());
+  final now = wallNow();
   final today = DateTime(now.year, now.month, now.day);
   // день и время: из подсказки, из текущей точки сбора или «через час»
   DateTime when;
   if (at != null && at > 0) {
-    when = DateTime.fromMillisecondsSinceEpoch(at);
+    when = tripWallClock(tz, DateTime.fromMillisecondsSinceEpoch(at));
   } else if (hm != null && hm.contains(':')) {
     final p = hm.split(':');
     when = DateTime(now.year, now.month, now.day, int.tryParse(p[0]) ?? 9, int.tryParse(p[1]) ?? 0);
     if (when.isBefore(now)) when = when.add(const Duration(days: 1));
   } else {
-    when = (text == null ? meetingAt(t) : null) ?? DateTime(now.year, now.month, now.day, now.hour + 1);
+    when = (text == null && meetingAt(t, tz) != null ? tripWallClock(tz, meetingAt(t, tz)!) : null) ?? DateTime(now.year, now.month, now.day, now.hour + 1);
   }
   var day = DateTime(when.year, when.month, when.day);
   var time = TimeOfDay(hour: when.hour, minute: when.minute);
@@ -265,7 +276,7 @@ Future<void> editMeeting(BuildContext context, TripBundle b, {String? text, Stri
   final ok = await showDialog<String>(
     context: context,
     builder: (ctx) => StatefulBuilder(builder: (ctx, setD) {
-      final past = moment().isBefore(DateTime.now());
+      final past = moment().isBefore(wallNow());
       return AlertDialog(
         title: Text(staff ? tr('Точка сбора') : tr('Предложить точку сбора')),
         content: SingleChildScrollView(
@@ -299,7 +310,7 @@ Future<void> editMeeting(BuildContext context, TripBundle b, {String? text, Stri
                 setD(() {
                   time = v;
                   // время сегодня уже прошло — значит, завтра (сбор «на рассвете», поставленный вечером)
-                  if (day == today && moment().isBefore(DateTime.now())) day = today.add(const Duration(days: 1));
+                  if (day == today && moment().isBefore(wallNow())) day = today.add(const Duration(days: 1));
                 });
               },
             ),
@@ -352,7 +363,7 @@ Future<void> editMeeting(BuildContext context, TripBundle b, {String? text, Stri
   if (name.isEmpty) name = tr('Точка на карте');
   final hh = time.hour.toString().padLeft(2, '0');
   final mm = time.minute.toString().padLeft(2, '0');
-  final m = moment();
+  final m = DateTime.fromMillisecondsSinceEpoch(tripMoment(tz, day, '$hh:$mm'));
   if (!staff) {
     await suggestMeeting(context, b, text: name, hm: '$hh:$mm', at: m.millisecondsSinceEpoch, lat: point?.latitude, lng: point?.longitude);
     return;
@@ -364,12 +375,14 @@ Future<void> editMeeting(BuildContext context, TripBundle b, {String? text, Stri
 /// Поставить точку сбора из готовых данных (пункт плана): с подтверждением, если точка уже стоит.
 Future<bool> setMeetingConfirmed(BuildContext context, TripBundle b, {required String text, required DateTime at, double? lat, double? lng}) async {
   final t = b.trip;
+  final tzNow = await App.read(context).org.tripTz(t.id);
+  if (!context.mounted) return false;
   if (t.meetingText != null) {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(tr('Заменить точку сбора?')),
-        content: Text(trf('Сейчас: {0} · {1}', [t.meetingText!, meetingWhenLabel(t)])),
+        content: Text(trf('Сейчас: {0} · {1}', [t.meetingText!, meetingWhenLabel(t, tzNow)])),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Отмена'))),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Заменить'))),
@@ -378,7 +391,7 @@ Future<bool> setMeetingConfirmed(BuildContext context, TripBundle b, {required S
     );
     if (ok != true || !context.mounted) return false;
   }
-  final hm = DateFormat('HH:mm').format(at);
+  final hm = hhmm(tzNow.shown(at));
   await App.read(context).repo.setMeeting(t, text, hm, b.me?.id, lat: lat, lng: lng, until: at.add(const Duration(hours: 1)).millisecondsSinceEpoch);
   return true;
 }

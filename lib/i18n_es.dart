@@ -1870,4 +1870,8 @@ const i18nEs = <String, String>{
   'Добавлено в план': 'Añadido al plan',
   'Точка сбора поставлена': 'Punto de encuentro fijado',
   'Сервер не принял ключ этого телефона — напишите в поддержку': 'El servidor rechazó la clave de este teléfono: escribe a soporte',
+  // 1.2.3
+  'Обновить часовой пояс поездки?': '¿Actualizar la zona horaria del viaje?',
+  'Ваш телефон сейчас в поясе {0}, а поездка идёт по поясу {1}. Обновить пояс поездки у всех участников? Время в плане («09:00») останется прежним.': 'Tu teléfono está ahora en {0}, pero el viaje va por {1}. ¿Actualizar la zona horaria del viaje para todos los participantes? Las horas del plan («09:00») no cambian.',
+  'Не менять': 'No cambiar',
 };

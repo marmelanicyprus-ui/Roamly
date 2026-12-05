@@ -695,7 +695,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             leading: const Icon(Icons.flag, color: Color(0xFFE53935)),
             title: Text(t.meetingText ?? tr('Точка сбора'), style: const TextStyle(fontWeight: FontWeight.w600)),
             subtitle: Text([
-              if (t.meetingTime != null) trf('в {0}', [meetingWhenLabel(t)]),
+              if (t.meetingTime != null) trf('в {0}', [meetingWhenLabel(t, _tz)]),
               if (t.meetingUntil > 0)
                 trf('висит до {0}:{1}', [DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).hour.toString().padLeft(2, '0'), DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).minute.toString().padLeft(2, '0')]),
               if (dist != null) trf('до неё {0}', [distanceText(dist)]),

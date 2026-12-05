@@ -26,6 +26,7 @@ import '../org/guide_tab.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../org/roles_ui.dart';
 import '../org/common_ui.dart' show amStaff;
+import '../org/org.dart' show utcLabel;
 
 /// Подписка экрана на изменения хранилища. Журнал меняется на каждое сообщение (пачка из соседей — десятки
 /// записей подряд), поэтому перечитывание — не чаще раза в [reloadDelay] и никогда не два сразу.
@@ -126,9 +127,45 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
           _staff = staff;
         });
       }
+      if (staff && mounted) unawaited(_offerTzMove(b));
     } catch (_) {
       // поездку удалили
     }
+  }
+
+  bool _tzAsked = false;
+
+  /// Гид выехал из часового пояса поездки — спросить, обновить ли пояс у всех [Решено 05.12.2026].
+  Future<void> _offerTzMove(TripBundle b) async {
+    if (_tzAsked) return;
+    final s = App.read(context);
+    final off = await s.org.tzMoveOffer(b);
+    if (off == null || !mounted || _tzAsked) return;
+    _tzAsked = true;
+    final tz = await s.org.tripTz(b.trip.id);
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr('Обновить часовой пояс поездки?')),
+        content: Text(trf('Ваш телефон сейчас в поясе {0}, а поездка идёт по поясу {1}. Обновить пояс поездки у всех участников? Время в плане («09:00») останется прежним.', [utcLabel(off), tz.label()])),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Не менять'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Обновить'))),
+        ],
+      ),
+    );
+    if (ok == null) {
+      _tzAsked = false; // закрыли мимо кнопок — спросим при следующем открытии
+      return;
+    }
+    if (!ok) {
+      await s.org.declineTzMove(b.trip.id);
+      return;
+    }
+    final me = s.location.me;
+    final now = await s.org.moveTzHere(b, lat: me?.latitude, lng: me?.longitude);
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(trf('Пояс поездки: {0}', [now.label()]))));
   }
 
   @override
