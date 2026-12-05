@@ -1495,8 +1495,9 @@ class OrgService extends ChangeNotifier {
   /// телефон-автор действующего значения времени и только то, что он записал до того, как получил смену
   /// (по порядку записей в своём журнале); после пересчёта новая запись стоит уже после смены.
   /// Возвращает, сколько записей поправлено.
-  Future<int> fixTzLag(String tripId) =>
-      _tzFixRun[tripId] ??= _fixTzLag(tripId).whenComplete(() => _tzFixRun.remove(tripId));
+  Future<int> fixTzLag(String tripId) => _tzFixRun[tripId] ??= _fixTzLag(tripId).whenComplete(() {
+        _tzFixRun.remove(tripId); // именно блок: вернуть сам Future из whenComplete — значит ждать себя вечно
+      });
 
   Future<int> _fixTzLag(String tripId) async {
     try {
