@@ -71,6 +71,8 @@ jobs:
           grep -q 'showWhenLocked' $M || sed -i 's#android:name=".MainActivity"#android:name=".MainActivity"\n            android:showWhenLocked="true"\n            android:turnScreenOn="true"#' $M
           # Lint падает внутри себя (баг lint с плагинами Firebase/WebRTC) — в release-сборке его не запускаем
           grep -q 'checkReleaseBuilds' android/app/build.gradle.kts 2>/dev/null || printf '\nandroid {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n}\n' >> android/app/build.gradle.kts
+          # только arm64 [Решено 05.12.2026]: плагины (WebRTC, MapLibre, ML Kit) несут библиотеки и для других процессоров — не кладём их в APK
+          grep -q 'lib/x86_64' android/app/build.gradle.kts 2>/dev/null || printf '\nandroid {\n    packaging {\n        jniLibs {\n            excludes += listOf("lib/x86_64/**", "lib/x86/**", "lib/armeabi-v7a/**")\n        }\n    }\n}\n' >> android/app/build.gradle.kts
           # Обновление из приложения (ota_update): разрешение на установку, FileProvider, приёмник результата
           grep -q 'REQUEST_INSTALL_PACKAGES' $M || sed -i 's#<application#<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>\n    <application#' $M
           if ! grep -q 'OtaUpdateFileProvider' $M; then
