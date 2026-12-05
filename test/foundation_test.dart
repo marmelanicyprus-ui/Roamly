@@ -89,6 +89,8 @@ void main() {
   });
 
   test('права: точка сбора и завершение — только гид/помощник; роль, пришедшая позже, открывает отложенное', () async {
+    Repo.clockSlackMs = 0; // строгие права «на момент записи»; допуск на часы — в test/logic2_test.dart
+    addTearDown(() => Repo.clockSlackMs = 5 * 60 * 1000);
     final (a, b, c, id, _, mb, _) = await group();
     var tb = (await b.bundle(id)).trip;
     await b.setMeeting(tb, 'От Боба', '10:00', mb.id);
