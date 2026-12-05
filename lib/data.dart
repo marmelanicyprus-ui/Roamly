@@ -4051,8 +4051,8 @@ class Repo extends ChangeNotifier {
       if (e.data['take'] == true) {
         // взять роль можно, только если помощников нет, а гид сутки не подавал признаков жизни (или гида нет)
         if (!isTake(e)) continue;
-        final (g, as) = state();
-        if (as.isNotEmpty || m == g) continue;
+        final (g, helpers) = state();
+        if (helpers.isNotEmpty || m == g) continue;
         if (g != null && !await _guideSilent(tx, tripId, devEver(g), e.ts)) continue;
       } else if (!trusted.contains(e.device)) {
         continue;
