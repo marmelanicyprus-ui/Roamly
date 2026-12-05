@@ -77,10 +77,12 @@ Future<Repo> blank(G g) async {
 var _fseq = 1000000000000;
 
 /// Подписанная запись телефона [r] с любым временем (часы телефона врут / изменённый клиент).
-Future<SyncEvent> forge(Repo r, String tripId, String type, Map<String, dynamic> data, int ts) async {
+/// Номер по умолчанию — заведомо больше настоящих (после неё телефон [r] в обменах по вектору не участвует);
+/// [seq] — свой номер, если телефон ещё будет писать.
+Future<SyncEvent> forge(Repo r, String tripId, String type, Map<String, dynamic> data, int ts, {int? seq0}) async {
   final d = Map<String, dynamic>.of(data);
   final id = newId();
-  final seq = ++_fseq;
+  final seq = seq0 ?? ++_fseq;
   final u = SyncEvent(id, tripId, r.deviceId, seq, ts, type, d);
   d['_g'] = await r.sign(u.signedBytes());
   d['_k'] = r.signPub;
@@ -255,27 +257,27 @@ void main() {
     await all3(g.rs, id);
     final far = now() + 3 * 86400000;
     final take = await forge(g.b, id, 'role', {'member': g.ms[1].id, 'role': 'guide', 'take': true}, far);
-    final meet = await forge(g.a, id, 'meeting', {'text': 'Через три дня', 'time': '10:00', 'author': g.ms[0].id}, far);
+    final meet = await forge(g.a, id, 'obj', {'id': 'mm1', 'kind': kMemo, 'data': {'title': 'Через три дня'}}, far, seq0: 0);
     for (final r in g.rs) {
       final fresh = await r.ingest([take, meet]);
       expect(fresh, isEmpty); // слушателям (звонки, уведомления) не отдаётся
       expect((await r.roles(id)).guide, g.ms[0].id);
-      expect((await r.bundle(id)).trip.meetingText, isNull);
-      expect((await r.notAppliedStats(id))['meeting/${EvSt.future}'], 1);
+      expect(await r.obj('mm1'), isNull);
+      expect((await r.notAppliedStats(id))['obj/${EvSt.future}'], 1);
     }
     // запись хранится и передаётся дальше
     final f = await blank(g);
     await f.ingest(await g.c.missingFor(id, {}));
-    expect((await f.notAppliedStats(id))['meeting/${EvSt.future}'], 1);
-    // гид поставил обычную точку сбора — она не проигрывает записи из будущего
-    await g.a.setMeeting((await g.a.bundle(id)).trip, 'Площадь', '09:00', g.ms[0].id);
+    expect((await f.notAppliedStats(id))['obj/${EvSt.future}'], 1);
+    // гид написал обычную памятку — она не проигрывает записи из будущего
+    await g.a.putObj(id, kMemo, 'mm1', {'title': 'Сегодня'});
     await all3([...g.rs, f], id);
-    expect((await g.c.bundle(id)).trip.meetingText, 'Площадь');
+    expect((await g.c.obj('mm1'))!.data['title'], 'Сегодня');
     // время подошло (часы ушли вперёд на трое суток) — запись применяется сама при следующем приёме
     Repo.clockSkewMs = 3 * 86400000;
     for (final r in [...g.rs, f]) {
       await r.ingest(const []);
-      expect((await r.bundle(id)).trip.meetingText, 'Через три дня');
+      expect((await r.obj('mm1'))!.data['title'], 'Через три дня');
       expect((await r.notAppliedStats(id)).keys.where((k) => k.endsWith('/${EvSt.future}')), isEmpty);
     }
   });
