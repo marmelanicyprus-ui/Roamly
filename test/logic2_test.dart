@@ -152,7 +152,7 @@ void main() {
     expect(await a.notAppliedStats(id), isEmpty);
   });
 
-  test('права при позднем приходе роли: снятие у помощника откатывает его правку, результат один у всех', () async {
+  test('снятие роли не откатывает правки помощника; результат один у всех при любом порядке', () async {
     final g = await group();
     await g.a.setRole(g.id, g.mb.id, 'assistant');
     await all3(g.all, g.id);
@@ -179,13 +179,15 @@ void main() {
     await d1.ingest([roleDemote]);
     await d1.ingest(bobs);
     for (final r in [c1, d1]) {
-      expect((await r.plan(g.id)).length, 0);
-      expect((await r.objs(g.id, kMemo)).length, 0);
-      expect((await r.bundle(g.id)).trip.meetingText, isNull);
+      expect((await r.plan(g.id)).length, 1);
+      expect((await r.objs(g.id, kMemo)).length, 1);
+      expect((await r.bundle(g.id)).trip.meetingText, 'Боб тут');
+      // но сейчас Боб — участник: кнопок гида у него нет
+      expect((await r.roles(g.id)).privileged(g.mb.id), false);
     }
   });
 
-  test('допуск по часам: правка за минуту до назначения помощником применяется при любом порядке', () async {
+  test('правка незадолго до назначения помощником применяется при любом порядке', () async {
     final g = await group();
     final p = PlanItem(id: newId(), tripId: g.id, day: DateTime.now(), time: '09:00', title: 'Рынок');
     await g.b.addPlanItem(p); // Боб ещё не помощник

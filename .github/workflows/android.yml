@@ -121,7 +121,10 @@ jobs:
 
       - name: Build APK
         # Maven Central иногда отвечает «слишком много запросов» — тогда пробуем ещё раз через минуту
-        run: flutter build apk --release || (sleep 60 && flutter build apk --release) || (sleep 120 && flutter build apk --release)
+        run: |
+          # только arm64 [Решено 05.12.2026]: APK ~70 МБ вместо 208; 32-битные телефоны не поддерживаются
+          B="flutter build apk --release --target-platform android-arm64"
+          $B || (sleep 60 && $B) || (sleep 120 && $B)
 
       - uses: actions/upload-artifact@v4
         with:

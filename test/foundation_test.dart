@@ -89,8 +89,6 @@ void main() {
   });
 
   test('права: точка сбора и завершение — только гид/помощник; роль, пришедшая позже, открывает отложенное', () async {
-    Repo.clockSlackMs = 0; // строгие права «на момент записи»; допуск на часы — в test/logic2_test.dart
-    addTearDown(() => Repo.clockSlackMs = 5 * 60 * 1000);
     final (a, b, c, id, _, mb, _) = await group();
     var tb = (await b.bundle(id)).trip;
     await b.setMeeting(tb, 'От Боба', '10:00', mb.id);
@@ -102,7 +100,11 @@ void main() {
     // гид делает Боба помощником — у В его прежняя точка сбора применяется (она позже роли? нет — раньше: остаётся отложенной)
     await a.setRole(id, mb.id, 'assistant');
     await sync(a, c, id);
-    expect((await c.bundle(id)).trip.meetingText, isNull); // права на момент записи — их не было
+    // помощник — доверенное лицо: его прежние записи теперь принимаются (поездка завершена — точка сбора скрыта)
+    expect((await c.bundle(id)).trip.finishedAt, greaterThan(0));
+    await a.unfinishTrip((await a.bundle(id)).trip, 'Аня');
+    await sync(a, c, id);
+    await sync(a, b, id);
     await sync(a, b, id);
     tb = (await b.bundle(id)).trip;
     await b.setMeeting(tb, 'Помощник', '11:00', mb.id);

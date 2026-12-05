@@ -5,7 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math' show Random, min;
+import 'dart:math' show Random;
 
 import 'package:crypto/crypto.dart' as hash;
 import 'package:cryptography/cryptography.dart';
@@ -966,7 +966,11 @@ class Roles {
   final Set<String> assistants;
   final String? orgDevice;
   final Map<String, String?> devOf;
-  Roles(this.guide, this.assistants, {this.orgDevice, this.devOf = const {}});
+  /// Телефоны, которые когда-либо были гидом или помощником (и телефон организатора): слой данных принимает
+  /// их записи «штаба» всегда — помощник доверенное лицо гида, отката его правок нет [Решено 05.12.2026].
+  final Set<String> everDevices;
+  Roles(this.guide, this.assistants, {this.orgDevice, this.devOf = const {}, this.everDevices = const {}});
+  bool everDevice(String device) => device == orgDevice || everDevices.contains(device);
   bool isGuide(String? memberId) => memberId != null && memberId == guide;
   bool isAssistant(String? memberId) => memberId != null && assistants.contains(memberId);
   bool privileged(String? memberId) => isGuide(memberId) || isAssistant(memberId);
@@ -1592,7 +1596,7 @@ class Repo extends ChangeNotifier {
       const {'expense', 'transfer', 'expense.edit', 'expense.edit2', 'expense.del', 'transfer.del'}.contains(type);
 
   /// После применения новых записей: пересмотреть отложенные только там, где это могло помочь, а при смене ролей —
-  /// ещё и отозвать то, что применилось без прав (см. [_reconcileRights]).
+  /// пересмотреть все отложенные.
   Future<void> _afterApplied(DatabaseExecutor tx, List<SyncEvent> evs) async {
     final byTrip = <String, List<SyncEvent>>{};
     for (final e in evs) {
@@ -1600,8 +1604,6 @@ class Repo extends ChangeNotifier {
     }
     for (final entry in byTrip.entries) {
       final t = entry.key, list = entry.value;
-      final roleEvs = [for (final e in list) if (e.type == 'role') e];
-      if (roleEvs.isNotEmpty) await _reconcileRights(tx, t, roleEvs.map((e) => e.ts).reduce(min));
       if (list.any((e) => _changesRights(e.type))) {
         await _rerunPending(tx, t);
         continue;
@@ -1856,107 +1858,11 @@ class Repo extends ChangeNotifier {
   Future<int> _kindOf(DatabaseExecutor tx, String tripId) async =>
       ((await tx.query('trips', columns: ['kind'], where: 'id = ?', whereArgs: [tripId])).firstOrNull?['kind'] as int?) ?? 0;
 
-  /// Допуск на расхождение часов телефонов: запись принимается, если её автор был гидом или помощником
-  /// в момент записи или в течение этого времени после неё (только что назначенный помощник с отстающими часами;
-  /// помощник, которому роль сняли, а он ещё не знал).
-  static int clockSlackMs = 5 * 60 * 1000;
-
-  /// Телефон [e.device] — гид или помощник на момент записи [e] (с допуском на часы, см. [clockSlackMs]).
-  Future<bool> _privAt(DatabaseExecutor tx, SyncEvent e) async {
-    if ((await _rolesTx(tx, e.tripId, at: e.ts)).privilegedDevice(e.device)) return true;
-    return (await _rolesTx(tx, e.tripId, at: e.ts + clockSlackMs)).privilegedDevice(e.device);
-  }
-
-  /// Пришла запись о роли (возможно, старая по времени): то, что уже применилось по записям гида и помощников,
-  /// но по новым ролям сделано без прав, отзывается — объект пересобирается из журнала (план, сбор, объекты поездки,
-  /// фото чата, завершение). Итог такой же, как у телефона, получившего роль раньше. Удаления и правки трат/меток,
-  /// уже выполненные без прав, не откатываются (редкий случай: гид снял роль, а помощник успел удалить).
-  Future<void> _reconcileRights(DatabaseExecutor tx, String tripId, int fromTs) async {
-    final rows = await tx.query('events',
-        where: "trip_id = ? AND ts >= ? AND st = 0 AND type IN ('meeting', 'plan', 'plan.edit', 'plan.done', 'plan.del', 'obj', 'trip.avatar')",
-        whereArgs: [tripId, fromTs - clockSlackMs],
-        orderBy: 'ts ASC, id ASC',
-        limit: 2000);
-    if (rows.isEmpty) {
-      await _recomputeFinish(tx, tripId);
-      return;
-    }
-    // роли по журналу один раз (состояние после каждой записи о роли): проверка записи — поиск по времени
-    final tl = <(int, Roles)>[];
-    await _rolesTx(tx, tripId, timeline: tl);
-    Roles at(int t) {
-      var r = tl.first.$2;
-      for (final x in tl) {
-        if (x.$1 > t) break;
-        r = x.$2;
-      }
-      return r;
-    }
-
-    bool priv(SyncEvent e) => at(e.ts).privilegedDevice(e.device) || at(e.ts + clockSlackMs).privilegedDevice(e.device);
-    final solo = await _kindOf(tx, tripId) != 0; // в группах и личных чатах права не нужны
-    final planIds = <String>{}, objIds = <String>{};
-    var meeting = false, avatar = false;
-    final stale = <SyncEvent>[];
-    for (final r in rows) {
-      final e = SyncEvent.fromRow(r);
-      final d = e.data;
-      switch (e.type) {
-        case 'obj':
-          // «штабные» виды — только гид и помощники; остальные (ответ, запись о себе) от ролей почти не зависят
-          if (!_staffKinds.contains(d['kind']) || solo || priv(e)) continue;
-          objIds.add('${d['id']}');
-        case 'trip.avatar':
-          if (await _kindOf(tx, tripId) == 1 || priv(e)) continue;
-          avatar = true;
-        case 'meeting':
-          if (solo || priv(e)) continue;
-          meeting = true;
-        default:
-          if (solo || priv(e)) continue;
-          Object? pid = d['id'];
-          if (e.type == 'plan') pid = (d['i'] as Map?)?['id'];
-          planIds.add('$pid');
-      }
-      stale.add(e);
-    }
-    await _recomputeFinish(tx, tripId);
-    if (stale.isEmpty) return;
-    Future<void> replayAll(List<String> types, bool Function(Map d) match) async {
-      for (final r in await tx.query('events',
-          where: 'trip_id = ? AND type IN (${List.filled(types.length, '?').join(',')})', whereArgs: [tripId, ...types], orderBy: 'ts ASC, id ASC')) {
-        final ev = SyncEvent.fromRow(r);
-        if (!match(ev.data)) continue;
-        final st = await _apply(tx, ev);
-        if (st != (r['st'] as int? ?? 0)) await tx.update('events', {'st': st}, where: 'id = ?', whereArgs: [ev.id]);
-      }
-    }
-
-    for (final id in planIds) {
-      await tx.delete('plan_items', where: 'id = ?', whereArgs: [id]);
-      await tx.delete('deleted', where: 'id = ?', whereArgs: [id]);
-      await replayAll(['plan', 'plan.edit', 'plan.done', 'plan.del'], (d) => d['id'] == id || (d['i'] as Map?)?['id'] == id);
-    }
-    for (final id in objIds) {
-      await tx.delete('objs', where: 'id = ?', whereArgs: [id]);
-      await replayAll(['obj'], (d) => d['id'] == id);
-    }
-    if (meeting) {
-      await tx.update('trips', {'meeting_text': null, 'meeting_time': null, 'meeting_lat': null, 'meeting_lng': null, 'meeting_until': 0, 'meeting_ts': 0, 'meeting_dev': null},
-          where: 'id = ?', whereArgs: [tripId]);
-      for (final e in stale.where((e) => e.type == 'meeting')) {
-        await tx.delete('messages', where: 'id = ?', whereArgs: ['m-${e.id}']);
-      }
-      await replayAll(['meeting'], (_) => true);
-    }
-    if (avatar) {
-      await tx.update('trips', {'avatar': null, 'avatar_ts': 0, 'avatar_dev': null}, where: 'id = ?', whereArgs: [tripId]);
-      for (final e in stale.where((e) => e.type == 'trip.avatar')) {
-        await tx.delete('messages', where: 'id = ?', whereArgs: ['m-${e.id}']);
-      }
-      await replayAll(['trip.avatar'], (_) => true);
-    }
-  }
+  /// Телефон [e.device] — гид или помощник (сейчас или когда-либо раньше/позже по журналу). Права в слое данных
+  /// не истекают: помощник — доверенное лицо гида, его правки не откатываются, гид может их исправить, снять роль
+  /// или убрать человека из поездки [Решено 05.12.2026]. Кнопки у снятого помощника прячет интерфейс (текущие роли).
+  /// Правило зависит только от набора записей о ролях, а не от порядка прихода и не от часов телефонов.
+  Future<bool> _privAt(DatabaseExecutor tx, SyncEvent e) async => (await _rolesTx(tx, e.tripId)).everDevice(e.device);
 
   /// Действие только для гида и помощников (в поездке; в группах и личных чатах — для всех).
   Future<bool> _staffOk(DatabaseExecutor tx, SyncEvent e) async => await _kindOf(tx, e.tripId) != 0 || await _privAt(tx, e);
@@ -2486,6 +2392,13 @@ class Repo extends ChangeNotifier {
             .toSet();
         if (row['device'] != e.device && !adder.contains(e.device) && !await _privAt(tx, e)) return wait;
         if (await _memberUsed(tx, e.tripId, mid)) return wait;
+        if (row['device'] != null) {
+          final k = 'gone_dev:${e.tripId}';
+          final raw = (await tx.query('kv', where: 'k = ?', whereArgs: [k])).firstOrNull?['v'] as String?;
+          final g = raw == null ? <String, dynamic>{} : (jsonDecode(raw) as Map).cast<String, dynamic>();
+          g[mid] = row['device'];
+          await tx.insert('kv', {'k': k, 'v': jsonEncode(g)}, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
         await tx.insert('deleted', {'id': mid, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
         await tx.delete('members', where: 'id = ? AND trip_id = ? AND is_me = 0', whereArgs: [mid, e.tripId]);
         // одна строка на участника, сколько бы телефонов ни прислали удаление (отказ видят все)
@@ -3849,16 +3762,19 @@ class Repo extends ChangeNotifier {
   Future<Roles> roles(String tripId) => _rolesTx(_db, tripId);
 
   /// Роли по журналу до момента [at] (мс; null — все записи). Порядок — время, затем id записи (одинаково везде).
-  Future<Roles> _rolesTx(DatabaseExecutor tx, String tripId, {int? at, List<(int, Roles)>? timeline}) async {
+  Future<Roles> _rolesTx(DatabaseExecutor tx, String tripId, {int? at}) async {
     final members = await tx.query('members', columns: ['id', 'device'], where: 'trip_id = ?', whereArgs: [tripId]);
     final devOf = {for (final m in members) m['id'] as String: m['device'] as String?};
+    // телефоны убранных из поездки участников (их прежние записи остаются в силе при любом порядке прихода)
+    final goneRaw = (await tx.query('kv', where: 'k = ?', whereArgs: ['gone_dev:$tripId'])).firstOrNull?['v'] as String?;
+    final gone = goneRaw == null ? const <String, dynamic>{} : (jsonDecode(goneRaw) as Map).cast<String, dynamic>();
+    String? devEver(String m) => devOf[m] ?? gone[m] as String?;
     final org = await _organizerTx(tx, tripId);
     String? guide = devOf.entries.where((e) => e.value != null && e.value == org).firstOrNull?.key;
     final assistants = <String>{};
-    bool can(String device) =>
-        device == org && guide == null ||
-        (guide != null && devOf[guide] == device) ||
-        assistants.any((a) => devOf[a] == device);
+    final ever = <String>{if (guide != null) guide}; // id участников, когда-либо бывших гидом или помощником
+    Set<String> everDevs() => {for (final m in ever) if (devEver(m) != null) devEver(m)!};
+    bool can(String device) => device == org || ever.any((m) => devEver(m) == device);
     final rows = await tx.query('events',
         where: at == null ? "trip_id = ? AND type = 'role'" : "trip_id = ? AND type = 'role' AND ts <= ?",
         whereArgs: [tripId, if (at != null) at],
@@ -3867,7 +3783,6 @@ class Repo extends ChangeNotifier {
       for (final m in await tx.query('members', columns: ['id', 'is_child'], where: 'trip_id = ?', whereArgs: [tripId]))
         if (m['is_child'] != 1) m['id'] as String
     };
-    timeline?.add((-1, Roles(guide, {...assistants}, orgDevice: org, devOf: devOf)));
     for (final r in rows) {
       final e = SyncEvent.fromRow(r);
       if (!can(e.device)) {
@@ -3889,9 +3804,9 @@ class Repo extends ChangeNotifier {
         default:
           assistants.remove(m);
       }
-      timeline?.add((e.ts, Roles(guide, {...assistants}, orgDevice: org, devOf: devOf)));
+      if (e.data['role'] == 'guide' || e.data['role'] == 'assistant') ever.add(m);
     }
-    return Roles(guide, assistants, orgDevice: org, devOf: devOf);
+    return Roles(guide, assistants, orgDevice: org, devOf: devOf, everDevices: everDevs());
   }
 
   /// Гид не писал в журнал за последние [hours] часов до момента [at] (нет телефона у гида — тоже «молчит»).
