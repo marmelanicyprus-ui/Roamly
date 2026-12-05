@@ -41,6 +41,18 @@ Future<void> reportFinished(String tripId, int at) async {
   } catch (_) {}
 }
 
+/// «Вернуть поездку»: сообщить серверу, что завершение отменено (иначе он удалил бы вложения через 8 дней).
+/// Старый сервер адреса не знает (404) — тогда ничего не меняется.
+Future<void> reportUnfinished(String tripId) async {
+  try {
+    await http
+        .post(Uri.https(serverHost, '/trip-unfinished'),
+            headers: {'content-type': 'application/json', ...await ServerAuth.headers('POST', '/trip-unfinished')},
+            body: jsonEncode({'t': NearbySync.tripHash(tripId)}))
+        .timeout(const Duration(seconds: 10));
+  } catch (_) {}
+}
+
 /// Фотокнигу собирает один телефон: текущий гид; нет его (или у него нет приложения) — первый помощник.
 /// Права — по ролям поездки, как для «Завершить» и плана (а не «кто создал беседу»).
 Future<bool> isBookMaker(AppState s, String tripId) async {
@@ -308,7 +320,10 @@ class _TripEndBannerState extends State<TripEndBanner> {
         ],
       ),
     );
-    if (ok == true) await s.repo.unfinishTrip(widget.b.trip, widget.b.me?.name ?? s.myName);
+    if (ok == true) {
+      await s.repo.unfinishTrip(widget.b.trip, widget.b.me?.name ?? s.myName);
+      unawaited(reportUnfinished(widget.b.trip.id));
+    }
   }
 
   Future<void> _make({bool update = false}) async {

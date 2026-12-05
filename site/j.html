@@ -165,6 +165,8 @@
 
 <script>
 var d = location.hash.slice(1);
+// код приглашения — только base64url: иначе в intent:// подставили бы чужие параметры (в т.ч. S.browser_fallback_url)
+if (!/^[A-Za-z0-9_-]+$/.test(d)) d = '';
 var app = 'roamly://join?d=' + d;
 if (!d) {
   document.getElementById('bad').style.display = 'block';

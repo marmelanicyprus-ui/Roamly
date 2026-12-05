@@ -20,6 +20,9 @@ import 'nearby_sync.dart' show NearbySync;
 /// Адрес сервера: свой домен (старый адрес 88-218-76-167.sslip.io тоже работает — для старых версий).
 const serverHost = 'api.roamly.rest';
 
+const _maxBlob = 64 * 1024; // предел сервера на одну запись (base64)
+const _maxPut = 1 << 20; // пакет `put` не больше ~1 МБ
+
 enum ServerState { off, connecting, online, offline }
 
 /// Подпись запросов к серверу ключом телефона (1.2): сервер знает открытый ключ телефона (из hello) и проверяет,
@@ -28,10 +31,14 @@ enum ServerState { off, connecting, online, offline }
 class ServerAuth {
   static Repo? repo;
 
+  /// Поправка часов: время сервера минус время телефона (мс). Подпись запросов живёт ±10 минут, и телефон
+  /// с неверными часами иначе получал бы 401; сервер 1.2.2+ присылает своё время в «nonce».
+  static int skewMs = 0;
+
   static Future<Map<String, String>> headers(String method, String path) async {
     final r = repo;
     if (r == null) return const {};
-    final ts = '${DateTime.now().millisecondsSinceEpoch}';
+    final ts = '${DateTime.now().millisecondsSinceEpoch + skewMs}';
     final sig = await r.sign(utf8.encode('roamly-http1\n$method $path\n${r.deviceId}\n$ts'));
     return {'x-dev': r.deviceId, 'x-ts': ts, 'x-pk': r.signPub, 'x-sig': sig};
   }
@@ -62,6 +69,14 @@ class ServerSync extends ChangeNotifier {
   String? _pushToken;
   bool _fg = true;
   bool blocked = false;
+
+  /// Сервер не принял ключ этого телефона (за этим id закреплён другой ключ): связи не будет, пока владелец не сбросит
+  /// закрепление в админке («Удалить данные»). Телефон повторяет попытку раз в 5 минут.
+  bool authFailed = false;
+  bool _helloSigned = false;
+  bool _needNonce = false; // сервер ответил auth на hello без подписи: в следующий раз ждём вызов дольше
+  bool _newServer = false; // сервер 1.2.2+ (присылает время и помечает страницы истории)
+  final Set<String> _histDone = {}; // поездки, история которых выдана целиком (после этого «живые» записи двигают курсор)
 
   /// Версия приложения (для дашборда админки).
   String appVersion = '';
@@ -106,6 +121,7 @@ class ServerSync extends ChangeNotifier {
         ServerState.connecting => tr('Подключаюсь к серверу'),
         ServerState.online => tr('Сервер: на связи'),
         _ when blocked => tr('Телефон заблокирован администратором'),
+        _ when authFailed => tr('Сервер не принял ключ этого телефона — напишите в поддержку'),
         ServerState.offline => tr('Нет интернета — отправлю позже'),
       };
 
@@ -148,8 +164,12 @@ class ServerSync extends ChangeNotifier {
       _sub = ch.stream.listen(_onData, onDone: _onClosed, onError: (_) => _onClosed());
       _attempt = 0;
       // сервер 1.2 сразу шлёт вызов: подписываем его ключом телефона (старый сервер — без подписи)
-      final n = await _nonce!.future.timeout(const Duration(seconds: 5), onTimeout: () => null);
+      // (медленная сеть: если без подписи сервер ответил auth — в следующий раз ждём вызов до 20 с)
+      final n = await _nonce!.future.timeout(Duration(seconds: _needNonce ? 20 : 5), onTimeout: () => null);
       if (_ch != ch) return;
+      final sigStr = n == null ? null : await repo.sign(utf8.encode('roamly-ws1\n$n\n${repo.deviceId}'));
+      if (_ch != ch) return;
+      _helloSigned = n != null;
       _set(ServerState.online);
       _send({
         'k': 'hello',
@@ -157,7 +177,7 @@ class ServerSync extends ChangeNotifier {
         'v': 2,
         if (appVersion.isNotEmpty) 'app': appVersion,
         if (n != null) 'pk': repo.signPub,
-        if (n != null) 'sig': await repo.sign(utf8.encode('roamly-ws1\n$n\n${repo.deviceId}')),
+        if (sigStr != null) 'sig': sigStr,
       });
       _send({'k': 'state', 'fg': _fg});
       if (_pushToken != null) _send({'k': 'push', 'token': _pushToken, 'rich': true});
@@ -174,7 +194,7 @@ class ServerSync extends ChangeNotifier {
     if (!_enabled || _sleeping) return;
     _set(ServerState.offline);
     final delays = [2, 5, 10, 30, 60];
-    final d = blocked ? 300 : delays[min(_attempt, delays.length - 1)];
+    final d = blocked || authFailed ? 300 : delays[min(_attempt, delays.length - 1)];
     _attempt++;
     _retry?.cancel();
     _retry = Timer(Duration(seconds: d), _connect);
@@ -189,6 +209,7 @@ class ServerSync extends ChangeNotifier {
     _ch?.sink.close();
     _ch = null;
     _inFlight.clear();
+    _histDone.clear();
   }
 
   void _send(Map<String, Object?> m) {
@@ -201,6 +222,7 @@ class ServerSync extends ChangeNotifier {
     final ids = await repo.tripIds();
     _hashToTrip = {for (final id in ids) NearbySync.tripHash(id): id};
     final trips = <String, int>{};
+    _histDone.clear(); // сервер начнёт выдачу истории заново
     for (final h in _hashToTrip.keys) {
       trips[h] = int.tryParse(await repo.getSetting('srv_cur:$h') ?? '') ?? 0;
     }
@@ -225,7 +247,22 @@ class ServerSync extends ChangeNotifier {
     switch (m['k']) {
       case 'nonce':
         final c = _nonce;
+        final st = m['t'];
+        if (st is num) {
+          _newServer = true;
+          final diff = st.toInt() - DateTime.now().millisecondsSinceEpoch;
+          ServerAuth.skewMs = diff.abs() > 5000 ? diff : 0; // мелкую разницу (задержка сети) не трогаем
+        }
         if (c != null && !c.isCompleted) c.complete(m['n'] as String?);
+      case 'auth':
+        // сервер не принял hello. Без подписи (медленная сеть) — повторить, дождавшись вызова; с подписью — ключ чужой
+        if (_helloSigned) {
+          authFailed = true;
+        } else {
+          _needNonce = true;
+        }
+        _onClosed();
+        notifyListeners();
       case 'blocked':
         blocked = true;
         notifyListeners();
@@ -244,8 +281,10 @@ class ServerSync extends ChangeNotifier {
         notifyListeners();
       case 'welcome':
         // сервер принял телефон — если блокировку сняли, сразу убрать пометку
-        if (blocked) {
+        _needNonce = false;
+        if (blocked || authFailed) {
           blocked = false;
+          authFailed = false;
           notifyListeners();
         }
       case 'ev':
@@ -268,8 +307,13 @@ class ServerSync extends ChangeNotifier {
         });
       case 'ack':
         final ids = [for (final i in (m['ids'] as List)) i as String];
+        // rej — записи, которые сервер не примет никогда (слишком большие, неверный хеш): считаем отправленными, иначе
+        // они вечно стояли бы первыми в очереди и уходили снова после каждого переподключения
+        final rej = [for (final i in (m['rej'] as List? ?? const [])) '$i'];
+        if (rej.isNotEmpty) debugPrint('server: отклонены записи: ${rej.length}');
         _inFlight.removeAll(ids);
-        await repo.markSent(ids);
+        _inFlight.removeAll(rej);
+        await repo.markSent([...ids, ...rej]);
         lastSync = DateTime.now();
         notifyListeners();
     }
@@ -288,10 +332,15 @@ class ServerSync extends ChangeNotifier {
       if (e != null && e.tripId == tripId) out.add(e);
     }
     if (out.isNotEmpty) await repo.ingest(out, fromServer: true);
+    // Курсор двигают страницы истории (h) и, когда история выдана целиком, «живые» записи; пока история идёт,
+    // живая запись с большим номером перескочила бы пропуск (сервер 1.2.2+; старый сервер страниц не помечает).
+    final history = m['h'] != null;
+    if (history && m['done'] != null) _histDone.add(h);
+    final move = history || !_newServer || _histDone.contains(h);
     final old = int.tryParse(await repo.getSetting('srv_cur:$h') ?? '') ?? 0;
-    if (cursor > old) await repo.setSetting('srv_cur:$h', '$cursor');
-    // подтвердить приём: сервер 1.2 шлёт историю дальше по подтверждениям
-    _send({'k': 'got', 't': h, 's': cursor});
+    if (move && cursor > old) await repo.setSetting('srv_cur:$h', '$cursor');
+    // подтвердить приём: сервер 1.2 шлёт историю дальше по подтверждениям (живые записи — не страницы, их не подтверждаем)
+    if (history || !_newServer) _send({'k': 'got', 't': h, 's': cursor});
     lastSync = DateTime.now();
     notifyListeners();
   }
@@ -361,11 +410,29 @@ class ServerSync extends ChangeNotifier {
       final list = (await repo.unsent(limit: 200)).where((e) => !_inFlight.contains(e.id)).toList();
       if (list.isEmpty) return;
       final out = <Map<String, Object?>>[];
+      var bytes = 0;
+      final tooBig = <String>[];
+      void flushOut() {
+        if (out.isEmpty) return;
+        _send({'k': 'put', 'e': List.of(out)});
+        out.clear();
+        bytes = 0;
+      }
+
       for (final e in list) {
+        final b = await _encrypt(e);
+        if (b.length > _maxBlob) {
+          // сервер такое не примет (предел 64 КБ на запись): не шлём и не держим в очереди; рядом и в копии запись останется
+          tooBig.add(e.id);
+          continue;
+        }
+        // пакет не больше ~1 МБ (сервер режет кадры больше 4 МБ, и тот же пакет повторялся бы при каждом входе)
+        if (bytes + b.length > _maxPut) flushOut();
+        bytes += b.length;
         out.add({
           't': NearbySync.tripHash(e.tripId),
           'id': e.id,
-          'b': await _encrypt(e),
+          'b': b,
           if (e.device == repo.deviceId) 'o': 1, // своя запись (не пересланная от соседа) — для «удалить данные» в админке
           // подсказка серверу для push «входящий звонок» (сам звонок зашифрован)
           if (e.type == 'call' || e.type == 'sos') 'n': 'call', // тревога пробивает «без звука», как звонок
@@ -377,7 +444,11 @@ class ServerSync extends ChangeNotifier {
         });
         _inFlight.add(e.id);
       }
-      _send({'k': 'put', 'e': out});
+      flushOut();
+      if (tooBig.isNotEmpty) {
+        debugPrint('server: записи больше предела не отправлены: ${tooBig.length}');
+        await repo.markSent(tooBig);
+      }
     } catch (e) {
       debugPrint('server: отправка: $e');
     } finally {

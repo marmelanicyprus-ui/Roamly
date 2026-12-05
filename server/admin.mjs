@@ -529,13 +529,17 @@ ${err ? `<p class="err">${esc(err)}</p>` : ''}<p><input type="text" name="login"
           }
           if (b.a === 'premium' || b.a === 'free') db.prepare('UPDATE devices SET premium = ? WHERE dev = ?').run(b.a === 'premium' ? 1 : 0, dev);
           if (b.a === 'block' || b.a === 'unblock') {
-            db.prepare('UPDATE devices SET blocked = ? WHERE dev = ?').run(b.a === 'block' ? 1 : 0, dev);
+            // телефона, которого сервер ещё не видел, тоже можно заблокировать наперёд (строка создаётся)
+            db.prepare('INSERT INTO devices (dev, seen, blocked) VALUES (?, ?, ?) ON CONFLICT(dev) DO UPDATE SET blocked = excluded.blocked').run(dev, Date.now(), b.a === 'block' ? 1 : 0);
             if (b.a === 'block') kick(dev);
           }
           if (b.a === 'delete') {
             kick(dev);
             // записи — только свои (own = 1, с 1.2): пересланные этим телефоном записи других людей остаются
-            for (const t of ['events WHERE dev = ? AND own = 1', 'device_trips WHERE dev = ?', 'mutes WHERE dev = ?', 'devices WHERE dev = ?']) db.prepare(`DELETE FROM ${t}`).run(dev);
+            for (const t of ['events WHERE dev = ? AND own = 1', 'device_trips WHERE dev = ?', 'mutes WHERE dev = ?']) db.prepare(`DELETE FROM ${t}`).run(dev);
+            // блокировка переживает удаление данных; закреплённый ключ и push-токен сбрасываются (телефон сможет войти заново с новым ключом)
+            if (db.prepare('SELECT blocked FROM devices WHERE dev = ?').get(dev)?.blocked) db.prepare('UPDATE devices SET pk = NULL, token = NULL, premium = 0 WHERE dev = ?').run(dev);
+            else db.prepare('DELETE FROM devices WHERE dev = ?').run(dev);
           }
           log(s.login, { premium: 'дать Premium', free: 'сделать Free', block: 'блокировка', unblock: 'разблокировка', delete: 'удаление данных' }[b.a] ?? b.a, dev);
           return redirect(res, `/admin/users?q=${encodeURIComponent(dev)}`), true;

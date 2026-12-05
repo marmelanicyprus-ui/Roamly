@@ -161,12 +161,16 @@ class _TransferOutScreenState extends State<TransferOutScreen> {
   bool _noMedia = false;
   String? _err;
   bool _started = false;
+  bool _lost = false; // копия на сервере пропала без подтверждения нового телефона
   Timer? _poll;
 
   Future<void> _start() async {
     setState(() {
       _started = true;
       _err = null;
+      _lost = false;
+      _t = null;
+      _poll?.cancel();
     });
     try {
       final (t, noMedia) = await startTransfer(App.read(context).repo);
@@ -176,9 +180,15 @@ class _TransferOutScreenState extends State<TransferOutScreen> {
         _noMedia = noMedia;
       });
       _poll = Timer.periodic(const Duration(seconds: 3), (_) async {
-        if (await transferTaken(t)) {
-          _poll?.cancel();
-          if (mounted) _done();
+        final st = await transferState(t);
+        if (st == TransferState.waiting) return;
+        _poll?.cancel();
+        if (!mounted) return;
+        // «забрали» — только по явному подтверждению нового телефона; пропавшая копия данные не стирает
+        if (st == TransferState.confirmed) {
+          _done();
+        } else {
+          setState(() => _lost = true);
         }
       });
     } catch (e) {
@@ -227,6 +237,13 @@ class _TransferOutScreenState extends State<TransferOutScreen> {
     } else if (_err != null) {
       body = Column(mainAxisSize: MainAxisSize.min, children: [
         Text(_err!, textAlign: TextAlign.center, style: TextStyle(color: cs.error)),
+        const SizedBox(height: 16),
+        OutlinedButton(onPressed: _start, child: Text(tr('Ещё раз'))),
+      ]);
+    } else if (_lost) {
+      body = Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(tr('Копия на сервере пропала, а подтверждения от нового телефона нет. Данные на этом телефоне не удалены. Начните перенос заново'),
+            textAlign: TextAlign.center, style: TextStyle(color: cs.error)),
         const SizedBox(height: 16),
         OutlinedButton(onPressed: _start, child: Text(tr('Ещё раз'))),
       ]);

@@ -36,8 +36,9 @@
 import { createServer } from 'node:http';
 import { createHmac, createSign, createHash, createPublicKey, verify as edVerify, randomBytes } from 'node:crypto';
 import { readFileSync, mkdirSync } from 'node:fs';
-import { readFile, writeFile, mkdir, stat, rename, unlink, readdir, rm } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, stat, rename, unlink, readdir, rm, statfs } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
+import { pipeline, Transform } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer } from 'ws';
 import { setupAdmin } from './admin.mjs';
@@ -58,6 +59,12 @@ const TILE_UP = MAPTILER_KEY
 const TILE_CACHE = !MAPTILER_KEY; // у MapTiler хранить тайлы у себя нельзя
 const TILE_UA = 'RoamlyOffline/0.5 (+https://github.com/marmelanicyprus-ui/Roamly)';
 const HASH_RE = /^[0-9a-f]{24}$/;
+const TILES_ON = process.env.TILES === '1'; // /tiles — открытый прокси, приложение с 0.8 им не пользуется: по умолчанию выключен
+const FETCH_MS = 10000; // предел ожидания чужих серверов
+
+// Один плохой пакет не должен валить сервер для всех: ошибки пишем в лог и живём дальше.
+process.on('uncaughtException', (e) => console.log('uncaughtException:', e));
+process.on('unhandledRejection', (e) => console.log('unhandledRejection:', e));
 
 mkdirSync(DATA, { recursive: true });
 const db = new DatabaseSync(`${DATA}/post.db`);
@@ -101,6 +108,8 @@ const qSetPk = db.prepare('INSERT INTO devices (dev, seen, pk) VALUES (?, ?, ?) 
  */
 function checkDev(dev, pk, msg, sig) {
   if (typeof dev !== 'string' || dev.length < 8 || dev.length > 64) return null;
+  if (pk != null && (typeof pk !== 'string' || pk.length > 64)) return null;
+  if (sig != null && (typeof sig !== 'string' || sig.length > 200)) return null;
   const known = qPk.get(dev)?.pk;
   if (sig) {
     const key = known || pk;
@@ -133,7 +142,7 @@ const inTrip = (dev, trip) => Boolean(dev && qMember.get(dev, trip));
 
 const q = {
 
-  after: db.prepare('SELECT s, b FROM events WHERE trip = ? AND s > ? ORDER BY s LIMIT 500'),
+  after: db.prepare('SELECT s, b FROM events WHERE trip = ? AND s > ? ORDER BY s LIMIT ?'),
 
   token: db.prepare('INSERT INTO devices (dev, token, seen) VALUES (?, ?, ?) ON CONFLICT(dev) DO UPDATE SET token = excluded.token, seen = excluded.seen'),
   subDel: db.prepare('DELETE FROM device_trips WHERE dev = ?'),
@@ -163,6 +172,9 @@ const admin = setupAdmin({
 q.insert = db.prepare('INSERT OR IGNORE INTO events (trip, id, b, ts, dev, own) VALUES (?, ?, ?, ?, ?, ?)');
 const putLimits = new Map(); // dev → {start, n, bytes}
 setInterval(() => {
+  for (const [k, v] of lastPush) if (Date.now() - v > 60e3) lastPush.delete(k);
+}, 300e3);
+setInterval(() => {
   for (const [k, v] of putLimits) if (Date.now() - v.start > 120e3) putLimits.delete(k);
 }, 300e3);
 q.token = db.prepare('INSERT INTO devices (dev, token, seen, rich) VALUES (?, ?, ?, ?) ON CONFLICT(dev) DO UPDATE SET token = excluded.token, seen = excluded.seen, rich = excluded.rich');
@@ -174,6 +186,13 @@ const lastLoc = new Map();
 const LOC_TTL = 24 * 3600 * 1000;
 
 
+function leaveRoom(t, ws) {
+  const r = rooms.get(t);
+  if (!r) return;
+  r.delete(ws);
+  if (r.size === 0) rooms.delete(t);
+}
+
 function send(ws, msg) {
   if (ws.readyState === 1) ws.send(JSON.stringify(msg));
 }
@@ -181,19 +200,30 @@ function send(ws, msg) {
 /**
  * История поездки после cursor: телефон 1.2 подтверждает приём (got) — следующая страница по подтверждению;
  * старые версии — по мере освобождения буфера соединения (не больше ~1 МБ в очереди).
+ * Страницы помечены h:1; последняя — done:1: пока история не выдана целиком, телефон не двигает курсор по «живым» записям
+ * (живая запись между страницами иначе перескочила бы пропуск). Страница не больше ~2 МБ.
  */
+const PAGE_ROWS = 500;
+const PAGE_BYTES = 2 << 20;
 async function sendBacklog(ws, trip, cursor) {
   const pages = ws.pages ?? (ws.pages = new Map());
   pages.set(trip, cursor);
   for (let i = 0; i < 10000; i++) {
-    if (ws.readyState !== 1 || pages.get(trip) !== cursor) return; // соединение закрыто или начата новая выдача
-    const rows = q.after.all(trip, cursor);
-    if (rows.length === 0) return;
     while (ws.bufferedAmount > 1 << 20 && ws.readyState === 1) await new Promise((r) => setTimeout(r, 100));
-    send(ws, { k: 'ev', t: trip, e: rows });
+    if (ws.readyState !== 1 || pages.get(trip) !== cursor) return; // соединение закрыто или начата новая выдача
+    const all = q.after.all(trip, cursor, PAGE_ROWS);
+    let bytes = 0, cut = all.length;
+    for (let j = 0; j < all.length; j++) {
+      bytes += all[j].b.length + 24;
+      if (bytes > PAGE_BYTES && j > 0) { cut = j; break; }
+    }
+    const rows = all.slice(0, cut);
+    const more = all.length === PAGE_ROWS || cut < all.length;
+    send(ws, { k: 'ev', t: trip, e: rows, h: 1, ...(more ? {} : { done: 1 }) });
+    if (rows.length === 0) return;
     cursor = rows[rows.length - 1].s;
     pages.set(trip, cursor);
-    if (rows.length < 500) return;
+    if (!more) return;
     if (ws.v >= 2) {
       // ждём подтверждения (got) до 60 с
       const ok = await new Promise((r) => {
@@ -205,16 +235,41 @@ async function sendBacklog(ws, trip, cursor) {
   }
 }
 
+/** Лимит сообщений с одного соединения: 400 за 10 с (обычному телефону хватает с большим запасом). */
+function tooFast(ws) {
+  const now = Date.now();
+  if (!ws.rate || now - ws.rate.start > 10e3) ws.rate = { start: now, n: 0 };
+  return ++ws.rate.n > 400;
+}
+
 function onMessage(ws, raw) {
+  try {
+    handleMessage(ws, raw);
+  } catch (e) {
+    // кривой пакет не должен валить процесс и рвать связь остальным
+    console.log('ws: ошибка обработки', ws.dev || '-', e?.message || e);
+  }
+}
+
+const qTouch = db.prepare('UPDATE devices SET seen = ? WHERE dev = ?');
+const qTripsOf = db.prepare('SELECT COUNT(*) AS n FROM device_trips WHERE dev = ?');
+const MAX_SUB = 300; // поездок и чатов на один телефон
+function handleMessage(ws, raw) {
+  if (tooFast(ws)) {
+    ws.close(1008, 'rate');
+    return;
+  }
   let m;
   try {
     m = JSON.parse(raw);
   } catch {
     return;
   }
+  if (!m || typeof m !== 'object') return;
   switch (m.k) {
     case 'hello': {
       if (typeof m.dev !== 'string' || m.dev.length > 64) return;
+      if (ws.dev) return; // hello один раз за соединение
       // телефон 1.2 подписывает вызов сервера; чей ключ известен — без подписи не пускаем (подмена push, подписок)
       const kind = checkDev(m.dev, m.pk, `roamly-ws1\n${ws.nonce}\n${m.dev}`, m.sig);
       if (!kind) {
@@ -227,6 +282,11 @@ function onMessage(ws, raw) {
         ws.close();
         return;
       }
+      // новые телефоны с одного адреса — не больше 100 в час (мусорные id набивали бы базу)
+      if (!qSeen.get(m.dev) && !allow(`newdev:${ws.ip}`, 100)) {
+        ws.close(1008, 'rate');
+        return;
+      }
       ws.dev = m.dev;
       ws.v = Number(m.v) || 1;
       ws.signed = kind === 'signed';
@@ -237,21 +297,27 @@ function onMessage(ws, raw) {
     }
     case 'state': {
       ws.fg = m.fg !== false;
-      if (ws.dev) db.prepare('UPDATE devices SET seen = ? WHERE dev = ?').run(Date.now(), ws.dev);
+      if (ws.dev) qTouch.run(Date.now(), ws.dev);
       return;
     }
     case 'sub': {
+      // подписка — только после hello (иначе любой без входа набивал бы комнаты) и не чаще 20 раз в минуту
+      if (!ws.dev) return;
+      const nowS = Date.now();
+      if (!ws.subRate || nowS - ws.subRate.start > 60e3) ws.subRate = { start: nowS, n: 0 };
+      if (++ws.subRate.n > 20) return;
       const trips = m.trips && typeof m.trips === 'object' ? m.trips : {};
-      for (const t of ws.trips) rooms.get(t)?.delete(ws);
+      for (const t of ws.trips) leaveRoom(t, ws);
       ws.trips = new Set();
       if (ws.dev) q.subDel.run(ws.dev);
-      for (const [t, cur] of Object.entries(trips).slice(0, 2000)) {
-        if (!HASH_RE.test(t)) continue;
+      const entries = Object.entries(trips).filter(([t]) => HASH_RE.test(t)).slice(0, MAX_SUB);
+      if (!spend(`subs:${ws.ip}`, entries.length, 20000)) entries.length = 0; // не больше ~20 000 подписок в час с адреса
+      for (const [t, cur] of entries) {
         ws.trips.add(t);
         if (!rooms.has(t)) rooms.set(t, new Set());
         rooms.get(t).add(ws);
         if (ws.dev) q.subAdd.run(ws.dev, t);
-        sendBacklog(ws, t, Number(cur) || 0);
+        sendBacklog(ws, t, Number(cur) || 0).catch((e) => console.log('backlog:', e?.message || e));
         for (const [dev, l] of lastLoc.get(t) ?? []) {
           if (dev !== ws.dev && Date.now() - l.ts < LOC_TTL) send(ws, { k: 'loc', t, b: l.b });
         }
@@ -259,18 +325,19 @@ function onMessage(ws, raw) {
       // беседы без звука: push только для звонков и упоминаний
       if (ws.dev && Array.isArray(m.mute)) {
         q.muteDel.run(ws.dev);
-        for (const t of m.mute.slice(0, 500)) if (HASH_RE.test(t)) q.muteAdd.run(ws.dev, t);
+        for (const t of m.mute.slice(0, 500)) if (typeof t === 'string' && HASH_RE.test(t)) q.muteAdd.run(ws.dev, t);
       }
       return;
     }
     case 'got': {
       // телефон обработал страницу истории — следующую
-      if (HASH_RE.test(m.t)) ws.waiters?.get(m.t)?.();
+      if (typeof m.t === 'string' && HASH_RE.test(m.t)) ws.waiters?.get(m.t)?.();
       return;
     }
     case 'put': {
       if (!ws.dev) return;
       const list = Array.isArray(m.e) ? m.e.slice(0, 500) : [];
+      const rej = []; // записи, которые сервер не примет никогда (слишком большие, неверные): телефон не будет слать их снова
       // лимит: не больше 3000 записей и ~16 МБ в минуту с телефона; лишнее — «пришли позже»
       const now = Date.now();
       const rl = putLimits.get(ws.dev) ?? { start: now, n: 0, bytes: 0 };
@@ -285,8 +352,15 @@ function onMessage(ws, raw) {
       const at = new Map(); // поездка → телефоны, которых упомянули (@имя)
       const last = new Map(); // поездка → последняя «громкая» запись (шифр) — телефон покажет её текст в уведомлении
       for (const e of list) {
-        if (!e || !HASH_RE.test(e.t) || typeof e.id !== 'string' || e.id.length > 64) continue;
-        if (typeof e.b !== 'string' || e.b.length > MAX_BLOB) continue;
+        if (!e || typeof e.id !== 'string' || e.id.length > 64) continue;
+        if (typeof e.t !== 'string' || !HASH_RE.test(e.t) || typeof e.b !== 'string' || e.b.length > MAX_BLOB) {
+          rej.push(e.id); // неверный хеш или запись больше предела — сервер не примет её никогда
+          continue;
+        }
+        if (!ws.trips.has(e.t)) {
+          later.push(e.id); // не подписан на эту поездку (членство — по sub): пусть подпишется и пришлёт позже
+          continue;
+        }
         if (rl.n >= 3000 || rl.bytes + e.b.length > 16 << 20) {
           later.push(e.id);
           continue;
@@ -311,7 +385,7 @@ function onMessage(ws, raw) {
           }
         }
       }
-      send(ws, { k: 'ack', ids });
+      send(ws, { k: 'ack', ids, ...(rej.length ? { rej } : {}) });
       if (later.length) send(ws, { k: 'retry', ids: later });
       for (const [t, rows] of fresh) {
         for (const other of rooms.get(t) ?? []) if (other !== ws) send(other, { k: 'ev', t, e: rows });
@@ -322,7 +396,7 @@ function onMessage(ws, raw) {
     }
     case 'loc': {
       // где сейчас участник: переслать тем, кто на связи, и запомнить последнюю точку
-      if (!ws.dev || !HASH_RE.test(m.t) || !ws.trips.has(m.t) || typeof m.b !== 'string' || m.b.length > 2048) return;
+      if (!ws.dev || typeof m.t !== 'string' || !HASH_RE.test(m.t) || !ws.trips.has(m.t) || typeof m.b !== 'string' || m.b.length > 2048) return;
       if (!lastLoc.has(m.t)) lastLoc.set(m.t, new Map());
       lastLoc.get(m.t).set(ws.dev, { b: m.b, ts: Date.now() });
       for (const other of rooms.get(m.t) ?? []) if (other !== ws) send(other, { k: 'loc', t: m.t, b: m.b });
@@ -330,7 +404,7 @@ function onMessage(ws, raw) {
     }
     case 'typing': {
       // «печатает…»: только тем, кто сейчас на связи в этой беседе (ничего не хранится)
-      if (!ws.dev || !HASH_RE.test(m.t) || !ws.trips.has(m.t)) return;
+      if (!ws.dev || typeof m.t !== 'string' || !HASH_RE.test(m.t) || !ws.trips.has(m.t)) return;
       for (const other of rooms.get(m.t) ?? []) if (other !== ws) send(other, { k: 'typing', t: m.t, dev: ws.dev });
       return;
     }
@@ -385,6 +459,7 @@ async function fcmAccessToken() {
   }));
   const sig = createSign('RSA-SHA256').update(`${head}.${body}`).sign(fcm.private_key, 'base64url');
   const r = await fetch('https://oauth2.googleapis.com/token', {
+    signal: AbortSignal.timeout(FETCH_MS),
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: `${head}.${body}.${sig}` }),
@@ -427,6 +502,7 @@ async function notifyOffline(trip, fromDev, isCall = false, at = undefined, b = 
     };
     try {
       const r = await fetch(`https://fcm.googleapis.com/v1/projects/${fcm.project_id}/messages:send`, {
+        signal: AbortSignal.timeout(FETCH_MS),
         method: 'POST',
         headers: { authorization: `Bearer ${await fcmAccessToken()}`, 'content-type': 'application/json' },
         body: JSON.stringify({ message }),
@@ -446,6 +522,7 @@ async function notifyCallEnd(trip, fromDev) {
     if (!rich || dev === fromDev || (online.has(dev) && online.get(dev).fg !== false)) continue;
     try {
       await fetch(`https://fcm.googleapis.com/v1/projects/${fcm.project_id}/messages:send`, {
+        signal: AbortSignal.timeout(FETCH_MS),
         method: 'POST',
         headers: { authorization: `Bearer ${await fcmAccessToken()}`, 'content-type': 'application/json' },
         body: JSON.stringify({ message: { token, data: { t: trip, end: '1' }, android: { priority: 'high', ttl: '60s' } } }),
@@ -468,6 +545,7 @@ async function roomParticipants(room) {
   try {
     const r = await fetch(`${LK_URL.replace(/^ws/, 'http')}/twirp/livekit.RoomService/ListParticipants`, {
       method: 'POST',
+      signal: AbortSignal.timeout(FETCH_MS),
       headers: { authorization: `Bearer ${head}.${body}.${sig}`, 'content-type': 'application/json' },
       body: JSON.stringify({ room }),
     });
@@ -506,16 +584,30 @@ function allow(key, max) {
   }
   return ++h.n <= max;
 }
+/** Как allow, но запрос «весит» amount (например, число подписок). */
+function spend(key, amount, max) {
+  const now = Date.now();
+  let h = hits.get(key);
+  if (!h || now - h.start > 3600e3) hits.set(key, (h = { start: now, n: 0 }));
+  h.n += amount;
+  return h.n <= max;
+}
 setInterval(() => {
   for (const [k, h] of hits) if (Date.now() - h.start > 3600e3) hits.delete(k);
 }, 600e3);
 
 // Курсы валют ЕЦБ (frankfurter.app, запасной — open.er-api.com): кеш 12 ч, телефоны берут у нас.
 let ratesCache = { at: 0, data: { date: '', base: 'EUR', rates: {} } };
+let ratesBusy = null;
 async function getRates() {
   if (Date.now() - ratesCache.at < 12 * 3600e3 && ratesCache.data.date) return ratesCache.data;
+  // при простое кеша все запросы ждут один и тот же поход к ЕЦБ; неудача — повтор не чаще раза в минуту
+  if (!ratesBusy) ratesBusy = loadRates().finally(() => setTimeout(() => (ratesBusy = null), Date.now() - ratesCache.at < 12 * 3600e3 ? 0 : 60e3));
+  return ratesBusy;
+}
+async function loadRates() {
   try {
-    const r = await fetch('https://api.frankfurter.app/latest?from=EUR');
+    const r = await fetch('https://api.frankfurter.app/latest?from=EUR', { signal: AbortSignal.timeout(FETCH_MS) });
     if (r.ok) {
       const j = await r.json();
       if (j.rates) ratesCache = { at: Date.now(), data: { date: j.date, base: 'EUR', rates: j.rates } };
@@ -523,7 +615,7 @@ async function getRates() {
     }
   } catch {}
   try {
-    const r = await fetch('https://open.er-api.com/v6/latest/EUR');
+    const r = await fetch('https://open.er-api.com/v6/latest/EUR', { signal: AbortSignal.timeout(FETCH_MS) });
     if (r.ok) {
       const j = await r.json();
       if (j.rates) ratesCache = { at: Date.now(), data: { date: (j.time_last_update_utc || '').slice(5, 16), base: 'EUR', rates: j.rates } };
@@ -533,9 +625,11 @@ async function getRates() {
 }
 
 // Погода и часовой пояс (open-meteo, без ключей): телефоны не ходят на чужие сайты, сервер кеширует.
-// Общий предел обращений к open-meteo (бесплатный тариф ~10 000 в сутки): не больше 300 в час.
+// Общий предел обращений к open-meteo (бесплатный тариф ~10 000 в сутки): не больше 300 в час на весь сервер
+// и не больше 60 в час с одного адреса — один человек не выжжет общий запас.
 let upstream = { start: 0, n: 0 };
-function upstreamOk() {
+function upstreamOk(ip = '') {
+  if (ip && !allow(`up:${ip}`, 60)) return false;
   const now = Date.now();
   if (now - upstream.start > 3600e3) upstream = { start: now, n: 0 };
   return ++upstream.n <= 300;
@@ -556,23 +650,45 @@ function coord(u) {
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
   return [Math.round(lat * 100) / 100, Math.round(lng * 100) / 100];
 }
-async function getTz(lat, lng, date = '') {
+/** Смещение пояса (в секундах) на дату YYYY-MM-DD, на 12:00 UTC: по базе часовых поясов самого Node (летнее время учитывается). */
+function offsetAt(tz, date) {
+  try {
+    const t = new Date(`${date}T12:00:00Z`);
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+      timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+    }).formatToParts(t).map((p) => [p.type, p.value]));
+    const asUtc = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second);
+    return Math.round((asUtc - t.getTime()) / 1000);
+  } catch {
+    return null;
+  }
+}
+const FORECAST_DAYS = 14; // open-meteo отдаёт прогноз на ~16 суток; берём с запасом — дальше считаем смещение сами
+async function getTz(lat, lng, date = '', ip = '') {
   // date — смещение на этот день (летнее время); без даты — на сегодня
+  const far = date && Date.parse(date) > Date.now() + FORECAST_DAYS * 864e5;
+  if (far) {
+    // дальше горизонта прогноза open-meteo даст 400: узнаём название пояса (без даты) и считаем смещение на дату сами
+    const base = await getTz(lat, lng, '', ip);
+    if (!base?.tz) return null;
+    const off = offsetAt(base.tz, date);
+    return off == null ? base : { tz: base.tz, off };
+  }
   const range = date ? `&start_date=${date}&end_date=${date}` : '&forecast_days=1';
   const host = date && date < new Date(Date.now() - 2 * 864e5).toISOString().slice(0, 10) ? 'archive-api.open-meteo.com/v1/archive' : 'api.open-meteo.com/v1/forecast';
-  return cached(`tz:${lat},${lng},${date}`, 30 * 86400e3, async () => {
-    if (!upstreamOk()) return null;
-    const r = await fetch(`https://${host}?latitude=${lat}&longitude=${lng}&timezone=auto${range}&daily=sunrise`);
+  return cached(`tz:${lat},${lng},${date || ''}`, 30 * 86400e3, async () => {
+    if (!upstreamOk(ip)) return null;
+    const r = await fetch(`https://${host}?latitude=${lat}&longitude=${lng}&timezone=auto${range}&daily=sunrise`, { signal: AbortSignal.timeout(FETCH_MS) });
     if (!r.ok) return null;
     const j = await r.json();
     return { tz: j.timezone, off: j.utc_offset_seconds };
   });
 }
-async function getWeather(lat, lng) {
+async function getWeather(lat, lng, ip = '') {
   return cached(`wx:${lat},${lng}`, 3 * 3600e3, async () => {
-    if (!upstreamOk()) return null;
+    if (!upstreamOk(ip)) return null;
     const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&timezone=auto&forecast_days=16` +
-      '&daily=temperature_2m_min,temperature_2m_max,wind_speed_10m_max,precipitation_probability_max,weather_code');
+      '&daily=temperature_2m_min,temperature_2m_max,wind_speed_10m_max,precipitation_probability_max,weather_code', { signal: AbortSignal.timeout(FETCH_MS) });
     if (!r.ok) return null;
     const j = await r.json();
     const d = j.daily || {};
@@ -580,12 +696,12 @@ async function getWeather(lat, lng) {
       wind: d.wind_speed_10m_max[i], rain: d.precipitation_probability_max[i], code: d.weather_code[i] })) };
   });
 }
-async function getClimate(lat, lng, from, to) {
+async function getClimate(lat, lng, from, to, ip = '') {
   const y = (s) => { const d = new Date(s); d.setFullYear(d.getFullYear() - 1); return d.toISOString().slice(0, 10); };
   return cached(`cl:${lat},${lng},${from},${to}`, 7 * 86400e3, async () => {
-    if (!upstreamOk()) return null;
+    if (!upstreamOk(ip)) return null;
     const r = await fetch(`https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lng}&start_date=${y(from)}&end_date=${y(to)}` +
-      '&daily=temperature_2m_min,temperature_2m_max,wind_speed_10m_max,precipitation_sum&timezone=auto');
+      '&daily=temperature_2m_min,temperature_2m_max,wind_speed_10m_max,precipitation_sum&timezone=auto', { signal: AbortSignal.timeout(FETCH_MS) });
     if (!r.ok) return null;
     const d = (await r.json()).daily || {};
     const mn = Math.round(Math.min(...d.temperature_2m_min)), mx = Math.round(Math.max(...d.temperature_2m_max));
@@ -605,8 +721,14 @@ function readJson(req, limit = 4096) {
     let s = '';
     req.on('data', (c) => {
       s += c;
-      if (s.length > limit) req.destroy();
+      if (s.length > limit) {
+        s = '';
+        req.destroy();
+        resolve(null); // слишком большой запрос: обработчик получает null и отвечает 400, а не висит
+      }
     });
+    req.on('error', () => resolve(null));
+    req.on('close', () => resolve(null));
     req.on('end', () => {
       try {
         resolve(JSON.parse(s));
@@ -657,7 +779,7 @@ const http = createServer(async (req, res) => {
     if (typeof b.id !== 'string' || b.id.length > 64) return json(400, { error: 'bad id' });
     // кто звонит — по подписи (старые версии — по id, пока у телефона нет известного ключа); только участник поездки
     const who = authReq(req, b.id);
-    if (!who) return json(401, { error: 'auth' });
+    if (!who) return json(401, { error: 'auth', now: Date.now() });
     if (admin.isBlocked(who.dev)) return json(403, { error: 'blocked' });
     if (!allow(`call:${ip}`, 120) || !allow(`call:${who.dev}`, 60)) return json(429, { error: 'too many requests' });
     if (!inTrip(who.dev, b.t)) return json(403, { error: 'not a member' });
@@ -675,18 +797,19 @@ const http = createServer(async (req, res) => {
       if (u.pathname === '/tz') {
         const date = u.searchParams.get('date') || '';
         if (date && !/^\d{4}-\d\d-\d\d$/.test(date)) return json(400, { error: 'bad date' });
-        const r = await getTz(...c, date);
+        const r = await getTz(...c, date, ip);
         return json(r ? 200 : 502, r || { error: 'no data' });
       }
-      if (u.pathname === '/weather') { const r = await getWeather(...c); return json(r ? 200 : 502, r || { error: 'no data' }); }
+      if (u.pathname === '/weather') { const r = await getWeather(...c, ip); return json(r ? 200 : 502, r || { error: 'no data' }); }
       const from = u.searchParams.get('from') || '', to = u.searchParams.get('to') || '';
       if (!/^\d{4}-\d\d-\d\d$/.test(from) || !/^\d{4}-\d\d-\d\d$/.test(to)) return json(400, { error: 'bad dates' });
       const span = (Date.parse(to) - Date.parse(from)) / 864e5;
       if (!(span >= 0 && span <= 60)) return json(400, { error: 'range: up to 60 days' });
-      const cl = await getClimate(...c, from, to);
+      const cl = await getClimate(...c, from, to, ip);
       return json(cl ? 200 : 502, cl || { error: 'no data' });
     } catch (e) {
-      return json(502, { error: String(e) });
+      console.log('weather:', e?.message || e);
+      return json(502, { error: 'upstream' });
     }
   }
   if (req.method === 'POST' && req.url === '/blob-have') {
@@ -697,7 +820,7 @@ const http = createServer(async (req, res) => {
     // перенос на новый телефон (xfer-): получатель ещё без id — достаточно знать случайное имя
     const xfer = b.ids.length === 1 && typeof b.ids[0] === 'string' && b.ids[0].startsWith('xfer-');
     const who = xfer ? { dev: b.dev } : authReq(req, b.dev);
-    if (!who) return json(401, { error: 'auth' });
+    if (!who) return json(401, { error: 'auth', now: Date.now() });
     if (!xfer && !inTrip(who.dev, b.t)) return json(403, { error: 'not a member' });
     for (const n of b.ids.slice(0, 200)) {
       if (typeof n !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(n)) continue;
@@ -714,22 +837,35 @@ const http = createServer(async (req, res) => {
     if (!b || !HASH_RE.test(b.t) || !Number.isFinite(at) || at <= 0 || at > Date.now() + 864e5) return json(400, { error: 'bad request' });
     // только участник поездки (подписанный запрос); старое время не стирает вложения сразу — не раньше чем через сутки
     const who = authReq(req, b.dev);
-    if (!who || who.kind !== 'signed') return json(401, { error: 'auth' });
+    if (!who || who.kind !== 'signed') return json(401, { error: 'auth', now: Date.now() });
     if (!inTrip(who.dev, b.t)) return json(403, { error: 'not a member' });
     at = Math.max(Math.round(at), Date.now() - AFTER_FINISH + 864e5);
     qb.finished.run(b.t, at);
     return json(200, { ok: true, until: at + AFTER_FINISH });
   }
+  if (req.method === 'POST' && req.url === '/trip-unfinished') {
+    // «Вернуть поездку»: снять завершение — вложения снова живут по обычному сроку (подпись и членство, как у /trip-finished)
+    const b = await readJson(req);
+    if (!b || !HASH_RE.test(b.t)) return json(400, { error: 'bad request' });
+    const who = authReq(req, b.dev);
+    if (!who || who.kind !== 'signed') return json(401, { error: 'auth', now: Date.now() });
+    if (!inTrip(who.dev, b.t)) return json(403, { error: 'not a member' });
+    qb.unfinish.run(b.t);
+    return json(200, { ok: true });
+  }
   if (req.method === 'POST' && req.url === '/call-active') {
     // есть ли кто-то в звонке — чтобы не входить в пустую комнату давно закончившегося звонка
     const b = await readJson(req);
     if (!b || !HASH_RE.test(b.t) || typeof b.room !== 'string' || !/^[A-Za-z0-9-]{1,64}$/.test(b.room)) return json(400, { error: 'bad request' });
+    // каждый запрос идёт в LiveKit Cloud (квота): не чаще 300 в час с адреса и 3000 в час на сервер
+    if (!allow(`active:${ip}`, 300) || !allow('active:all', 3000)) return json(429, { error: 'too many requests' });
     const n = await roomParticipants(`${b.t}-${b.room}`);
     return json(200, { active: n === null ? null : n > 0, participants: n });
   }
   const bm = /^\/blob\/([0-9a-f]{24})\/([A-Za-z0-9._-]{1,80})$/.exec(req.url);
   if (bm && (req.method === 'PUT' || req.method === 'GET' || req.method === 'HEAD')) return blob(req, res, bm[1], bm[2]);
-  const tm = req.method === 'GET' && /^\/tiles\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})\.png$/.exec(req.url);
+  const tm = TILES_ON && req.method === 'GET' && /^\/tiles\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})\.png$/.exec(req.url);
+  if (tm && !allow(`tile:${ip}`, 3000)) return json(429, { error: 'too many requests' });
   if (tm) return tile(res, Number(tm[1]), Number(tm[2]), Number(tm[3]));
   json(404, { error: 'not found' });
 });
@@ -756,7 +892,7 @@ a.b{display:block;text-align:center;padding:15px;border-radius:14px;margin:12px 
 <p class="n">Кнопки «Скачать» тоже копируют ссылку. После установки откройте Roamly — приглашение найдётся в буфере обмена. Если не нашлось, вернитесь на эту страницу и нажмите «Открыть приглашение».</p>
 <p class="n" id="bad" style="display:none;color:#b42318">В ссылке нет кода приглашения — попросите прислать её ещё раз.</p></div>
 <script>
-var d=location.hash.slice(1);var app='roamly://join?d='+d;
+var d=location.hash.slice(1);if(!/^[A-Za-z0-9_-]+$/.test(d))d='';var app='roamly://join?d='+d;
 if(!d){document.getElementById('bad').style.display='block';document.getElementById('open').style.display='none'}
 try{var j=JSON.parse(decodeURIComponent(escape(atob(d.replace(/-/g,'+').replace(/_/g,'/')))));var n=j.t[1],k=j.k||0;
 document.getElementById('t').textContent=(k==2?'Приглашение в группу «':k==1?'Приглашение в чат «':'Приглашение в поездку «')+n+'»';
@@ -781,6 +917,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS blob_owner (trip TEXT, name TEXT, dev TEXT, PRIMARY KEY (trip, name));
   CREATE TABLE IF NOT EXISTS blob_have (trip TEXT, name TEXT, dev TEXT, PRIMARY KEY (trip, name, dev));
   CREATE TABLE IF NOT EXISTS trip_finished (trip TEXT PRIMARY KEY, at INTEGER);
+  CREATE TABLE IF NOT EXISTS xfer_done (trip TEXT, name TEXT, at INTEGER, PRIMARY KEY (trip, name));
 `);
 try { db.exec('ALTER TABLE blob_owner ADD COLUMN need INTEGER'); } catch {}
 const qb = {
@@ -793,6 +930,10 @@ const qb = {
   forgetOwner: db.prepare('DELETE FROM blob_owner WHERE trip = ? AND name = ?'),
   finished: db.prepare('INSERT INTO trip_finished (trip, at) VALUES (?, ?) ON CONFLICT(trip) DO UPDATE SET at = MIN(at, excluded.at)'),
   finishedAt: db.prepare('SELECT at FROM trip_finished WHERE trip = ?'),
+  unfinish: db.prepare('DELETE FROM trip_finished WHERE trip = ?'),
+  xferDone: db.prepare('INSERT OR REPLACE INTO xfer_done (trip, name, at) VALUES (?, ?, ?)'),
+  xferDoneAt: db.prepare('SELECT at FROM xfer_done WHERE trip = ? AND name = ?'),
+  xferClean: db.prepare('DELETE FROM xfer_done WHERE at < ?'),
   dropTrip: db.prepare('DELETE FROM blob_have WHERE trip = ?'),
   dropTripOwner: db.prepare('DELETE FROM blob_owner WHERE trip = ?'),
 };
@@ -804,7 +945,8 @@ async function maybeDropBlob(trip, name) {
   if (!owner) return; // не знаем, кто загрузил (до 0.15) — удалится по сроку
   const members = qb.members.get(trip).n;
   // документ для гида (ТЗ 6.13) — получатель один: удаляем, как только он скачал
-  // перенос на новый телефон (xfer-) — тоже один получатель.
+  // перенос на новый телефон (xfer-) — тоже один получатель, но он должен ЯВНО подтвердить (blob-have после применения копии):
+  // от этого зависит, сотрёт ли старый телефон свои данные.
   // Остальное — когда получили все телефоны беседы: сколько их, говорит загрузивший (x-need, 1.2) — участник,
   // ни разу не бывший на связи, тоже считается. Без x-need (старые версии) — только по сроку.
   if (!name.startsWith('doc-') && !name.startsWith('xfer-') && o.need == null) return;
@@ -814,22 +956,39 @@ async function maybeDropBlob(trip, name) {
     await unlink(`${BLOB_DIR}/${trip}/${name}`).catch(() => {});
     qb.forget.run(trip, name);
     qb.forgetOwner.run(trip, name);
+    if (name.startsWith('xfer-')) qb.xferDone.run(trip, name, Date.now()); // старый телефон спросит HEAD-ом: «забрали и применили?»
   }
 }
 const quotas = new Map(); // ключ → {day, used}
-function quota(key, amount, max) {
+function quotaRow(key) {
   const day = Math.floor(Date.now() / 864e5);
   const q0 = quotas.get(key);
   const qq = q0 && q0.day === day ? q0 : { day, used: 0 };
   quotas.set(key, qq);
-  if (qq.used + amount > max) return false;
-  qq.used += amount;
-  return true;
+  return qq;
 }
+/** Хватит ли суточной квоты (ничего не списывает). */
+const quotaFits = (key, amount, max) => quotaRow(key).used + amount <= max;
+/** Списать из квоты (когда загрузка состоялась). */
+const quotaTake = (key, amount) => { quotaRow(key).used += amount; };
 setInterval(() => {
   const day = Math.floor(Date.now() / 864e5);
   for (const [k, v] of quotas) if (v.day !== day) quotas.delete(k);
 }, 3600e3);
+
+/** Ограничитель размера потока: больше max байт — ошибка (загрузка прерывается, файл удаляется). */
+class LimitStream extends Transform {
+  constructor(max) {
+    super();
+    this.max = max;
+    this.size = 0;
+  }
+  _transform(chunk, _enc, cb) {
+    this.size += chunk.length;
+    if (this.size > this.max) return cb(Object.assign(new Error('too big'), { code: 'TOO_BIG' }));
+    cb(null, chunk);
+  }
+}
 
 async function blob(req, res, trip, id) {
   const dir = `${BLOB_DIR}/${trip}`;
@@ -839,19 +998,15 @@ async function blob(req, res, trip, id) {
       const st = await stat(file);
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': st.size });
       if (req.method === 'HEAD') return res.end();
-      const rs = createReadStream(file);
-      // перенос на новый телефон — одноразово: отдали целиком — удалить
-      if (id.startsWith('xfer-')) res.on('finish', () => unlink(file).catch(() => {}));
-      return rs.pipe(res);
+      // файл переноса (xfer-) не удаляется при отдаче: обрыв сети у нового телефона не должен его терять —
+      // он исчезает, когда новый телефон подтвердит (/blob-have), или через сутки
+      pipeline(createReadStream(file), res, () => {}); // клиент оборвал — поток файла закроется сам
+      return;
     } catch {
-      res.writeHead(404);
+      const done = id.startsWith('xfer-') && qb.xferDoneAt.get(trip, id);
+      res.writeHead(404, done ? { 'x-xfer': 'done' } : {});
       return res.end();
     }
-  }
-  const len = Number(req.headers['content-length'] || 0);
-  if (len > BLOB_MAX) {
-    res.writeHead(413);
-    return res.end();
   }
   const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || '';
   const fail = (code) => {
@@ -859,13 +1014,18 @@ async function blob(req, res, trip, id) {
     res.end();
     req.resume();
   };
+  // размер должен быть известен заранее (квоты считаются по нему); chunked без длины не принимаем
+  if (req.headers['content-length'] == null) return fail(411);
+  const len = Number(req.headers['content-length']);
+  if (!Number.isFinite(len) || len < 0) return fail(400);
+  if (len > BLOB_MAX) return fail(413);
   // кто загружает: подпись (старые версии — x-dev); участник этой поездки (перенос xfer- — любой, имя случайное)
   const who = authReq(req, undefined);
   if (!who) return fail(401);
   if (admin.isBlocked(who.dev)) return fail(403);
   if (!id.startsWith('xfer-') && !inTrip(who.dev, trip)) return fail(403);
-  // квоты: 300 загрузок и 2 ГБ в сутки с телефона, 4 ГБ с адреса
-  if (!quota(`n:${who.dev}`, 1, 300) || !quota(`b:${who.dev}`, len, 2 * 2 ** 30) || !quota(`ip:${ip}`, len, 4 * 2 ** 30)) return fail(429);
+  // квоты: 300 загрузок и 2 ГБ в сутки с телефона, 4 ГБ с адреса (списываются, когда файл принят)
+  if (!quotaFits(`n:${who.dev}`, 1, 300) || !quotaFits(`b:${who.dev}`, len, 2 * 2 ** 30) || !quotaFits(`ip:${ip}`, len, 4 * 2 ** 30)) return fail(429);
   // чужой файл не перезаписывается; свой повтор — «уже есть»
   const prev = qb.ownerOf.get(trip, id);
   try {
@@ -875,40 +1035,40 @@ async function blob(req, res, trip, id) {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end('{"ok":true,"exists":true}');
   } catch {}
+  // место на диске: оставляем запас 1 ГБ
+  try {
+    const fsx = await statfs(DATA);
+    if (fsx.bavail * fsx.bsize < len + 2 ** 30) return fail(507);
+  } catch {}
   await mkdir(dir, { recursive: true });
-  const tmp = `${file}.${Date.now()}.part`;
-  let size = 0;
-  let tooBig = false;
+  const tmp = `${file}.${Date.now()}.${randomBytes(3).toString('hex')}.part`;
   const out = createWriteStream(tmp);
-  req.on('data', (c) => {
-    size += c.length;
-    if (size > BLOB_MAX && !tooBig) {
-      tooBig = true;
-      req.unpipe(out);
-      out.destroy();
-      unlink(tmp).catch(() => {});
-      res.writeHead(413);
-      res.end();
+  const limit = new LimitStream(BLOB_MAX);
+  pipeline(req, limit, out, async (err) => {
+    // обрыв загрузки, превышение размера, ошибка диска: pipeline сам закрыл потоки — остаётся убрать .part и ответить
+    if (err || req.aborted || limit.size !== len) {
+      await unlink(tmp).catch(() => {});
+      if (!res.headersSent && !res.destroyed) {
+        res.writeHead(err?.code === 'TOO_BIG' ? 413 : 400);
+        res.end();
+      }
+      return;
     }
-  });
-  req.pipe(out);
-  out.on('finish', async () => {
-    if (tooBig) return;
     try {
       await rename(tmp, file);
+      quotaTake(`n:${who.dev}`, 1);
+      quotaTake(`b:${who.dev}`, limit.size);
+      quotaTake(`ip:${ip}`, limit.size);
       const need = Number(req.headers['x-need']);
       qb.owner.run(trip, id, who.dev, Number.isFinite(need) && need >= 0 && need < 1000 ? Math.round(need) : null);
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{"ok":true}');
     } catch (e) {
-      res.writeHead(500);
-      res.end();
-    }
-  });
-  out.on('error', () => {
-    if (!res.headersSent) {
-      res.writeHead(500);
-      res.end();
+      await unlink(tmp).catch(() => {});
+      if (!res.headersSent) {
+        res.writeHead(500);
+        res.end();
+      }
     }
   });
 }
@@ -927,15 +1087,24 @@ async function cleanBlobs() {
       }
       let left = 0;
       for (const f of await readdir(dir)) {
-        const st = await stat(`${dir}/${f}`);
+        const st = await stat(`${dir}/${f}`).catch(() => null);
+        if (!st) continue;
         // перенос и документы гида, которые не забрали за сутки / 10 дней, — удалить
-        const ttl = f.startsWith('xfer-') ? 864e5 : f.startsWith('doc-') ? 10 * 864e5 : BLOB_TTL;
-        if (Date.now() - st.mtimeMs > ttl) await unlink(`${dir}/${f}`).catch(() => {});
-        else left++;
+        const ttl = f.endsWith('.part') ? 3600e3 : f.startsWith('xfer-') ? 864e5 : f.startsWith('doc-') ? 10 * 864e5 : BLOB_TTL;
+        if (Date.now() - st.mtimeMs > ttl) {
+          await unlink(`${dir}/${f}`).catch(() => {});
+          if (!f.endsWith('.part')) {
+            qb.forget.run(t, f); // строки о файле, которого больше нет, не копим
+            qb.forgetOwner.run(t, f);
+          }
+        } else left++;
       }
       if (left === 0) await rm(dir, { recursive: true, force: true });
     }
-  } catch {}
+    qb.xferClean.run(Date.now() - 3 * 864e5);
+  } catch (e) {
+    if (e?.code !== 'ENOENT') console.log('cleanBlobs:', e?.message || e);
+  }
 }
 setInterval(cleanBlobs, 3600 * 1000);
 setInterval(() => {
@@ -964,31 +1133,36 @@ async function tile(res, z, x, y) {
   } catch {}
   try {
     const url = TILE_UP.replace('{s}', 'abc'[(x + y) % 3]).replace('{z}', z).replace('{x}', x).replace('{y}', y);
-    const r = await fetch(url, { headers: { 'user-agent': TILE_UA } });
+    const r = await fetch(url, { headers: { 'user-agent': TILE_UA }, signal: AbortSignal.timeout(FETCH_MS) });
     if (!r.ok) throw new Error(`upstream ${r.status}`);
     const buf = Buffer.from(await r.arrayBuffer());
     ok(buf, false);
     if (TILE_CACHE) mkdir(`${TILE_DIR}/${z}/${x}`, { recursive: true }).then(() => writeFile(file, buf)).catch(() => {});
   } catch (e) {
     res.writeHead(502, { 'content-type': 'text/plain' });
-    res.end(String(e.message || e));
+    res.end('upstream error');
   }
 }
 
+const wsErr = (e) => console.log('ws:', e?.message || e);
 const wss = new WebSocketServer({ server: http, path: '/ws', maxPayload: 4 * 1024 * 1024 });
-wss.on('connection', (ws) => {
+wss.on('error', wsErr);
+http.on('error', wsErr);
+wss.on('connection', (ws, req) => {
+  ws.ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || '';
   ws.trips = new Set();
   ws.nonce = randomBytes(18).toString('base64');
-  send(ws, { k: 'nonce', n: ws.nonce });
+  send(ws, { k: 'nonce', n: ws.nonce, t: Date.now() }); // t — время сервера: телефон с неверными часами поправит подпись запросов
   ws.alive = true;
   ws.on('pong', () => (ws.alive = true));
+  ws.on('error', () => {}); // кадр больше maxPayload, обрыв: без обработчика событие error валило бы процесс
   ws.on('message', (raw) => onMessage(ws, raw.toString()));
   ws.on('close', () => {
-    for (const t of ws.trips) rooms.get(t)?.delete(ws);
+    for (const t of ws.trips) leaveRoom(t, ws);
     for (const w of ws.waiters?.values() ?? []) w();
     if (ws.dev && online.get(ws.dev) === ws) {
       online.delete(ws.dev);
-      db.prepare('UPDATE devices SET seen = ? WHERE dev = ?').run(Date.now(), ws.dev);
+      qTouch.run(Date.now(), ws.dev);
     }
   });
 });

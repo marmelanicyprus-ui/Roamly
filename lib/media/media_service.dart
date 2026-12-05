@@ -8,6 +8,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as hash;
@@ -453,14 +454,23 @@ class MediaService extends ChangeNotifier {
     final batch = Map.of(_haveQueue);
     _haveQueue.clear();
     for (final e in batch.entries) {
-      try {
-        await http.post(Uri.https(serverHost, '/blob-have'),
-            headers: {'content-type': 'application/json', ...await ServerAuth.headers('POST', '/blob-have')},
-            body: jsonEncode({'t': e.key, 'dev': repo.deviceId, 'ids': e.value.take(200).toList()}));
-      } catch (_) {
-        (_haveQueue[e.key] ??= {}).addAll(e.value); // нет связи — отправим позже
+      // по 200 за запрос (предел сервера); остаток и неудачные пакеты возвращаются в очередь
+      final all = e.value.toList();
+      for (var i = 0; i < all.length; i += 200) {
+        final part = all.sublist(i, min(i + 200, all.length));
+        try {
+          final r = await http.post(Uri.https(serverHost, '/blob-have'),
+              headers: {'content-type': 'application/json', ...await ServerAuth.headers('POST', '/blob-have')},
+              body: jsonEncode({'t': e.key, 'dev': repo.deviceId, 'ids': part}));
+          // 401/408/429/5xx — повторим позже; остальное (403 «не участник», 400) повторять бессмысленно
+          if (r.statusCode == 200 || (r.statusCode >= 400 && r.statusCode < 500 && ![401, 408, 429].contains(r.statusCode))) continue;
+          (_haveQueue[e.key] ??= {}).addAll(part);
+        } catch (_) {
+          (_haveQueue[e.key] ??= {}).addAll(part); // нет связи — отправим позже
+        }
       }
     }
+    if (_haveQueue.isNotEmpty) _haveTimer = Timer(const Duration(minutes: 2), _flushHave);
   }
 
   @override

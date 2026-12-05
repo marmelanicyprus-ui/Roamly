@@ -89,6 +89,16 @@ chmod +x /opt/caddy/reload.sh
 
 echo "-- запускаю (адрес: https://$DOMAIN)"
 docker compose --env-file compose.env up -d --build
+if [ "${ROAMLY_RESET_ADMIN:-}" = "1" ]; then
+  # файл сброса читается только при старте программы, а `up` не перезапускает контейнер, если образ не изменился:
+  # перезапускаем «почту» явно и ждём, пока она заберёт файл (пароль не должен лежать на диске)
+  docker compose --env-file compose.env up -d --force-recreate --no-deps post
+  for _ in $(seq 1 30); do [ -f data/admin-reset ] || break; sleep 1; done
+  if [ -f data/admin-reset ]; then
+    shred -u data/admin-reset 2>/dev/null || rm -f data/admin-reset
+    echo "!! Сброс пароля админки не сработал: сервер не запустился. Файл с паролем удалён. Смотрите: docker compose logs post"
+  fi
+fi
 sleep 8
 echo
 if curl -fsS "https://$DOMAIN/health"; then

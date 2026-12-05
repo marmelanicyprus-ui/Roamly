@@ -3,13 +3,17 @@
 // Копия — один файл: база (поездки, чаты, расходы, ключ телефона), свои документы и, по галочке, фото и файлы.
 // Шифруется паролем (PBKDF2 → AES-GCM); сохраняется куда скажет человек (Google Диск, Telegram, «Файлы»).
 // Перенос: старый телефон шифрует копию случайным ключом и кладёт на сервер (/blob/<случайный>/xfer-…),
-// новый сканирует QR (адрес + ключ), скачивает — сервер сразу удаляет. После переноса старый телефон
-// стирает свои данные: два телефона с одним ключом сломали бы журнал.
+// новый сканирует QR (адрес + ключ), скачивает, проверяет копию, а ПОСЛЕ применения при запуске подтверждает серверу
+// («получено», blob-have) — только тогда сервер удаляет файл и отвечает старому телефону «забрали». Старый телефон
+// стирает свои данные лишь по этому подтверждению: обрыв сети, истёкший срок, ошибка распаковки — не повод стирать
+// единственную копию (два телефона с одним ключом сломали бы журнал, но потеря данных хуже).
 // Восстановление применяется при следующем запуске (до открытия базы) — см. applyPendingRestore в main.dart.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+
+import 'dart:async';
 
 import 'package:archive/archive.dart';
 import 'package:cryptography/cryptography.dart';
@@ -109,6 +113,7 @@ Future<void> stageRestore(Uint8List data, {String? password, List<int>? rawKey})
 
 /// При запуске, до открытия базы: заменить данные копией, если она ждёт.
 Future<bool> applyPendingRestore() async {
+  _confirmTransferSoon(); // перенос с другого телефона: подтвердить серверу, когда копия применена (повторяется при каждом запуске)
   try {
     final f = File(p.join((await getApplicationSupportDirectory()).path, 'restore_pending.zip'));
     if (!await f.exists()) return false;
@@ -179,17 +184,29 @@ Future<(Transfer, bool)> startTransfer(Repo repo) async {
   return (t, noMedia);
 }
 
-/// Новый телефон скачал копию (сервер её уже удалил)?
-Future<bool> transferTaken(Transfer t) async {
-  try {
-    final r = await http.head(t.uri).timeout(const Duration(seconds: 10));
-    return r.statusCode == 404;
-  } catch (_) {
-    return false;
-  }
+/// Что сервер говорит о копии для переноса (старый телефон спрашивает его HEAD-ом).
+enum TransferState {
+  /// Копия на сервере, новый телефон ещё не подтвердил (или нет связи): ждём.
+  waiting,
+
+  /// Новый телефон скачал, применил копию и подтвердил: данные здесь можно стирать.
+  confirmed,
+
+  /// Копии на сервере нет, а подтверждения не было (прошло больше суток, сбой): ничего не стираем.
+  lost,
 }
 
-/// Новый телефон: скачать, проверить, подготовить восстановление, сказать серверу «получено» (он удалит).
+/// Спросить сервер о переносе. Ошибка сети — не результат: остаёмся в «waiting».
+Future<TransferState> transferState(Transfer t) async {
+  try {
+    final r = await http.head(t.uri).timeout(const Duration(seconds: 10));
+    if (r.statusCode == 404) return r.headers['x-xfer'] == 'done' ? TransferState.confirmed : TransferState.lost;
+  } catch (_) {}
+  return TransferState.waiting;
+}
+
+/// Новый телефон: скачать, проверить, подготовить восстановление. Подтверждение серверу («получено») — позже,
+/// когда копия применена при запуске (см. [applyPendingRestore]), иначе старый телефон стёр бы данные раньше времени.
 Future<void> receiveTransfer(Transfer t) async {
   final r = await http.get(t.uri).timeout(const Duration(minutes: 5));
   if (r.statusCode == 404) throw tr('Копия не найдена: её уже забрали или прошло много времени. Начните перенос заново');
@@ -199,8 +216,34 @@ Future<void> receiveTransfer(Transfer t) async {
     k += '=';
   }
   await stageRestore(r.bodyBytes, rawKey: base64Url.decode(k));
-  await http.post(Uri.https(serverHost, '/blob-have'),
-      headers: {'content-type': 'application/json'}, body: jsonEncode({'t': t.hash, 'dev': 'new-${newId()}', 'ids': [t.name]}));
+  await (await _confirmFile()).writeAsString(jsonEncode({'t': t.hash, 'name': t.name}));
+}
+
+Future<File> _confirmFile() async => File(p.join((await getApplicationSupportDirectory()).path, 'xfer_confirm.json'));
+
+bool _confirmScheduled = false;
+
+/// Через 20 с после запуска: если ждёт подтверждение переноса и копия уже применена — сказать серверу «получено».
+/// Не вышло (нет сети) — файл остаётся, попробуем при следующем запуске.
+void _confirmTransferSoon() {
+  if (_confirmScheduled) return;
+  _confirmScheduled = true;
+  Future.delayed(const Duration(seconds: 20), () async {
+    try {
+      final f = await _confirmFile();
+      if (!await f.exists()) return;
+      final pending = File(p.join((await getApplicationSupportDirectory()).path, 'restore_pending.zip'));
+      if (await pending.exists()) return; // копия ещё не применена
+      final j = (jsonDecode(await f.readAsString()) as Map).cast<String, dynamic>();
+      final r = await http
+          .post(Uri.https(serverHost, '/blob-have'),
+              headers: {'content-type': 'application/json'}, body: jsonEncode({'t': j['t'], 'dev': 'new-${newId()}', 'ids': [j['name']]}))
+          .timeout(const Duration(seconds: 15));
+      if (r.statusCode == 200) await f.delete();
+    } catch (e) {
+      debugPrint('backup: подтверждение переноса: $e');
+    }
+  });
 }
 
 /// Старый телефон после переноса: стереть свои данные (база и файлы). Приложение нужно открыть заново.
