@@ -1680,11 +1680,12 @@ class Repo extends ChangeNotifier {
               if (_changesRights(e.type)) {
                 again = true;
                 scope = null;
-              } else if (scope != null) {
+              } else {
+                // появился или удалён объект: его могли ждать записи, уже просмотренные в этом проходе
                 final c = _createdIds(e);
                 if (c.isNotEmpty) {
                   again = true;
-                  scope = {...scope, ...c};
+                  if (scope != null) scope = {...scope, ...c};
                 }
               }
             }
