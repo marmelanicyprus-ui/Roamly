@@ -287,7 +287,14 @@ class _BookingsScreenState extends State<BookingsScreen> with RepoListener<Booki
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: Text(tr('Брони и билеты'))),
+      appBar: AppBar(title: Text(tr('Брони и билеты')), actions: [
+        if (widget.b.trip.isTrip)
+          IconButton(
+            icon: const Icon(Icons.confirmation_number_outlined),
+            tooltip: tr('Мои билеты'),
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => MyTicketsScreen(b: widget.b))),
+          ),
+      ]),
       floatingActionButton: _done ? null : FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.add), label: Text(tr('Бронь или билет'))),
       body: _list.isEmpty
           ? Center(

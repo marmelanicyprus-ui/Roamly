@@ -11,6 +11,14 @@ import '../screens/trip.dart' show RepoListener;
 import 'common_ui.dart';
 import 'org.dart';
 
+/// Сдаёт ли [m] по сбору [f]: не получатель, не выбывший (с [left] — день выбывания, мс) и не ребёнок,
+/// если с детей не берут.
+bool fundPayer(Fund f, Member m, {int? left, int? now}) {
+  if (m.id == f.to) return false;
+  if (left != null && left <= (now ?? DateTime.now().millisecondsSinceEpoch)) return false;
+  return !m.isChild || (f.perPerson && f.child > 0);
+}
+
 class FundsScreen extends StatefulWidget {
   const FundsScreen({super.key, required this.b});
   final TripBundle b;
@@ -44,20 +52,13 @@ class _FundsScreenState extends State<FundsScreen> with RepoListener<FundsScreen
         _rounds = rounds;
         _sent = sent;
         _leave = leave;
-        _staff = r.privileged(widget.b.me?.id);
+        _staff = amStaff(r, App.read(context).repo);
       });
     }
   }
 
   /// Кто сдаёт: без получателя, без детей (если с них не берут) и без выбывших.
-  List<Member> _payers(Fund f) => widget.b.members
-      .where((m) => m.id != f.to && !_left(m.id) && (!m.isChild || (f.perPerson && f.child > 0)))
-      .toList();
-
-  bool _left(String memberId) {
-    final from = _leave[memberId];
-    return from != null && from <= DateTime.now().millisecondsSinceEpoch;
-  }
+  List<Member> _payers(Fund f) => widget.b.members.where((m) => fundPayer(f, m, left: _leave[m.id])).toList();
 
   /// Участник отметил «перевёл» (свой объект) или старая отметка в подтверждении.
   bool _isSent(String pid) => _sent.contains(pid) || (_pays[pid]?.sent ?? false);
@@ -137,7 +138,7 @@ class _FundsScreenState extends State<FundsScreen> with RepoListener<FundsScreen
         created: DateTime.now(),
         channel: 1,
         text: '💶 Сбор «${f.title}»: ${per ? '${money(cents, cur)} с человека' : '${money(cents, cur)} на всех (${money(f.dueFor(b.me!, payers.length), cur)} с каждого)'}'
-            '${due > 0 ? ', до ${fmtMs(due, time: false)}' : ''}. Сдать: ${b.me!.name}. Меню поездки ⋮ → «Деньги: сборы»',
+            '${due > 0 ? ', до ${fmtMs(due, time: false)}' : ''}. Сдать: ${b.me!.name}. Где отметить: «Важное» → «Разделы поездки» → «Сборы»',
       ),
       at: s.org.devicesOf(b, payers.map((m) => m.id)),
     );
@@ -241,7 +242,7 @@ class _FundsScreenState extends State<FundsScreen> with RepoListener<FundsScreen
     final cs = Theme.of(context).colorScheme;
     final me = b.me;
     return Scaffold(
-      appBar: AppBar(title: Text(tr('Деньги: сборы'))),
+      appBar: AppBar(title: Text(tr('Сборы'))),
       floatingActionButton: _staff ? FloatingActionButton.extended(onPressed: _new, icon: const Icon(Icons.add), label: Text(tr('Сбор'))) : null,
       body: ListView(padding: const EdgeInsets.only(bottom: 90), children: [
         if (_funds.isEmpty) emptyHint(context, _staff ? tr('Объявите сбор: аванс за машину, отель, общая касса. Кто сдал — видно, аванс сам засчитается в расходах.') : tr('Сборов пока нет')),
@@ -427,7 +428,7 @@ Future<void> markLeave(BuildContext context, TripBundle b, String memberId) asyn
                     : money(e.parts[m.walletId] ?? 0, b.trip.currency)),
               ),
             const SizedBox(height: 8),
-            Text(tr('В новых тратах и сборах его уже не будет. Отменить выбывание можно в «Деньги: сборы».'),
+            Text(tr('В новых тратах и сборах его уже не будет. Отменить выбывание можно в разделе «Сборы».'),
                 style: const TextStyle(fontSize: 12)),
           ]),
         ),

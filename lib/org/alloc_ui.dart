@@ -31,7 +31,7 @@ class _AllocListScreenState extends State<AllocListScreen> with RepoListener<All
     if (mounted) {
       setState(() {
         _list = l;
-        _staff = r.privileged(widget.b.me?.id);
+        _staff = amStaff(r, App.read(context).repo);
       });
     }
   }

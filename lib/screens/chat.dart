@@ -94,8 +94,14 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab>, Automatic
   void initState() {
     super.initState();
     // пустое поле — вместо «отправить» кнопка микрофона; «@» — подсказка участников
+    // перерисовка только когда есть что менять: микрофон ↔ «отправить» и подсказка @-упоминаний
+    // (иначе каждая буква пересобирает весь список сообщений)
+    var hadText = false, hadAt = false;
     _text.addListener(() {
-      if (mounted) setState(() {});
+      final has = _text.text.trim().isNotEmpty, at = _text.text.contains('@');
+      if (mounted && (has != hadText || at || hadAt)) setState(() {});
+      hadText = has;
+      hadAt = at;
       _onTyping();
     });
     widget.search?.addListener(_onSearch);
@@ -861,6 +867,11 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab>, Automatic
     }
     final items = rows.reversed.toList();
     _rows = items;
+    if (_keys.length > shown.length + 50) {
+      // ключи сообщений, которых уже нет в чате (удалены, ушли из поиска), больше не копим
+      final ids = {for (final m in shown) m.id};
+      _keys.removeWhere((id, _) => !ids.contains(id));
+    }
     final suggestions = _recording ? <Member>[] : _mentionSuggestions;
     return Container(
       color: dark ? const Color(0xFF0D1412) : const Color(0xFFEEF2F0),

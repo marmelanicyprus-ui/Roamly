@@ -78,6 +78,7 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
         ],
       ),
     );
+    c.dispose();
     if (cents == null || cents <= 0) return;
     final b = widget.b;
     await repo.addTransfer(
@@ -101,7 +102,7 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
     final who = widget.b.me?.name ?? App.read(context).myName;
     await repo.deleteTransfer(widget.b.trip.id, t.id, '↩️ $who отменил(а) возврат ${_wname(t.fromWallet)} → ${_wname(t.toWallet)} ${money(t.cents, _cur())}');
   }
@@ -234,7 +235,7 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
     final kids = myWalletMembers.where((m) => m.isChild).length;
 
     Widget settleTile(Settlement s, {bool mineRow = false}) {
-      final can = _myWallet(s.fromWallet) || _myWallet(s.toWallet);
+      final can = _staff || _myWallet(s.fromWallet) || _myWallet(s.toWallet); // и гид, и помощник — возврат между другими людьми
       final title = !mineRow
           ? '${_wname(s.fromWallet)} → ${_wname(s.toWallet)}'
           : _myWallet(s.fromWallet)
@@ -327,7 +328,7 @@ class _ExpensesTabState extends State<ExpensesTab> with RepoListener<ExpensesTab
                     leading: const Icon(Icons.swap_horiz),
                     title: Text('${_wname(t.fromWallet)} → ${_wname(t.toWallet)}'),
                     subtitle: Text(t.id.startsWith('fp:') || t.id.startsWith('fr:')
-                        ? trf('{0} · сбор — отменяется в «Деньги: сборы»', [DateFormat('d MMM', lang).format(t.created)])
+                        ? trf('{0} · сбор — отменяется в разделе «Сборы»', [DateFormat('d MMM', lang).format(t.created)])
                         : DateFormat('d MMM, HH:mm', lang).format(t.created)),
                     trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                       Text(money(t.cents, cur), style: const TextStyle(fontWeight: FontWeight.w600)),

@@ -477,7 +477,12 @@ class _ShareBodyState extends State<_ShareBody> {
     super.initState();
     _svc = App.read(context).docs;
     _svc!.addListener(_load);
-    _timer = Timer.periodic(const Duration(seconds: 5), (_) => _load()); // связь и ключи меняются без уведомлений
+    _repo = App.read(context).repo;
+    // связь и ключи меняются без уведомлений: редкий опрос, только пока приложение на экране, без наложения запросов
+    _timer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (App.read(context).foreground) _load();
+    });
+    App.read(context).repo.addListener(_load);
     _load();
   }
 
@@ -485,10 +490,33 @@ class _ShareBodyState extends State<_ShareBody> {
   void dispose() {
     _timer?.cancel();
     _svc?.removeListener(_load);
+    _repo?.removeListener(_load);
     super.dispose();
   }
 
+  bool _loading = false, _again = false;
+  Repo? _repo;
+
+  /// Один _load за раз: пришло изменение во время загрузки — после неё ещё раз.
   Future<void> _load() async {
+    if (!mounted) return;
+    if (_loading) {
+      _again = true;
+      return;
+    }
+    _loading = true;
+    try {
+      await _doLoad();
+    } finally {
+      _loading = false;
+      if (_again && mounted) {
+        _again = false;
+        _load();
+      }
+    }
+  }
+
+  Future<void> _doLoad() async {
     if (!mounted) return;
     final s = App.read(context);
     final b = await s.repo.bundle(widget.b.trip.id);
@@ -786,7 +814,11 @@ class _ReceivedState extends State<_Received> {
     super.initState();
     _svc = App.read(context).docs;
     _svc!.addListener(_load);
-    _timer = Timer.periodic(const Duration(seconds: 6), (_) => _load());
+    _repo = App.read(context).repo;
+    _repo!.addListener(_load);
+    _timer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (App.read(context).foreground) _load();
+    });
     _load();
   }
 
@@ -794,10 +826,32 @@ class _ReceivedState extends State<_Received> {
   void dispose() {
     _timer?.cancel();
     _svc?.removeListener(_load);
+    _repo?.removeListener(_load);
     super.dispose();
   }
 
+  bool _loading = false, _again = false;
+  Repo? _repo;
+
   Future<void> _load() async {
+    if (!mounted) return;
+    if (_loading) {
+      _again = true;
+      return;
+    }
+    _loading = true;
+    try {
+      await _doLoad();
+    } finally {
+      _loading = false;
+      if (_again && mounted) {
+        _again = false;
+        _load();
+      }
+    }
+  }
+
+  Future<void> _doLoad() async {
     if (!mounted) return;
     final s = App.read(context);
     final b = await s.repo.bundle(widget.b.trip.id);

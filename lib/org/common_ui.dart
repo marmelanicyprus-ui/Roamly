@@ -8,6 +8,10 @@ import '../data.dart';
 import '../i18n.dart';
 import '../theme.dart';
 
+/// Я гид или помощник? Одна проверка для всех экранов — по телефону, как в слое данных
+/// (`Repo.isPrivileged`): работает и когда у гида нет строки участника с телефоном.
+bool amStaff(Roles r, Repo repo) => r.privilegedDevice(repo.deviceId);
+
 /// Поле со свободным текстом и подсказками (подсказки ничего не ограничивают).
 class HintField extends StatelessWidget {
   const HintField({super.key, required this.controller, required this.label, this.hints = const [], this.hint});

@@ -82,6 +82,66 @@ class LocationService extends ChangeNotifier {
 
   Map<String, MemberPos> positions(String tripId) => _pos[tripId] ?? const {};
 
+  // ---------------- тревога SOS: досылка места, пока тревога активна ----------------
+
+  /// Поездки, где поднята МОЯ тревога и место досылается (не зависит от того, открыт ли экран SOS).
+  final sosActive = ValueNotifier<Set<String>>(<String>{});
+  final Map<String, Timer> _sosTimers = {};
+  final Map<String, Position> _sosSent = {};
+
+  /// Что-то отправилось в журнал — разбудить сервер (задаётся в AppState).
+  void Function()? onSosSent;
+
+  /// Начать (или продолжить) досылку места по моей тревоге в [tripId]. [sent] — место, уже ушедшее в тревоге.
+  void followSos(String tripId, {Position? sent}) {
+    if (sent != null) _sosSent[tripId] = sent;
+    _sosTimers[tripId]?.cancel();
+    sosActive.value = {...sosActive.value, tripId};
+    unawaited(_sosTick(tripId));
+    _sosTimers[tripId] = Timer.periodic(const Duration(seconds: 30), (_) => _sosTick(tripId));
+  }
+
+  void stopSosFollow(String tripId) {
+    _sosTimers.remove(tripId)?.cancel();
+    _sosSent.remove(tripId);
+    if (sosActive.value.contains(tripId)) sosActive.value = {...sosActive.value}..remove(tripId);
+  }
+
+  /// После запуска: своя тревога ещё не снята — продолжить досылку места.
+  Future<void> resumeSos() async {
+    try {
+      for (final x in await repo.activeSos()) {
+        if (x['device'] == repo.deviceId) followSos(x['trip_id'] as String);
+      }
+    } catch (e) {
+      debugPrint('sos resume: $e');
+    }
+  }
+
+  Future<void> _sosTick(String tripId) async {
+    try {
+      final mine = (await repo.activeSos(tripId: tripId)).where((x) => x['device'] == repo.deviceId).firstOrNull;
+      if (mine == null) {
+        stopSosFollow(tripId); // тревогу сняли (здесь или на другом экране)
+        return;
+      }
+      final p = await Geolocator.getCurrentPosition(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high))
+          .timeout(const Duration(seconds: 20));
+      me = p;
+      notifyListeners();
+      final old = _sosSent[tripId];
+      if (old == null || Geolocator.distanceBetween(old.latitude, old.longitude, p.latitude, p.longitude) > 30) {
+        _sosSent[tripId] = p;
+        int? bat;
+        try {
+          bat = await _bat.batteryLevel;
+        } catch (_) {}
+        await repo.updateSosLoc(tripId, mine['id'] as String, lat: p.latitude, lng: p.longitude, acc: p.accuracy, battery: bat);
+        onSosSent?.call();
+      }
+    } catch (_) {}
+  }
+
   // ---------------- видимость ----------------
 
   /// Режим показа места в беседе (ТЗ 6.2): always — всегда, ask — по запросу «Где ты?», off — выключено.
@@ -163,6 +223,7 @@ class LocationService extends ChangeNotifier {
 
   Future<void> start() async {
     if (_sub != null) return;
+    unawaited(resumeSos());
     await _restore();
     try {
       if (!await Geolocator.isLocationServiceEnabled()) return;

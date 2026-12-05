@@ -29,7 +29,7 @@ class _MemosScreenState extends State<MemosScreen> with RepoListener<MemosScreen
     if (mounted) {
       setState(() {
         _list = l;
-        _staff = r.privileged(widget.b.me?.id);
+        _staff = amStaff(r, App.read(context).repo);
         _wx = wx;
       });
     }

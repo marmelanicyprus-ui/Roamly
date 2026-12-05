@@ -45,7 +45,7 @@ class _SignupSectionState extends State<SignupSection> with RepoListener<SignupS
         _su = o == null ? null : Signup.fromJson(o.data);
         _signs = signs;
         _pays = pays;
-        _staff = r.privileged(b.me?.id);
+        _staff = amStaff(r, App.read(context).repo);
         _finished = fin;
       });
     }
@@ -161,8 +161,9 @@ class SignRow extends StatelessWidget {
         if (inPlace && su.price > 0 && !su.guidePays && !s!.paid && !ok && !finished)
           TextButton(
             onPressed: () async {
+              final repo = App.read(context).repo;
               s.paid = true;
-              await App.read(context).repo.putObj(b.trip.id, kSign, Sign.idFor(su.planId, m.id), s.toJson());
+              await repo.putObj(b.trip.id, kSign, Sign.idFor(su.planId, m.id), s.toJson());
             },
             child: Text(tr('Я оплатил')),
           ),
@@ -222,37 +223,42 @@ Future<void> setSign(BuildContext context, TripBundle b, Signup su, Member m, St
 
 Future<Map<String, dynamic>?> _askSignQuestions(BuildContext context, Signup su, Map<String, dynamic> prev, {bool skipRequired = false}) async {
   final c = {for (final f in su.fields) f.id: TextEditingController(text: '${prev[f.id] ?? ''}')};
-  return showDialog<Map<String, dynamic>>(
+  String? err; // ошибка показывается в самом диалоге: снэкбар скрывается за затемнением
+  final r = await showDialog<Map<String, dynamic>>(
     context: context,
-    builder: (ctx) => AlertDialog(
-      title: Text(tr('Вопросы при записи')),
-      content: SingleChildScrollView(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          for (final f in su.fields)
-            TextField(
-              controller: c[f.id],
-              decoration: InputDecoration(
-                labelText: '${f.label}${f.required ? ' *' : ''}',
-                helperText: [if (f.hint.isNotEmpty) f.hint, if (!f.isPublic) tr('видят только гид и помощники')].join(' · ').nullIfEmpty,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setS) => AlertDialog(
+        title: Text(tr('Вопросы при записи')),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            for (final f in su.fields)
+              TextField(
+                controller: c[f.id],
+                decoration: InputDecoration(
+                  labelText: '${f.label}${f.required ? ' *' : ''}',
+                  helperText: [if (f.hint.isNotEmpty) f.hint, if (!f.isPublic) tr('видят только гид и помощники')].join(' · ').nullIfEmpty,
+                ),
               ),
-            ),
-        ]),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
-        FilledButton(
-          onPressed: () {
-            if (!skipRequired && su.fields.any((f) => f.required && c[f.id]!.text.trim().isEmpty)) {
-              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(tr('Ответьте на вопросы со звёздочкой'))));
-              return;
-            }
-            Navigator.pop(ctx, {for (final e in c.entries) if (e.value.text.trim().isNotEmpty) e.key: e.value.text.trim()});
-          },
-          child: Text(tr('Записаться')),
+            if (err != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(err!, style: TextStyle(color: Theme.of(ctx).colorScheme.error))),
+          ]),
         ),
-      ],
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
+          FilledButton(
+            onPressed: () {
+              if (!skipRequired && su.fields.any((f) => f.required && c[f.id]!.text.trim().isEmpty)) {
+                setS(() => err = tr('Ответьте на вопросы со звёздочкой'));
+                return;
+              }
+              Navigator.pop(ctx, {for (final e in c.entries) if (e.value.text.trim().isNotEmpty) e.key: e.value.text.trim()});
+            },
+            child: Text(tr('Записаться')),
+          ),
+        ],
+      ),
     ),
   );
+  return r;
 }
 
 extension on String {

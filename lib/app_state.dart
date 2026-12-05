@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:intl/date_symbol_data_local.dart' show initializeDateFormatting;
 
 import 'calls/call_service.dart';
 import 'data.dart';
@@ -73,7 +74,8 @@ class AppState extends ChangeNotifier {
         isRoaming: () => traffic == TrafficMode.offline, isEconomy: () => economyNow, serverOn: () => server.state == ServerState.online);
     media.nearby = sync;
     docs = DocsService(repo, direct, serverOn: () => server.state == ServerState.online);
-    org = OrgService(repo, direct, serverOn: () => server.state == ServerState.online && traffic != TrafficMode.offline);
+    org = OrgService(repo, direct,
+        serverOn: () => server.state == ServerState.online && traffic != TrafficMode.offline, isEconomy: () => economyNow);
     autoPhotos = AutoPhotos(repo, media);
     sync.onFile = media.accept;
     sync.localFile = repo.mediaPath;
@@ -87,6 +89,14 @@ class AppState extends ChangeNotifier {
       }
     });
     features.addListener(notifyListeners);
+    // ключ телефона потерян — слой данных выдал новый id: один раз объяснить (main.dart показывает окно)
+    var idSeen = repo.deviceId;
+    repo.addListener(() {
+      if (repo.deviceId != idSeen) {
+        idSeen = repo.deviceId;
+        identityChanged.value = true;
+      }
+    });
     // «Где ты?» мне — показать вопрос (main.dart)
     repo.ingestListeners.add((events) async {
       for (final e in events) {
@@ -101,6 +111,7 @@ class AppState extends ChangeNotifier {
     offlineMaps = OfflineMaps(canDownload: () => server.state == ServerState.online && traffic != TrafficMode.offline && !economyNow);
     location.sendNearby = sync.sendLoc;
     location.sendServer = server.sendLoc;
+    location.onSosSent = server.poke;
     server.keepInBackground = () => location.backgroundActive;
     location.onMoved = (lat, lng) => offlineMaps.around(lat, lng);
     sync.onLoc = location.receive;
@@ -108,6 +119,9 @@ class AppState extends ChangeNotifier {
     updater = Updater(isRoaming: () => traffic == TrafficMode.offline || economyNow);
   }
   final Repo repo;
+
+  /// Телефон получил новый id (прежний ключ потерян) — главное окно показывает объяснение один раз.
+  final identityChanged = ValueNotifier<bool>(false);
 
   /// Вложения: фото, видео, кружки, голосовые, файлы.
   late final MediaService media;
@@ -204,6 +218,7 @@ class AppState extends ChangeNotifier {
 
   /// Сменить язык интерфейса (ТЗ 11).
   Future<void> setLang(String code) async {
+    await initializeDateFormatting(code); // формат дат нового языка готов до смены
     setLanguage(code);
     await repo.setSetting('lang', code);
     notifyListeners();

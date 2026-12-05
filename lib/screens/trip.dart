@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:roamly/i18n.dart';
 import 'package:intl/intl.dart';
@@ -23,12 +25,21 @@ import 'plan_tab.dart';
 import '../org/guide_tab.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../org/roles_ui.dart';
+import '../org/common_ui.dart' show amStaff;
 
-/// Подписка экрана на изменения хранилища.
+/// Подписка экрана на изменения хранилища. Журнал меняется на каждое сообщение (пачка из соседей — десятки
+/// записей подряд), поэтому перечитывание — не чаще раза в [reloadDelay] и никогда не два сразу.
 mixin RepoListener<T extends StatefulWidget> on State<T> {
   Repo? _r;
   Repo get repo => _r!;
   Future<void> reload();
+
+  /// Пауза между изменением и перечитыванием.
+  static const reloadDelay = Duration(milliseconds: 200);
+
+  Timer? _reloadTimer;
+  bool _reloading = false;
+  bool _reloadAgain = false;
 
   @override
   void didChangeDependencies() {
@@ -36,14 +47,40 @@ mixin RepoListener<T extends StatefulWidget> on State<T> {
     if (_r == null) {
       _r = App.read(context).repo;
       _r!.addListener(_onChange);
-      reload();
+      _runReload();
     }
   }
 
-  void _onChange() => reload();
+  void _onChange() {
+    _reloadTimer?.cancel();
+    _reloadTimer = Timer(reloadDelay, _runReload);
+  }
+
+  /// Один reload за раз: пришло изменение, пока идёт загрузка, — после неё перечитаем ещё раз.
+  Future<void> _runReload() async {
+    if (!mounted) return;
+    if (_reloading) {
+      _reloadAgain = true;
+      return;
+    }
+    _reloading = true;
+    _reloadAgain = false;
+    try {
+      await reload();
+    } catch (e) {
+      debugPrint('reload ${T.toString()}: $e');
+    } finally {
+      _reloading = false;
+      if (_reloadAgain && mounted) {
+        _reloadAgain = false;
+        _onChange();
+      }
+    }
+  }
 
   @override
   void dispose() {
+    _reloadTimer?.cancel();
     _r?.removeListener(_onChange);
     super.dispose();
   }
@@ -75,7 +112,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
       final unread = await repo.unreadImportant(widget.tripId);
       final muted = await repo.isMuted(widget.tripId);
       final hide = await repo.hideMedia(widget.tripId);
-      final staff = b.trip.isTrip && (await App.read(context).org.roles(widget.tripId)).privileged(b.me?.id);
+      final staff = b.trip.isTrip && amStaff(await App.read(context).org.roles(widget.tripId), repo);
       if (b.trip.isDirect && mounted) {
         final peer = b.members.where((m) => !m.isMe && m.device != null).firstOrNull;
         if (peer != null) App.read(context).server.askSeen([peer.device!]);
@@ -138,8 +175,8 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
         PopupMenuItem(value: 'mute', child: Text(_muted ? tr('Включить звук') : tr('Выключить звук'))),
         if (tab <= 1) PopupMenuItem(value: 'hide', child: Text(_hideMedia ? tr('Показать фото в чате') : tr('Скрыть фото в чате'))),
         PopupMenuItem(value: 'members', child: Text(tr('Участники · написать лично'))),
-        PopupMenuItem(value: 'invite', child: Text(tr('Пригласить: QR или ссылка'))),
-        if (!_staff) PopupMenuItem(value: 'docs', child: Text(tr('Документы'))),
+        if (_staff) PopupMenuItem(value: 'invite', child: Text(tr('Пригласить: QR или ссылка'))),
+        if (!_staff) PopupMenuItem(value: 'docs', child: Text(tr('Документы для гида'))),
         PopupMenuItem(value: 'archive', child: Text(b.trip.archived ? tr('Вернуть из архива') : tr('В архив'))),
         PopupMenuItem(value: 'delete', child: Text(tr('Удалить поездку'))),
       ];
@@ -361,8 +398,8 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
     if (b.trip.isGroup) return _group(b);
     final cs = Theme.of(context).colorScheme;
     final sos = sosColor(context);
+    // вкладка «Гид» появляется и пропадает без пересоздания контроллера: остальные вкладки остаются как были
     return DefaultTabController(
-      key: ValueKey(_staff),
       length: _staff ? 7 : 6,
       initialIndex: widget.channel == 1 ? 0 : 1,
       child: Scaffold(
@@ -375,22 +412,29 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(b.trip.name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis),
                 Text(trf('{0} · {1} участников', [dateRange(b.trip.start, b.trip.end), b.members.length]),
-                    style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
                 SyncBadge(tripId: b.trip.id),
               ]),
             ),
           ]),
           actions: [
             _callButton(b),
-            OutlinedButton(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: sos,
-                side: BorderSide(color: sos, width: 2),
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                minimumSize: const Size(0, 36),
-              ),
-              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SosScreen(tripId: b.trip.id))),
-              child: const Text('SOS', style: TextStyle(fontWeight: FontWeight.w700)),
+            ValueListenableBuilder<Set<String>>(
+              valueListenable: App.read(context).location.sosActive,
+              builder: (_, active, __) {
+                final on = active.contains(b.trip.id); // моя тревога поднята
+                return OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: on ? Colors.white : sos,
+                    backgroundColor: on ? sos : null,
+                    side: BorderSide(color: sos, width: 2),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    minimumSize: const Size(0, 36),
+                  ),
+                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SosScreen(tripId: b.trip.id))),
+                  child: Text(on ? 'SOS!' : 'SOS', style: const TextStyle(fontWeight: FontWeight.w700)),
+                );
+              },
             ),
             Builder(
               builder: (ctx) => PopupMenuButton<String>(
@@ -446,7 +490,7 @@ Future<void> showMembers(BuildContext context, TripBundle b) async {
   final st = App.read(context);
   final invited = await st.repo.invitedMembers(b.trip.id);
   final roles = await st.org.roles(b.trip.id);
-  final staff = roles.privileged(b.me?.id);
+  final staff = amStaff(roles, st.repo);
   final emergency = staff ? await st.org.emergency(b) : const <String, List<(String, String)>>{};
   // гид и помощники — первыми
   others.sort((a, x) => (roles.isGuide(x.id) ? 2 : roles.isAssistant(x.id) ? 1 : 0).compareTo(roles.isGuide(a.id) ? 2 : roles.isAssistant(a.id) ? 1 : 0));
@@ -517,7 +561,7 @@ Future<void> showMembers(BuildContext context, TripBundle b) async {
                   ]),
           ),
         if (others.isEmpty) ListTile(title: Text(tr('Пока вы одни — пригласите остальных по QR'))),
-        if (!b.trip.isDirect)
+        if (!b.trip.isDirect && (staff || !b.trip.isTrip))
           ListTile(
             leading: const Icon(Icons.group_add_outlined),
             title: Text(tr('Добавить из групп и контактов')),

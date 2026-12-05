@@ -767,7 +767,7 @@ class TodoItem {
 // ---------------- служба ----------------
 
 class OrgService extends ChangeNotifier {
-  OrgService(this.repo, this.direct, {required this.serverOn}) {
+  OrgService(this.repo, this.direct, {required this.serverOn, this.isEconomy}) {
     repo.ingestListeners.add(_onIngested);
     Future.delayed(const Duration(seconds: 40), tick);
     _timer = Timer.periodic(const Duration(minutes: 30), (_) => tick());
@@ -775,6 +775,9 @@ class OrgService extends ChangeNotifier {
   final Repo repo;
   final DirectService direct;
   final bool Function() serverOn;
+
+  /// Экономный режим (или платная сеть): фоновая погода не качается; по кнопке в «Памятках» — можно.
+  final bool Function()? isEconomy;
   Timer? _timer;
   final _rolesCache = <String, Roles>{};
 
@@ -822,6 +825,23 @@ class OrgService extends ChangeNotifier {
         await signPays(tripId, planId),
       );
 
+  /// Записи и решения по всем пунктам за один проход: план → (записи, решения гида).
+  Future<Map<String, (List<Sign>, Map<String, SignPay>)>> signsAll(String tripId) async {
+    final signs = <String, List<Sign>>{};
+    for (final o in await repo.objs(tripId, kSign)) {
+      final pid = '${o.data['plan']}';
+      (signs[pid] ??= []).add(Sign.fromJson(o.data));
+    }
+    final pays = <String, Map<String, SignPay>>{};
+    for (final o in await repo.objs(tripId, kSignPay)) {
+      final pid = '${o.data['plan']}';
+      (pays[pid] ??= {})['${o.data['member']}'] = SignPay.fromJson(o.data);
+    }
+    return {
+      for (final id in {...signs.keys, ...pays.keys}) id: (signs[id] ?? <Sign>[], pays[id] ?? <String, SignPay>{}),
+    };
+  }
+
   /// Освободилось место — первый из листа ожидания попадает сам; ему — уведомление.
   /// И наоборот: после синхронизации (мест стало меньше, кто-то записался раньше) — «вы в листе ожидания».
   Future<void> _checkWaitlist(String tripId) async {
@@ -831,9 +851,10 @@ class OrgService extends ChangeNotifier {
       if (me == null) return;
       final mine = {me.id, ...b.members.where((m) => m.isChild && m.walletId == me.walletId).map((m) => m.id)};
       final plan = {for (final i in await repo.plan(tripId)) i.id: i};
+      final signAll = await signsAll(tripId);
       for (final o in await repo.objs(tripId, kSignup)) {
         final su = Signup.fromJson(o.data);
-        final (signs, pays) = await signsOf(tripId, su.planId);
+        final (signs, pays) = signAll[su.planId] ?? (<Sign>[], <String, SignPay>{});
         final (ins, wait) = splitSigns(su, signs, pays: pays);
         for (final id in mine) {
           final key = 'su_state:${su.planId}:$id';
@@ -886,6 +907,15 @@ class OrgService extends ChangeNotifier {
   /// Кто уже ответил на анкету — без расшифровки (быстро, для счётчиков и «Мне сделать»).
   Future<Set<String>> answeredBy(String tripId, String formId) async =>
       {for (final o in await repo.objs(tripId, kAns)) if (o.data['form'] == formId) '${o.data['member']}'};
+
+  /// Кто ответил на какие анкеты — один проход по ответам: анкета → участники.
+  Future<Map<String, Set<String>>> answeredByAll(String tripId) async {
+    final out = <String, Set<String>>{};
+    for (final o in await repo.objs(tripId, kAns)) {
+      (out['${o.data['form']}'] ??= <String>{}).add('${o.data['member']}');
+    }
+    return out;
+  }
 
   /// Зашифровать [priv] для гида и помощников (кроме меня). (запечатано, у кого ещё нет ключа)
   Future<(Map<String, dynamic>, List<String>)> sealForStaff(TripBundle b, Map<String, dynamic> priv) async {
@@ -1018,18 +1048,20 @@ class OrgService extends ChangeNotifier {
     final lead = await leaders(t);
     final out = <TodoItem>[];
     final kids = [me, ...b.members.where((m) => m.isChild && m.walletId == me.walletId)];
+    final answeredAll = await answeredByAll(t);
     for (final f in await forms(t)) {
-      final ans = await answeredBy(t, f.id);
+      final ans = answeredAll[f.id] ?? const <String>{};
       for (final m in kids) {
         if (f.isFor(m.id, lead, staff: staff) && !ans.contains(m.id)) out.add(TodoItem('form', f.id, m.id, f.title, due: f.due));
       }
     }
     final plan = {for (final i in await repo.plan(t)) i.id: i};
+    final signAll = await signsAll(t);
     for (final o in await repo.objs(t, kSignup)) {
       final su = Signup.fromJson(o.data);
       final item = plan[su.planId];
       if (item == null || su.cancelled) continue;
-      final (signs, pays) = await signsOf(t, su.planId);
+      final (signs, pays) = signAll[su.planId] ?? (<Sign>[], <String, SignPay>{});
       final (ins, _) = splitSigns(su, signs, pays: pays);
       final mine = ins.where((x) => x.memberId == me.id).firstOrNull;
       if (mine != null && su.price > 0 && !su.guidePays && !mine.paid && !mine.ok && !(pays[me.id]?.ok ?? false)) {
@@ -1451,6 +1483,7 @@ class OrgService extends ChangeNotifier {
 
   Future<void> refreshWeather(TripBundle b, {bool force = false}) async {
     if (!serverOn()) return;
+    if (!force && (isEconomy?.call() ?? false)) return;
     final old = await weather(b.trip.id);
     final at = (old['at'] as num?)?.toInt() ?? 0;
     if (!force && DateTime.now().millisecondsSinceEpoch - at < 6 * 3600000) return;
@@ -1537,11 +1570,12 @@ class OrgService extends ChangeNotifier {
     final now = DateTime.now().millisecondsSinceEpoch;
     const day = 86400000;
     final plan = {for (final i in await repo.plan(b.trip.id)) i.id: i};
+    final signAll = await signsAll(b.trip.id);
     for (final o in await repo.objs(b.trip.id, kSignup)) {
       final su = Signup.fromJson(o.data);
       final item = plan[su.planId];
       if (item == null || su.closed || su.cancelled) continue;
-      final (signs, pays) = await signsOf(b.trip.id, su.planId);
+      final (signs, pays) = signAll[su.planId] ?? (<Sign>[], <String, SignPay>{});
       if (su.due > now && su.due - now < day && await repo.getSetting('rem_su:${o.id}') == null) {
         final answered = {for (final s in signs) s.memberId};
         final silent = [for (final m in await _addressees(b, staffToo: su.staffToo)) if (!answered.contains(m.id)) m.id];

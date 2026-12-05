@@ -261,7 +261,7 @@ class DocsService extends ChangeNotifier {
       _timer = Timer.periodic(const Duration(minutes: 10), (_) => maintain());
       // очередь: пока есть что досылать — проверяем раз в минуту (связь могла появиться)
       _queueTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-        if (_hasQueue) unawaited(pumpAll());
+        if (_hasQueue && serverOn()) unawaited(pumpAll()); // без связи досылать нечего
       });
       Future.delayed(const Duration(seconds: 30), maintain);
     }
@@ -1112,7 +1112,7 @@ class DocsService extends ChangeNotifier {
         authorId: b.me?.id,
         kind: MsgKind.text,
         text: '📄 Пожалуйста, пришлите документы для поездки${names.isEmpty ? '' : ' — $names'}: '
-            '(меню поездки ⋮ → «Документы»). Их увидят только гид и помощники, только в приложении и только до конца поездки.',
+            '(меню поездки ⋮ → «Документы для гида»). Их увидят только гид и помощники, только в приложении и только до конца поездки.',
         created: DateTime.now(),
         channel: 1,
       ),

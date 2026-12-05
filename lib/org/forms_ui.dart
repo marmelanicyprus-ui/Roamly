@@ -51,7 +51,7 @@ class _FormsScreenState extends State<FormsScreen> with RepoListener<FormsScreen
         _forms = forms;
         _ans = ans;
         _leaders = leaders;
-        _staff = r.privileged(b.me?.id);
+        _staff = amStaff(r, App.read(context).repo);
       });
     }
   }
@@ -88,7 +88,7 @@ class _FormsScreenState extends State<FormsScreen> with RepoListener<FormsScreen
     final mine = _mine;
     return Scaffold(
       appBar: AppBar(title: Text(tr('Анкеты'))),
-      floatingActionButton: _staff ? FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.add), label: Text(tr('Запрос'))) : null,
+      floatingActionButton: _staff ? FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.add), label: Text(tr('Анкета'))) : null,
       body: _forms.isEmpty
           ? emptyHint(context, _staff ? tr('Спросите у участников что угодно: паспортные данные, экстренный контакт, прилёт, права водителя. Ответы — в одной таблице.') : tr('Гид пока ничего не просил заполнить'))
           : ListView(padding: const EdgeInsets.only(bottom: 90), children: [
@@ -393,6 +393,28 @@ class _FieldEditScreenState extends State<FieldEditScreen> {
 
 // ======================= заполнение =======================
 
+/// Что подставить в поле анкеты с подписью [label] из распознанного документа [k] (ключи docFieldsByKey).
+/// Осторожно: «Номер телефона», «Срок оплаты», «Имя контакта» паспортом не заполняются.
+String? passportFieldValue(String label, Map<String, String> k) {
+  final l = label.toLowerCase();
+  bool any(Iterable<String> w) => w.any(l.contains);
+  final isDoc = any(['паспорт', 'passport', 'документ', 'document', 'удостовер']);
+  if (any(['телефон', 'phone', 'брон', 'рейс', 'билет', 'карт', 'ticket', 'flight', 'booking', 'оплат', 'экстрен', 'контакт', 'emergency', 'user', 'отел', 'hotel', 'названи'])) {
+    // служебные слова: не трогаем, кроме явных «дата рождения» и «гражданство»
+    if (l.contains('рожд') || l.contains('birth')) return k['birth'];
+    if (l.contains('граждан') || l.contains('national')) return k['nationality'] ?? k['country'];
+    return null;
+  }
+  if (l.contains('рожд') || l.contains('birth')) return k['birth'];
+  if (l.contains('граждан') || l.contains('national')) return k['nationality'] ?? k['country'];
+  if (l.contains('действ') || l.contains('expir') || (l.contains('срок') && isDoc)) return k['expiry'];
+  if ((l.contains('номер') || l.contains('number') || l.contains('серия')) && isDoc) return k['number'];
+  final full = [k['given'], k['surname']].where((x) => (x ?? '').isNotEmpty).join(' ');
+  if ((l.contains('фамил') || l.contains('surname')) && !(l.contains('имя') || RegExp(r'\bname\b').hasMatch(l))) return k['surname'];
+  if (l.contains('имя') || l.contains('фио') || RegExp(r'\bname\b').hasMatch(l)) return full;
+  return null;
+}
+
 class FormFillScreen extends StatefulWidget {
   const FormFillScreen({super.key, required this.b, required this.form, required this.member});
   final TripBundle b;
@@ -405,10 +427,18 @@ class FormFillScreen extends StatefulWidget {
 class _FormFillScreenState extends State<FormFillScreen> {
   final Map<String, dynamic> _v = {};
   final Map<String, TextEditingController> _c = {};
-  bool _loaded = false, _had = false, _saving = false;
+  bool _loaded = false, _ready = false, _had = false, _saving = false;
   TripTz _tz = const TripTz();
 
   FormDef get f => widget.form;
+
+  @override
+  void dispose() {
+    for (final c in _c.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
 
   @override
   void didChangeDependencies() {
@@ -440,21 +470,11 @@ class _FormFillScreenState extends State<FormFillScreen> {
           );
     if (d == null || !mounted) return;
     final k = docFieldsByKey(d);
-    String? pick(String label) {
-      final l = label.toLowerCase();
-      if (l.contains('рожд') || l.contains('birth')) return k['birth'];
-      if (l.contains('срок') || l.contains('действ') || l.contains('expir')) return k['expiry'];
-      if (l.contains('граждан') || l.contains('national')) return k['nationality'] ?? k['country'];
-      if (l.contains('номер') || l.contains('number')) return k['number'];
-      if (l.contains('фамил') && !l.contains('имя')) return k['surname'];
-      if (l.contains('имя') || l.contains('name')) return [k['given'], k['surname']].where((x) => (x ?? '').isNotEmpty).join(' ');
-      return null;
-    }
-
     var n = 0;
     setState(() {
       for (final x in f.fields) {
-        final v = pick(x.label);
+        if (x.type != FieldType.text && x.type != FieldType.date) continue; // телефон, число и выбор паспортом не заполняем
+        final v = passportFieldValue(x.label, k);
         if (v == null || v.isEmpty) continue;
         if (x.type == FieldType.date) {
           final ms = dmyToMs(v);
@@ -468,6 +488,7 @@ class _FormFillScreenState extends State<FormFillScreen> {
         }
       }
     });
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(n == 0 ? tr('Подходящих полей не нашлось') : trf('Заполнено полей: {0} — проверьте', [n]))));
   }
 
@@ -486,7 +507,12 @@ class _FormFillScreenState extends State<FormFillScreen> {
       if (v != null) _v[x.id] = v;
       if (const {FieldType.text, FieldType.phone, FieldType.number}.contains(x.type)) _c[x.id] = TextEditingController(text: v == null ? '' : '$v');
     }
-    if (mounted) setState(() => _had = prev != null);
+    if (mounted) {
+      setState(() {
+        _had = prev != null;
+        _ready = true;
+      });
+    }
   }
 
   Future<void> _save() async {
@@ -529,10 +555,12 @@ class _FormFillScreenState extends State<FormFillScreen> {
     try {
       if (x.public) {
         final id = await s.media.addFile(b, path, name, mime: path.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg', channel: mediaAlbumOnly);
+        if (!mounted) return;
         setState(() => _v[x.id] = {'name': name, 'media': id, if (docFields != null) 'fields': docFields});
       } else {
         final staff = [for (final id in (await s.org.roles(b.trip.id)).staff) if (!(b.member(id)?.isMe ?? true)) id];
         final up = staff.isEmpty ? <String, Map<String, String>>{} : await s.org.uploadPrivate(b.trip.id, path, staff);
+        if (!mounted) return;
         setState(() => _v[x.id] = {'name': name, 'files': up, if (docFields != null) 'fields': docFields});
       }
     } catch (e) {
@@ -718,7 +746,7 @@ class _FormFillScreenState extends State<FormFillScreen> {
             ),
         ],
       ),
-      body: !_loaded
+      body: !_ready
           ? const Center(child: CircularProgressIndicator())
           : ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 100), children: [
               if (!widget.member.isMe) Text(trf('Заполняете за {0}', [widget.member.name]), style: TextStyle(color: Theme.of(context).colorScheme.primary)),

@@ -59,6 +59,10 @@ class MediaService extends ChangeNotifier {
   final Map<String, double> active = {};
   final Map<String, DateTime> _lastTry = {};
   final Map<String, String> _failed = {}; // "id:part" → причина (для подписи)
+  final Map<String, int> _missing = {}; // "id:part" → сколько раз сервер ответил 404 (файла нет)
+
+  /// Через сколько минут после 404 пробовать сам: 1, 5, 30, 120, 360; после пяти раз — только по «Загрузить».
+  static const _missBackoff = [1, 5, 30, 120, 360];
 
   /// Свои вложения, которые экономный режим пока не отправил (видео, большие файлы): ждут Wi‑Fi или кнопку.
   final Set<String> held = {};
@@ -303,8 +307,10 @@ class MediaService extends ChangeNotifier {
         if (local[m.id]?.containsKey(part) ?? false) continue;
         final key = '${m.id}:$part';
         if (active.containsKey(key)) continue;
+        final miss = _missing[key] ?? 0;
+        if (miss >= _missBackoff.length) continue; // файла на сервере нет — само больше не просим
         final last = _lastTry[key];
-        if (last != null && DateTime.now().difference(last) < const Duration(minutes: 1)) continue;
+        if (last != null && DateTime.now().difference(last) < Duration(minutes: miss == 0 ? 1 : _missBackoff[miss - 1])) continue;
         if ((nearby?.peersFor(m.tripId) ?? 0) > 0 && auto(m, part, Via.nearby)) {
           (wantNearby[m.tripId] ??= []).add(key);
           _lastTry[key] = DateTime.now();
@@ -326,6 +332,7 @@ class MediaService extends ChangeNotifier {
   Future<void> request(Media m, String part) async {
     final key = '${m.id}:$part';
     _failed.remove(key);
+    _missing.remove(key); // ручная попытка — счёт заново
     if ((nearby?.peersFor(m.tripId) ?? 0) > 0) {
       active[key] = -1;
       notifyListeners();
@@ -383,13 +390,15 @@ class MediaService extends ChangeNotifier {
   Future<void> _fetch(Media m, String part) async {
     final key = '${m.id}:$part';
     active[key] = -1;
-    notifyListeners();
+    if ((_missing[key] ?? 0) == 0) notifyListeners(); // повторные попытки после 404 тихие: пузыри не перерисовываем
     try {
       final r = await http.get(_blobUri(m, part));
       if (r.statusCode == 404) {
+        _missing[key] = (_missing[key] ?? 0) + 1;
         _failed[key] = tr('Ещё не загружено отправителем');
         return;
       }
+      _missing.remove(key);
       if (r.statusCode != 200) throw 'сервер ответил ${r.statusCode}';
       TrafficMeter.add(r.bodyBytes.length);
       final k = await _key(m.tripId).extractBytes();
@@ -402,7 +411,7 @@ class MediaService extends ChangeNotifier {
       debugPrint('media: скачивание $key: $e');
     } finally {
       active.remove(key);
-      notifyListeners();
+      if ((_missing[key] ?? 0) <= 1) notifyListeners();
     }
   }
 
@@ -432,6 +441,7 @@ class MediaService extends ChangeNotifier {
       await File(tmpPath).delete();
     } catch (_) {}
     _failed.remove('$mediaId:$part');
+    _missing.remove('$mediaId:$part');
     active.remove('$mediaId:$part');
     await repo.setMediaFile(mediaId, part, dest);
     _have(m.tripId, '$mediaId.$part');

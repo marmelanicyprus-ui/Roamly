@@ -26,13 +26,18 @@ final navigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  for (final l in languages.keys) {
-    await initializeDateFormatting(l);
-  }
   await applyPendingRestore(); // восстановление из копии / перенос с другого телефона
   final repo = await Repo.open();
   final state = AppState(repo);
   await state.load();
+  // форматы дат до первого кадра — только для выбранного языка (и русского: он зашит в системных строках), остальные — после
+  await initializeDateFormatting(lang);
+  if (lang != 'ru') await initializeDateFormatting('ru');
+  unawaited(() async {
+    for (final l in languages.keys) {
+      if (l != lang && l != 'ru') await initializeDateFormatting(l);
+    }
+  }());
   runApp(App(state: state, child: const RoamlyApp()));
 }
 
@@ -62,6 +67,7 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
       s.calls.incoming.addListener(_showIncoming);
       s.calls.incomingSos.addListener(_showSos);
       s.location.asked.addListener(_showAsk);
+      s.identityChanged.addListener(_showIdentity);
       Push.init(onMessage: s.server.poke, onOpen: _openByHash, onCall: _onCallTap, onSos: (t) => _openSos(t.tripId, t.toRow())).then((token) async {
         if (token != null) s.server.setPushToken(token);
         // один раз: разрешить показывать звонок поверх блокировки (Android 14+ открывает настройки, если нельзя)
@@ -145,6 +151,23 @@ class _RoamlyAppState extends State<RoamlyApp> with WidgetsBindingObserver {
       s.direct.ensureIdent().catchError((_) => 0);
       s.updater.check();
     }
+  }
+
+  /// Прежний ключ телефона не нашёлся, создан новый: человек должен понимать, почему так.
+  Future<void> _showIdentity() async {
+    final s = App.read(context);
+    if (!s.identityChanged.value) return;
+    s.identityChanged.value = false;
+    final ctx = navigatorKey.currentContext;
+    if (ctx == null) return;
+    await showDialog<void>(
+      context: ctx,
+      builder: (c) => AlertDialog(
+        title: Text(tr('Телефон получил новый ключ')),
+        content: Text(tr('Прежний ключ этого телефона не нашёлся (например, после переустановки без резервной копии), и Roamly создал новый. Ваши записи сохранены. Если вы были гидом или помощником и права пропали — попросите гида назначить вас заново.')),
+        actions: [FilledButton(onPressed: () => Navigator.pop(c), child: Text(tr('Понятно')))],
+      ),
+    );
   }
 
   /// «Где ты?» от участника: показать место один раз или нет.

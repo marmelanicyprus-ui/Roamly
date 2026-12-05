@@ -95,9 +95,13 @@ class _Page {
 
 /// Гид: разложить билеты брони по людям.
 class TicketsSplitScreen extends StatefulWidget {
-  const TicketsSplitScreen({super.key, required this.b, required this.booking});
+  const TicketsSplitScreen({super.key, required this.b, required this.booking, this.saveOnSend = false});
   final TripBundle b;
   final Booking booking;
+
+  /// Бронь ещё не сохранена («Новые билеты»): в журнал она попадает только после первой удачной рассылки,
+  /// чтобы при выходе без билетов у всех не оставалась пустая бронь.
+  final bool saveOnSend;
   @override
   State<TicketsSplitScreen> createState() => _TicketsSplitScreenState();
 }
@@ -205,6 +209,7 @@ class _TicketsSplitScreenState extends State<TicketsSplitScreen> {
           }
         }
       }
+      if (sent > 0 && widget.saveOnSend) await s.repo.saveBooking(b.trip.id, widget.booking);
       messenger.showSnackBar(SnackBar(
           duration: const Duration(seconds: 6),
           content: Text(fails.isEmpty ? trf('Разослано билетов: {0}. Каждый видит только свой.', [sent]) : trf('Разослано {0}. Не ушло: {1}', [sent, fails.join('; ')]))));
@@ -302,7 +307,7 @@ class _MyTicketsScreenState extends State<MyTicketsScreen> with RepoListener<MyT
       setState(() {
         _list = l;
         _all = all;
-        _staff = r.privileged(widget.b.me?.id);
+        _staff = amStaff(r, App.read(context).repo);
       });
     }
   }

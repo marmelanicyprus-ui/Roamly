@@ -243,10 +243,33 @@ void showAttachSheet(BuildContext context, TripBundle b, {int channel = 0, List<
 
 // ================= пузырь в чате =================
 
+final Map<String, MemoryImage> _thumbs = {};
+
+/// Миниатюра из журнала: base64 разбирается один раз на id, иначе при каждой пересборке — новый Uint8List,
+/// кеш картинок не срабатывает и фото мигает.
+MemoryImage? thumbProvider(Media m) {
+  final t = m.thumb;
+  if (t == null) return null;
+  final key = '${m.id}:${t.length}';
+  var img = _thumbs[key];
+  if (img == null) {
+    try {
+      img = MemoryImage(base64Decode(t));
+    } catch (_) {
+      return null;
+    }
+    if (_thumbs.length > 400) _thumbs.remove(_thumbs.keys.first);
+    _thumbs[key] = img;
+  }
+  return img;
+}
+
 Widget _thumbImage(Media m, {BoxFit fit = BoxFit.cover}) {
   if (m.thumb == null) return Container(color: Colors.black12);
   try {
-    return Image.memory(base64Decode(m.thumb!), fit: fit, gaplessPlayback: true);
+    final img = thumbProvider(m);
+    if (img == null) return Container(color: Colors.black12);
+    return Image(image: img, fit: fit, gaplessPlayback: true);
   } catch (_) {
     return Container(color: Colors.black12);
   }
@@ -324,7 +347,7 @@ class MediaBubble extends StatelessWidget {
           width: 240,
           height: 200,
           child: Stack(fit: StackFit.expand, children: [
-            path != null ? Image.file(File(path), fit: BoxFit.cover, gaplessPlayback: true) : _thumbImage(media),
+            path != null ? Image.file(File(path), fit: BoxFit.cover, cacheWidth: 480, gaplessPlayback: true) : _thumbImage(media),
             if (path == null) Positioned(left: 8, bottom: 8, child: _LoadBadge(media, 'p')),
           ]),
         ),

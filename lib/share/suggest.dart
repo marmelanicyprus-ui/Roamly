@@ -95,13 +95,28 @@ class SuggestionAction extends StatefulWidget {
 
 class _SuggestionActionState extends State<SuggestionAction> {
   bool _staff = false;
+  bool _done = false; // уже добавлено (на этом телефоне): второй раз не предлагаем
+
+  String get _key => 'sugg_done:${widget.b.trip.id}:${widget.refId.hashCode}';
 
   @override
   void initState() {
     super.initState();
-    App.read(context).repo.isPrivileged(widget.b.trip.id).then((v) {
-      if (mounted) setState(() => _staff = v);
+    final repo = App.read(context).repo;
+    repo.isPrivileged(widget.b.trip.id).then((v) async {
+      final done = await repo.getSetting(_key) == '1';
+      if (mounted) {
+        setState(() {
+          _staff = v;
+          _done = done;
+        });
+      }
     });
+  }
+
+  Future<void> _markDone() async {
+    await App.read(context).repo.setSetting(_key, '1');
+    if (mounted) setState(() => _done = true);
   }
 
   @override
@@ -109,15 +124,26 @@ class _SuggestionActionState extends State<SuggestionAction> {
     final sg = parseSuggestion(widget.refId);
     if (sg == null || !_staff) return const SizedBox.shrink();
     final (kind, d) = sg;
+    if (_done) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.check_circle_outline, size: 18, color: Theme.of(context).colorScheme.primary),
+          const SizedBox(width: 6),
+          Text(kind == 'plan' ? tr('Добавлено в план') : tr('Точка сбора поставлена'), style: const TextStyle(fontSize: 13)),
+        ]),
+      );
+    }
     return TextButton.icon(
       style: TextButton.styleFrom(padding: EdgeInsets.zero, visualDensity: VisualDensity.compact),
       icon: Icon(kind == 'plan' ? Icons.event_available : Icons.flag_outlined, size: 18),
       label: Text(kind == 'plan' ? tr('Добавить в план') : tr('Поставить точку сбора')),
-      onPressed: () {
+      onPressed: () async {
         final lat = (d['lat'] as num?)?.toDouble(), lng = (d['lng'] as num?)?.toDouble();
+        final repo = App.read(context).repo;
         if (kind == 'plan') {
           final day = (d['d'] as num?)?.toInt();
-          addPlanDialog(context, widget.b,
+          final added = await addPlanDialog(context, widget.b,
               day: day == null ? null : DateTime.fromMillisecondsSinceEpoch(day),
               title: '${d['t'] ?? ''}',
               hm: d['hm'] as String?,
@@ -125,9 +151,13 @@ class _SuggestionActionState extends State<SuggestionAction> {
               lng: lng,
               note: '${d['n'] ?? ''}',
               link: '${d['l'] ?? ''}');
+          if (added && mounted) await _markDone();
         } else {
-          editMeeting(context, widget.b,
+          await editMeeting(context, widget.b,
               text: '${d['t'] ?? ''}', hm: d['hm'] as String?, at: (d['at'] as num?)?.toInt(), lat: lat, lng: lng);
+          // точка поставлена — в поездке теперь тот же текст
+          final t = (await repo.bundle(widget.b.trip.id)).trip;
+          if (mounted && t.meetingText == '${d['t'] ?? ''}') await _markDone();
         }
       },
     );

@@ -15,6 +15,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app_state.dart';
 import '../data.dart';
 import '../geo/find_screen.dart';
+import '../geo/location_service.dart' show LocationService;
 import '../geo/open_in.dart';
 import '../org/org.dart' show TripTz, planTimeLabels;
 import 'home.dart' show dateRange;
@@ -112,12 +113,16 @@ class _SosScreenState extends State<SosScreen> {
   String? _sosId; // своя тревога поднята
   bool _sending = false;
   TripTz _tz = const TripTz();
-  Timer? _follow;
   Position? _sentPos; // место, которое уже ушло в тревоге
+  LocationService? _loc;
+
+  void _onLoc() {
+    if (mounted && _sosId != null) setState(() {});
+  }
 
   @override
   void dispose() {
-    _follow?.cancel();
+    _loc?.removeListener(_onLoc);
     super.dispose();
   }
 
@@ -126,6 +131,7 @@ class _SosScreenState extends State<SosScreen> {
     super.didChangeDependencies();
     if (_b != null) return;
     final s = App.read(context);
+    _loc = s.location..addListener(_onLoc);
     s.repo.bundle(widget.tripId).then((b) async {
       final plan = await s.repo.plan(widget.tripId);
       // страна выбирается на поездку: своя у каждой (в одной — Греция, в другой — Таиланд)
@@ -185,36 +191,12 @@ class _SosScreenState extends State<SosScreen> {
     _startFollow();
   }
 
-  /// Пока тревога поднята, место досылается всем: нашлось после тревоги (GPS искал) или сдвинулось.
-  void _startFollow() {
-    _follow?.cancel();
-    Future<void> tick() async {
-      final id = _sosId;
-      if (id == null || !mounted) return;
-      try {
-        final p = await Geolocator.getCurrentPosition(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high))
-            .timeout(const Duration(seconds: 20));
-        if (mounted) setState(() => _pos = p);
-        final old = _sentPos;
-        if (old == null || Geolocator.distanceBetween(old.latitude, old.longitude, p.latitude, p.longitude) > 30) {
-          _sentPos = p;
-          int? bat;
-          try {
-            bat = await Battery().batteryLevel;
-          } catch (_) {}
-          await App.read(context).repo.updateSosLoc(widget.tripId, id, lat: p.latitude, lng: p.longitude, acc: p.accuracy, battery: bat);
-          App.read(context).server.poke();
-        }
-      } catch (_) {}
-    }
-
-    tick();
-    _follow = Timer.periodic(const Duration(seconds: 30), (_) => tick());
-  }
+  /// Пока тревога поднята, место досылается всем — это делает LocationService, поэтому и после закрытия экрана.
+  void _startFollow() => App.read(context).location.followSos(widget.tripId, sent: _sentPos);
 
   Future<void> _cancel() async {
     final s = App.read(context);
-    _follow?.cancel();
+    s.location.stopSosFollow(widget.tripId);
     if (_sosId != null) await s.repo.endSos(widget.tripId, _sosId!, _b?.me?.name ?? s.myName);
     if (mounted) Navigator.pop(context);
   }
@@ -223,12 +205,13 @@ class _SosScreenState extends State<SosScreen> {
     final b = _b!;
     final s = App.read(context);
     final pos = s.location.positions(widget.tripId);
+    final cur = (s.location.me != null && (_pos == null || s.location.me!.timestamp.isAfter(_pos!.timestamp))) ? s.location.me : _pos;
     final buf = StringBuffer()
       ..writeln('SOS · Roamly Rest')
       ..writeln(trf('Время: {0}', [DateFormat('d MMMM y, HH:mm', lang).format(DateTime.now())]))
-      ..writeln(_pos == null
+      ..writeln(cur == null
           ? tr('Координаты: неизвестны (нет GPS)')
-          : trf('Координаты: {0}, {1} (±{2} м)\nКарта: https://maps.google.com/?q={3},{4}', [_pos!.latitude.toStringAsFixed(5), _pos!.longitude.toStringAsFixed(5), _pos!.accuracy.round(), _pos!.latitude, _pos!.longitude]))
+          : trf('Координаты: {0}, {1} (±{2} м)\nКарта: https://maps.google.com/?q={3},{4}', [cur.latitude.toStringAsFixed(5), cur.longitude.toStringAsFixed(5), cur.accuracy.round(), cur.latitude, cur.longitude]))
       ..writeln(trf('Заряд телефона: {0}', [_battery == null ? '—' : '$_battery%']))
       ..writeln(trf('Поездка: {0} ({1}), {2}', [b.trip.name, b.trip.type.label, dateRange(b.trip.start, b.trip.end)]))
       ..writeln(trf('Группа: {0} взрослых, {1} детей', [b.adults, b.children]));

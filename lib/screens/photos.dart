@@ -158,7 +158,7 @@ class _PhotosTabState extends State<PhotosTab> with RepoListener<PhotosTab> {
     if (path != null) {
       img = Image.file(File(path), fit: BoxFit.cover, cacheWidth: 400, gaplessPlayback: true);
     } else if (m.thumb != null) {
-      img = Image.memory(base64Decode(m.thumb!), fit: BoxFit.cover, gaplessPlayback: true);
+      img = Image(image: thumbProvider(m) ?? MemoryImage(base64Decode(m.thumb!)), fit: BoxFit.cover, gaplessPlayback: true);
     } else {
       img = Container(color: Colors.black12);
     }

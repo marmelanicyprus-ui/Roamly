@@ -49,6 +49,8 @@ class _GuideTabState extends State<GuideTab> with RepoListener<GuideTab> {
   int _memos = 0, _funds = 0, _forms = 0, _allocs = 0;
   Timer? _debounce;
   bool _busy = false;
+  bool _again = false; // пока грузили, пришли новые записи — перечитать ещё раз
+  Set<String> _staffIds = {};
 
   TripBundle get b => widget.b;
 
@@ -65,8 +67,13 @@ class _GuideTabState extends State<GuideTab> with RepoListener<GuideTab> {
   }
 
   Future<void> _load() async {
-    if (!mounted || _busy) return;
+    if (!mounted) return;
+    if (_busy) {
+      _again = true;
+      return;
+    }
     _busy = true;
+    _again = false;
     try {
       final s = App.read(context);
       final org = s.org;
@@ -76,7 +83,7 @@ class _GuideTabState extends State<GuideTab> with RepoListener<GuideTab> {
       final staff = await org.staffIds(t);
       final leaders = await org.leaders(t);
       final forms = await org.forms(t);
-      final answered = {for (final f in forms) f.id: await org.answeredBy(t, f.id)};
+      final answered = await org.answeredByAll(t);
       final received = await s.docs.receivedBy(t);
       final allocs = await org.allocs(t);
       final funds = [for (final o in await repo.objs(t, kFund)) Fund.fromObj(o)].where((f) => !f.closed).toList();
@@ -87,12 +94,12 @@ class _GuideTabState extends State<GuideTab> with RepoListener<GuideTab> {
         for (final f in forms) {
           if (f.isFor(m.id, leaders, staff: staff)) {
             all++;
-            if (answered[f.id]!.contains(m.id)) done++;
+            if ((answered[f.id] ?? const <String>{}).contains(m.id)) done++;
           }
         }
         var left = 0;
         for (final f in funds) {
-          if (f.to == m.id || staff.contains(m.id) && m.id == f.to) continue;
+          if (!fundPayer(f, m, left: gone[m.id])) continue;
           final p = fpays['${f.id}:${m.id}'];
           if (!(p?.ok ?? false) && !(p?.sent ?? false)) left++;
         }
@@ -107,11 +114,12 @@ class _GuideTabState extends State<GuideTab> with RepoListener<GuideTab> {
       }
       final plan = await repo.plan(t);
       final acts = <(PlanItem, int, int)>[];
+      final signAll = await org.signsAll(t);
       for (final o in await repo.objs(t, kSignup)) {
         final su = Signup.fromJson(o.data);
         final item = plan.where((i) => i.id == su.planId).firstOrNull;
         if (item == null) continue;
-        final (signs, pays) = await org.signsOf(t, su.planId);
+        final (signs, pays) = signAll[su.planId] ?? (<Sign>[], <String, SignPay>{});
         final (ins, wait) = splitSigns(su, signs, pays: pays);
         acts.add((item, ins.length, wait.length));
       }
@@ -137,9 +145,14 @@ class _GuideTabState extends State<GuideTab> with RepoListener<GuideTab> {
         _funds = funds.length;
         _forms = forms.length;
         _allocs = allocs.length;
+        _staffIds = staff.toSet();
       });
     } finally {
       _busy = false;
+      if (_again && mounted) {
+        _again = false;
+        unawaited(_load());
+      }
     }
   }
 
@@ -208,15 +221,16 @@ class _GuideTabState extends State<GuideTab> with RepoListener<GuideTab> {
     );
     if (pick == null || !mounted) return;
     var booking = pick is Booking ? pick : null;
+    var isNew = false;
     if (pick == 'new') {
       if (!App.read(context).features.check(context, 'org.tickets')) return;
       final name = await askText(context, tr('Что за билеты'), hint: tr('Рейс Лиссабон — Порту, паром, экскурсия…'));
       if (name == null || name.trim().isEmpty || !mounted) return;
       // бронь без файла: общий PDF с билетами всех не рассылается, каждому уходит только его страница
       booking = Booking(id: newId(), tripId: b.trip.id, kind: BookingKind.event, title: name.trim(), authorId: b.me?.id);
-      await repo.saveBooking(b.trip.id, booking);
+      isNew = true; // сохранится после первой удачной рассылки, а не сразу
     }
-    if (booking != null && mounted) _go(TicketsSplitScreen(b: b, booking: booking));
+    if (booking != null && mounted) _go(TicketsSplitScreen(b: b, booking: booking, saveOnSend: isNew));
   }
 
   Future<void> _roleSheet() async {
@@ -233,7 +247,7 @@ class _GuideTabState extends State<GuideTab> with RepoListener<GuideTab> {
     final cs = Theme.of(context).colorScheme;
     final r = _roles;
     if (r == null) return const Center(child: CircularProgressIndicator());
-    if (!r.privileged(b.me?.id)) return emptyHint(context, tr('Вкладка для гида и помощников'));
+    if (!amStaff(r, repo)) return emptyHint(context, tr('Вкладка для гида и помощников'));
     final people = [...b.members.where((m) => !m.isMe)]..sort((a, x) => (r.isGuide(x.id) ? 2 : r.isAssistant(x.id) ? 1 : 0).compareTo(r.isGuide(a.id) ? 2 : r.isAssistant(a.id) ? 1 : 0));
     Widget tile(IconData icon, String title, String sub, VoidCallback onTap, {Widget? trailing}) =>
         ListTile(leading: Icon(icon), title: Text(title), subtitle: sub.isEmpty ? null : Text(sub), trailing: trailing ?? const Icon(Icons.chevron_right), onTap: onTap);
@@ -241,7 +255,7 @@ class _GuideTabState extends State<GuideTab> with RepoListener<GuideTab> {
       sectionTitle(context, tr('Люди')),
       if (people.isEmpty) emptyHint(context, tr('Пока вы одни — пригласите остальных')),
       for (final m in people) _personRow(m, r, cs),
-      sectionTitle(context, tr('Запросы')),
+      sectionTitle(context, tr('Анкеты и документы')),
       tile(Icons.assignment_outlined, tr('Анкеты'), _forms == 0 ? tr('Спросить у участников что угодно') : trf('Запросов: {0}', [_forms]), () => _go(FormsScreen(b: b))),
       tile(Icons.flight_land, tr('Прибытие и отъезд'), tr('Кто когда прилетает — таблица и трансферы'), () => _go(ArrivalsScreen(b: b))),
       tile(Icons.folder_shared_outlined, tr('Документы для гида'), tr('Что прислали участники — только вы и помощники'), () => _go(GuideDocsScreen(b: b)), trailing: IconButton(icon: const Icon(Icons.campaign_outlined), tooltip: tr('Попросить документы у тех, кто не прислал'), onPressed: _askDocs)),
@@ -304,7 +318,7 @@ class _GuideTabState extends State<GuideTab> with RepoListener<GuideTab> {
     } else if (m.device == null && !m.isChild) {
       add(tr('без приложения'), warn: true);
     } else {
-      if (!m.isChild) add(s.docs > 0 ? trf('📄 {0}', [s.docs]) : tr('📄 нет'), warn: s.docs == 0);
+      if (!m.isChild && (s.docs > 0 || !_staffIds.contains(m.id))) add(s.docs > 0 ? trf('📄 {0}', [s.docs]) : tr('📄 нет'), warn: s.docs == 0);
       if (s.formsAll > 0) add(trf('📝 {0}/{1}', [s.formsDone, s.formsAll]), warn: s.formsDone < s.formsAll);
       if (s.allocated != null) add(s.allocated! ? tr('🚗 есть') : tr('🚗 нет'), warn: !s.allocated!);
       if (s.fundsLeft > 0) add(trf('💶 не сдал: {0}', [s.fundsLeft]), warn: true);
