@@ -1,7 +1,0 @@
-{$DOMAIN} {
-    encode gzip
-    reverse_proxy post:8080
-}
-
-# Сайты других проектов на этом сервере (docs/server-shared.md)
-import /etc/caddy/sites/*.caddy

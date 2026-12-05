@@ -1,4 +1,7 @@
 # Roamly Rest — «почта» + Caddy (HTTPS-сертификат получает сам).
+# DOMAIN берётся из .env (его пишет install.sh) — поэтому работает и обычный `docker compose up -d` в этой папке.
+# Имя проекта закреплено: от него зависит имя тома с сертификатами (server_caddy_data). Не менять без переноса тома.
+name: server
 services:
   post:
     build: .
@@ -18,10 +21,14 @@ services:
     networks: [default, web]
     ports: ["80:80", "443:443"]
     environment:
-      DOMAIN: ${DOMAIN}
+      DOMAIN: ${DOMAIN:-api.roamly.rest}
+    # start.sh проверяет конфигурацию и отключает чужие файлы с ошибкой (*.caddy.broken), потом запускает Caddy
+    command: ["sh", "/etc/caddy/start.sh"]
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - /opt/caddy/sites:/etc/caddy/sites:ro
+      # папка целиком, а не один файл: после `git reset` файл создаётся заново, и контейнер, смонтировавший
+      # прежний файл, правок бы не увидел
+      - ./caddy:/etc/caddy
+      - /opt/caddy/sites:/etc/caddy/sites
       - caddy_data:/data
     depends_on: [post]
 networks:

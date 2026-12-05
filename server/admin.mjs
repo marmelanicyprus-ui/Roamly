@@ -8,7 +8,7 @@
 // Вход: логин + пароль. Код из приложения-аутентификатора (TOTP) — только у тех, кому он выдан (сотрудники);
 // у владельца после сброса кода нет [упрощено 02.12.2026 по просьбе владельца].
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { readFileSync, writeFileSync, existsSync, unlinkSync, statSync, readdirSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, unlinkSync, statSync, statfsSync, readdirSync, mkdirSync } from 'node:fs';
 
 /** Функции приложения: ключ → название. Приложение присылает свои ключи само, новые появляются здесь бесплатными. */
 const KNOWN = {
@@ -124,6 +124,7 @@ export function setupAdmin({ db, DATA, online, kick, health }) {
     CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, dev TEXT, trip TEXT, reason TEXT, text TEXT,
       author TEXT, author_dev TEXT, status TEXT DEFAULT 'new', handled_by TEXT, handled_ts INTEGER);
     CREATE INDEX IF NOT EXISTS events_dev ON events (dev);
+    CREATE TABLE IF NOT EXISTS staff_ips (login TEXT, ip TEXT, ts INTEGER, PRIMARY KEY (login, ip));
   `);
   const addFeature = db.prepare('INSERT OR IGNORE INTO features (key, title, ts) VALUES (?, ?, ?)');
   for (const [k, t] of Object.entries(KNOWN)) addFeature.run(k, t, Date.now());
@@ -168,7 +169,18 @@ export function setupAdmin({ db, DATA, online, kick, health }) {
     try {
       mkdirSync(BACKUP_DIR, { recursive: true });
       const name = `post-${new Date().toISOString().slice(0, 10)}.db`;
-      if (!existsSync(`${BACKUP_DIR}/${name}`)) db.exec(`VACUUM INTO '${BACKUP_DIR}/${name}'`);
+      if (!existsSync(`${BACKUP_DIR}/${name}`)) {
+        // копия лежит на том же диске: если места меньше, чем две базы + 500 МБ, сначала убираем старые копии (оставляя две),
+        // а не хватает и так — копию пропускаем (полный диск остановил бы сервер целиком)
+        const size = statSync(`${DATA}/post.db`).size;
+        const free = () => { const f = statfsSync(DATA); return f.bavail * f.bsize; };
+        for (const f of backups().slice(2).reverse()) {
+          if (free() >= size * 2 + 500 * 2 ** 20) break;
+          unlinkSync(`${BACKUP_DIR}/${f}`);
+        }
+        if (free() >= size * 2 + 500 * 2 ** 20) db.exec(`VACUUM INTO '${BACKUP_DIR}/${name}'`);
+        else console.log('!! backup: мало места на диске — резервная копия базы пропущена');
+      }
       for (const f of backups().slice(7)) unlinkSync(`${BACKUP_DIR}/${f}`); // храним 7 дней
     } catch (e) {
       console.log('backup:', e.message);
@@ -355,12 +367,13 @@ ${rows.map((r) => `<tr><td>${esc(r.title)}</td><td><code>${esc(r.key)}</code></t
     return `<div class="card"><form method="get" action="/admin/users"><input type="text" name="q" value="${esc(term)}" placeholder="ID телефона (в приложении: меню → Мой ID)" size="44"> <button>Найти</button></form>
 <p class="mut">Аккаунтов в Roamly нет: пользователь — это телефон (его ключ). Имён и переписки сервер не знает.</p></div>
 <div class="card"><table><tr><th>Телефон</th><th>Был</th><th>Версия</th><th>Чатов</th><th>Push</th><th>Тариф</th><th></th></tr>
-${rows.map((r) => `<tr><td><code>${esc(r.dev)}</code>${online.has(r.dev) ? ' <span class="ok">● на связи</span>' : ''}${r.blocked ? ' <span class="err">заблокирован</span>' : ''}</td>
+${rows.map((r) => `<tr><td><code>${esc(r.dev)}</code>${online.has(r.dev) ? ' <span class="ok">● на связи</span>' : ''}${r.blocked ? ' <span class="err">заблокирован</span>' : ''}${r.pk_conf ? `<br><span class="err" title="К серверу приходят с этим ID, но с другим ключом или без ключа. Если пользователь жалуется «Сервер не принял ключ» — нажмите «Сбросить ключ».">другой ключ: ${r.pk_conf} раз, последний ${fmt(r.pk_conf_ts)}</span>` : ''}</td>
 <td>${fmt(r.seen)}</td><td>${esc(r.ver || '—')}</td><td>${trips.get(r.dev).n}</td><td>${r.token ? 'да' : '—'}</td><td>${r.premium ? '<b class="ok">Premium</b>' : 'Free'}</td>
 <td style="white-space:nowrap"><form class="inl" method="post" action="/admin/users"><input type="hidden" name="dev" value="${esc(r.dev)}">
 <button name="a" value="${r.premium ? 'free' : 'premium'}" class="ghost">${r.premium ? 'Сделать Free' : 'Дать Premium'}</button>
 <button name="a" value="${r.blocked ? 'unblock' : 'block'}" class="${r.blocked ? 'ghost' : 'bad'}">${r.blocked ? 'Разблокировать' : 'Блокировать'}</button>
 <button name="a" value="export" class="ghost">Выгрузить</button>
+${r.pk ? '<button name="a" value="resetkey" class="ghost" title="Забыть ключ, закреплённый за этим ID: телефон войдёт заново со своим ключом. Нужно, если у пользователя «Сервер не принял ключ этого телефона».">Сбросить ключ</button>' : ''}
 <button name="a" value="delete" class="bad" title="Удалить всё, что сервер хранит об этом телефоне">Удалить данные</button></form></td></tr>`).join('') || '<tr><td class="mut">никого</td></tr>'}
 </table></div>`;
   }
@@ -439,13 +452,16 @@ ${err ? `<p class="err">${esc(err)}</p>` : ''}<p><input type="text" name="login"
       if (req.method !== 'POST') return loginPage(res), true;
       const b = await readForm(req);
       const login = String(b.login || '').trim().toLowerCase().slice(0, 32);
-      // перебор: и с одного адреса (5 попыток), и по одному логину с любых адресов (10 попыток)
+      // перебор: с одного адреса — 5 попыток; по одному логину с любых адресов — 10 попыток, но этот общий счётчик
+      // не закрывает вход с адреса, с которого этот сотрудник уже входил (иначе посторонний, ошибаясь в чужом логине,
+      // по кругу запирал бы вход владельцу)
       const fi = failed(`ip:${ip}`), fl = failed(`login:${login}`);
-      if ((fi && fi.n >= 5) || (fl && fl.n >= 10)) return loginPage(res, 'Слишком много попыток, попробуйте позже'), true;
+      const knownIp = Boolean(db.prepare('SELECT 1 FROM staff_ips WHERE login = ? AND ip = ?').get(login, ip));
+      if ((fi && fi.n >= 5) || (fl && fl.n >= 10 && !knownIp)) return loginPage(res, 'Слишком много попыток, попробуйте позже'), true;
       const st = db.prepare('SELECT * FROM staff WHERE login = ?').get(login);
       if (!st || !passOk(b.pass, st.pass) || (st.totp && !totpOk(st.totp, b.code))) {
         addFail(`ip:${ip}`, 5);
-        if (st) addFail(`login:${login}`, 10);
+        if (st && !knownIp) addFail(`login:${login}`, 10); // со «своего» адреса хватает счётчика адреса
         // в журнал — только существующий логин (ввод атакующего не пишется) и не чаще раза в минуту с адреса
         const lastLog = failed(`log:${ip}`);
         if (!lastLog) {
@@ -456,6 +472,9 @@ ${err ? `<p class="err">${esc(err)}</p>` : ''}<p><input type="text" name="login"
       }
       fails.delete(`ip:${ip}`);
       fails.delete(`login:${login}`);
+      // адрес успешного входа — «свой» для этого логина (помним 20 последних, полгода)
+      db.prepare('INSERT OR REPLACE INTO staff_ips (login, ip, ts) VALUES (?, ?, ?)').run(st.login, ip.slice(0, 64), Date.now());
+      db.prepare('DELETE FROM staff_ips WHERE login = ? AND (ts < ? OR ip NOT IN (SELECT ip FROM staff_ips WHERE login = ? ORDER BY ts DESC LIMIT 20))').run(st.login, Date.now() - 180 * 864e5, st.login);
       const token = randomBytes(24).toString('base64url');
       db.prepare('INSERT INTO sessions (token, login, exp) VALUES (?, ?, ?)').run(token, st.login, Date.now() + 12 * 3600e3);
       db.prepare('DELETE FROM sessions WHERE exp < ?').run(Date.now());
@@ -533,15 +552,19 @@ ${err ? `<p class="err">${esc(err)}</p>` : ''}<p><input type="text" name="login"
             db.prepare('INSERT INTO devices (dev, seen, blocked) VALUES (?, ?, ?) ON CONFLICT(dev) DO UPDATE SET blocked = excluded.blocked').run(dev, Date.now(), b.a === 'block' ? 1 : 0);
             if (b.a === 'block') kick(dev);
           }
+          if (b.a === 'resetkey') {
+            // закреплённый ключ забывается: кто первым войдёт с этим ID — того ключ и закрепится заново
+            db.prepare('UPDATE devices SET pk = NULL, pk_ts = NULL, pk_conf = 0, pk_conf_ts = NULL WHERE dev = ?').run(dev);
+          }
           if (b.a === 'delete') {
             kick(dev);
             // записи — только свои (own = 1, с 1.2): пересланные этим телефоном записи других людей остаются
             for (const t of ['events WHERE dev = ? AND own = 1', 'device_trips WHERE dev = ?', 'mutes WHERE dev = ?']) db.prepare(`DELETE FROM ${t}`).run(dev);
             // блокировка переживает удаление данных; закреплённый ключ и push-токен сбрасываются (телефон сможет войти заново с новым ключом)
-            if (db.prepare('SELECT blocked FROM devices WHERE dev = ?').get(dev)?.blocked) db.prepare('UPDATE devices SET pk = NULL, token = NULL, premium = 0 WHERE dev = ?').run(dev);
+            if (db.prepare('SELECT blocked FROM devices WHERE dev = ?').get(dev)?.blocked) db.prepare('UPDATE devices SET pk = NULL, pk_ts = NULL, pk_conf = 0, pk_conf_ts = NULL, token = NULL, premium = 0 WHERE dev = ?').run(dev);
             else db.prepare('DELETE FROM devices WHERE dev = ?').run(dev);
           }
-          log(s.login, { premium: 'дать Premium', free: 'сделать Free', block: 'блокировка', unblock: 'разблокировка', delete: 'удаление данных' }[b.a] ?? b.a, dev);
+          log(s.login, { premium: 'дать Premium', free: 'сделать Free', block: 'блокировка', unblock: 'разблокировка', delete: 'удаление данных', resetkey: 'сброс ключа' }[b.a] ?? b.a, dev);
           return redirect(res, `/admin/users?q=${encodeURIComponent(dev)}`), true;
         }
         page(res, 'Пользователи', s, usersPage(url.searchParams.get('q')));

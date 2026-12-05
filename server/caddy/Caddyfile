@@ -1,0 +1,11 @@
+# Общий Caddy сервера. Папка server/caddy целиком смонтирована в контейнер как /etc/caddy,
+# поэтому правка этого файла доходит до контейнера после обновления (install.sh сам делает reload).
+# DOMAIN задаёт install.sh (в .env): «<ip>.sslip.io, api.roamly.rest». Пусто — остаётся основной адрес.
+{$DOMAIN:api.roamly.rest} {
+    encode gzip
+    reverse_proxy post:8080
+}
+
+# Сайты других проектов на этом сервере (docs/server-shared.md).
+# Файл с ошибкой при запуске Caddy отключается сам: переименовывается в *.caddy.broken (см. start.sh).
+import /etc/caddy/sites/*.caddy

@@ -15,12 +15,15 @@
 //   → {k:"push", token}                       push-токен FCM этого телефона
 //   → {k:"state", fg}                         приложение на экране (true) или свёрнуто (false): свёрнутым шлём push
 //   ← {k:"blocked"}                           телефон заблокирован в админке
+//   ← {k:"sublater", s}                       подписка принята не целиком (лимит): повторить sub через s секунд
 // HTTP:
 //   GET  /health
 //   POST /call-token {t, room, id, name}  →  {url, token}   пропуск в звонок LiveKit
 //   POST /call-active {t, room}           →  {active}       есть ли кто-то в звонке
 //   POST /blob-have {t, dev, ids}          вложения получены (когда у всех — удаляются)
 //   POST /trip-finished {t, at}            поездка завершена (вложения живут ещё 8 дней)
+//   POST /trip-unfinished {t, at?}         «вернуть поездку»: завершения не позже at больше не считаются
+//   POST /blob-check {t, n, size}          можно ли загрузить вложение (квоты, место, членство) — без передачи файла
 //   GET  /rates                            курсы валют ЕЦБ (кеш 12 ч)
 //   GET  /tz?lat&lng[&date=YYYY-MM-DD]     часовой пояс места {tz, off} (смещение — на эту дату, с летним временем)
 //   GET  /weather?lat&lng                  прогноз по дням (open-meteo, кеш 3 ч)
@@ -100,11 +103,24 @@ function edOk(pkB64, msg, sigB64) {
     return false;
   }
 }
+try { db.exec('ALTER TABLE devices ADD COLUMN pk_ts INTEGER'); } catch {}
+try { db.exec('ALTER TABLE devices ADD COLUMN pk_conf INTEGER DEFAULT 0'); } catch {}
+try { db.exec('ALTER TABLE devices ADD COLUMN pk_conf_ts INTEGER'); } catch {}
 const qPk = db.prepare('SELECT pk FROM devices WHERE dev = ?');
-const qSetPk = db.prepare('INSERT INTO devices (dev, seen, pk) VALUES (?, ?, ?) ON CONFLICT(dev) DO UPDATE SET pk = COALESCE(devices.pk, excluded.pk)');
+const qSetPk = db.prepare('INSERT INTO devices (dev, seen, pk, pk_ts) VALUES (?, ?, ?, ?) ON CONFLICT(dev) DO UPDATE SET pk_ts = CASE WHEN devices.pk IS NULL THEN excluded.pk_ts ELSE devices.pk_ts END, pk = COALESCE(devices.pk, excluded.pk)');
+const qPkConflict = db.prepare('UPDATE devices SET pk_conf = COALESCE(pk_conf, 0) + 1, pk_conf_ts = ? WHERE dev = ?');
+/** За этим id закреплён другой ключ (или пришли без подписи): отметка для админки (не чаще 20 в час на телефон). */
+function keyConflict(dev) {
+  if (!allow(`conf:${dev}`, 20)) return;
+  qPkConflict.run(Date.now(), dev);
+}
 /**
- * Кто прислал: 'signed' — подпись ключом телефона верна (ключ закрепляется при первой встрече; у id 1.2 — сверяется с id),
- * 'legacy' — старая версия без подписи (только пока у телефона нет известного ключа), null — подделка.
+ * Кто прислал (только проверка, в базу ничего не пишет):
+ * 'signed'   — подпись ключом телефона верна: ключ закреплён за этим id, либо id выведен из ключа (телефоны 1.2);
+ * 'unpinned' — подпись верна, но id старого образца (UUID 1.0–1.1) и ключа за ним ещё нет: доверия не больше, чем к 'legacy'.
+ *              Закрепить ключ можно только при hello по WebSocket (pinKey) — не HTTP-запросом;
+ * 'legacy'   — старая версия без подписи (только пока у телефона нет известного ключа);
+ * null       — подделка.
  */
 function checkDev(dev, pk, msg, sig) {
   if (typeof dev !== 'string' || dev.length < 8 || dev.length > 64) return null;
@@ -113,14 +129,30 @@ function checkDev(dev, pk, msg, sig) {
   const known = qPk.get(dev)?.pk;
   if (sig) {
     const key = known || pk;
-    if (!key || (known && pk && pk !== known)) return null;
+    if (!key) return null;
+    if (known && pk && pk !== known) {
+      keyConflict(dev);
+      return null;
+    }
     if (!known && isDerived(dev) && devFromPk(pk) !== dev) return null;
     if (!edOk(key, msg, sig)) return null;
-    if (!known) qSetPk.run(dev, Date.now(), pk);
-    return 'signed';
+    return known || isDerived(dev) ? 'signed' : 'unpinned';
   }
+  if (known) keyConflict(dev); // телефон 1.1, за id которого уже закреплён ключ, — владелец увидит это в админке
   if (known || isDerived(dev)) return null; // телефон 1.2 всегда подписывает
   return 'legacy';
+}
+/**
+ * Закрепить ключ за телефоном (только после проверенного hello). Для id старого образца — не больше 20 в час с адреса
+ * (id виден участникам поездок: массово занять чужие id нельзя) и с записью в лог; сверх лимита телефон остаётся 'legacy'.
+ */
+function pinKey(dev, pk, kind, ip) {
+  if (kind === 'unpinned') {
+    if (!allow(`pin:${ip}`, 20)) return 'legacy';
+    console.log(`ключ: закреплён за id старого образца ${dev} (адрес ${ip})`);
+  }
+  if (!qPk.get(dev)?.pk) qSetPk.run(dev, Date.now(), pk, Date.now());
+  return 'signed';
 }
 /** Подпись HTTP-запроса: x-dev, x-ts (±10 мин), x-pk, x-sig над «roamly-http1\n<МЕТОД> <путь>\n<dev>\n<ts>». */
 function authReq(req, fallbackDev) {
@@ -130,8 +162,9 @@ function authReq(req, fallbackDev) {
     const ts = Number(h['x-ts']);
     if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > 600e3) return null;
     const dev = String(h['x-dev'] || '');
+    // HTTP-запрос ключ не закрепляет: 'unpinned' здесь — то же, что телефон без подписи
     const kind = checkDev(dev, h['x-pk'], `roamly-http1\n${req.method} ${path}\n${dev}\n${h['x-ts']}`, h['x-sig']);
-    return kind ? { dev, kind } : null;
+    return kind ? { dev, kind: kind === 'unpinned' ? 'legacy' : kind } : null;
   }
   const dev = typeof h['x-dev'] === 'string' ? h['x-dev'] : fallbackDev;
   const kind = checkDev(dev, null, '', null);
@@ -145,7 +178,8 @@ const q = {
   after: db.prepare('SELECT s, b FROM events WHERE trip = ? AND s > ? ORDER BY s LIMIT ?'),
 
   token: db.prepare('INSERT INTO devices (dev, token, seen) VALUES (?, ?, ?) ON CONFLICT(dev) DO UPDATE SET token = excluded.token, seen = excluded.seen'),
-  subDel: db.prepare('DELETE FROM device_trips WHERE dev = ?'),
+  subDelOne: db.prepare('DELETE FROM device_trips WHERE dev = ? AND trip = ?'),
+  subsOf: db.prepare('SELECT trip FROM device_trips WHERE dev = ?'),
   subAdd: db.prepare('INSERT OR IGNORE INTO device_trips (dev, trip) VALUES (?, ?)'),
   muteDel: db.prepare('DELETE FROM mutes WHERE dev = ?'),
   muteAdd: db.prepare('INSERT OR IGNORE INTO mutes (dev, trip) VALUES (?, ?)'),
@@ -254,6 +288,7 @@ function onMessage(ws, raw) {
 const qTouch = db.prepare('UPDATE devices SET seen = ? WHERE dev = ?');
 const qTripsOf = db.prepare('SELECT COUNT(*) AS n FROM device_trips WHERE dev = ?');
 const MAX_SUB = 300; // поездок и чатов на один телефон
+const SUBS_PER_HOUR = Number(process.env.SUBS_PER_HOUR) || 20000; // новых подписок в час с одного адреса
 function handleMessage(ws, raw) {
   if (tooFast(ws)) {
     ws.close(1008, 'rate');
@@ -271,7 +306,8 @@ function handleMessage(ws, raw) {
       if (typeof m.dev !== 'string' || m.dev.length > 64) return;
       if (ws.dev) return; // hello один раз за соединение
       // телефон 1.2 подписывает вызов сервера; чей ключ известен — без подписи не пускаем (подмена push, подписок)
-      const kind = checkDev(m.dev, m.pk, `roamly-ws1\n${ws.nonce}\n${m.dev}`, m.sig);
+      const isNew = !qSeen.get(m.dev); // до проверки: она ничего не пишет, но так нагляднее
+      let kind = checkDev(m.dev, m.pk, `roamly-ws1\n${ws.nonce}\n${m.dev}`, m.sig);
       if (!kind) {
         send(ws, { k: 'auth' });
         ws.close();
@@ -283,10 +319,12 @@ function handleMessage(ws, raw) {
         return;
       }
       // новые телефоны с одного адреса — не больше 100 в час (мусорные id набивали бы базу)
-      if (!qSeen.get(m.dev) && !allow(`newdev:${ws.ip}`, 100)) {
+      // (и для подписанных hello: строка телефона и его ключ появляются в базе только после этой проверки)
+      if (isNew && !allow(`newdev:${ws.ip}`, 100)) {
         ws.close(1008, 'rate');
         return;
       }
+      if (kind !== 'legacy') kind = pinKey(m.dev, m.pk, kind, ws.ip);
       ws.dev = m.dev;
       ws.v = Number(m.v) || 1;
       ws.signed = kind === 'signed';
@@ -305,22 +343,45 @@ function handleMessage(ws, raw) {
       if (!ws.dev) return;
       const nowS = Date.now();
       if (!ws.subRate || nowS - ws.subRate.start > 60e3) ws.subRate = { start: nowS, n: 0 };
-      if (++ws.subRate.n > 20) return;
+      if (++ws.subRate.n > 20) {
+        // прежняя подписка остаётся как была; телефон 1.2.6+ повторит позже
+        send(ws, { k: 'sublater', s: Math.ceil((ws.subRate.start + 60e3 - nowS) / 1000) + 1 });
+        return;
+      }
       const trips = m.trips && typeof m.trips === 'object' ? m.trips : {};
-      for (const t of ws.trips) leaveRoom(t, ws);
-      ws.trips = new Set();
-      if (ws.dev) q.subDel.run(ws.dev);
       const entries = Object.entries(trips).filter(([t]) => HASH_RE.test(t)).slice(0, MAX_SUB);
-      if (!spend(`subs:${ws.ip}`, entries.length, 20000)) entries.length = 0; // не больше ~20 000 подписок в час с адреса
-      for (const [t, cur] of entries) {
-        ws.trips.add(t);
+      // Бюджет адреса (не больше ~20 000 в час) тратят только НОВЫЕ для этого телефона беседы: повторная подписка на то же
+      // (возврат приложения на экран, новая связь) бесплатна — иначе группа за одним адресом (отель, общий Wi‑Fi) выбирала
+      // бы лимит за минуты. Кончился бюджет — новые беседы подождут (sublater), а те, где телефон уже состоит, остаются.
+      const had = new Set(q.subsOf.all(ws.dev).map((r) => r.trip));
+      let left = budgetLeft(`subs:${ws.ip}`, SUBS_PER_HOUR);
+      const accepted = [];
+      let fresh = 0;
+      for (const e of entries) {
+        if (had.has(e[0])) accepted.push(e);
+        else if (left > 0) {
+          left--;
+          fresh++;
+          accepted.push(e);
+        }
+      }
+      if (fresh) spend(`subs:${ws.ip}`, fresh, SUBS_PER_HOUR);
+      const want = new Set(accepted.map((e) => e[0]));
+      for (const t of ws.trips) if (!want.has(t)) leaveRoom(t, ws);
+      for (const t of had) if (!want.has(t)) q.subDelOne.run(ws.dev, t); // из этих бесед телефон вышел сам
+      ws.trips = want;
+      for (const [t, cur] of accepted) {
         if (!rooms.has(t)) rooms.set(t, new Set());
         rooms.get(t).add(ws);
-        if (ws.dev) q.subAdd.run(ws.dev, t);
+        if (!had.has(t)) q.subAdd.run(ws.dev, t);
         sendBacklog(ws, t, Number(cur) || 0).catch((e) => console.log('backlog:', e?.message || e));
         for (const [dev, l] of lastLoc.get(t) ?? []) {
           if (dev !== ws.dev && Date.now() - l.ts < LOC_TTL) send(ws, { k: 'loc', t, b: l.b });
         }
+      }
+      if (accepted.length < entries.length) {
+        if (allow(`subslog:${ws.ip}`, 1)) console.log(`sub: лимит новых подписок с адреса ${ws.ip} — часть бесед отложена`);
+        send(ws, { k: 'sublater', s: Math.min(900, Math.max(60, budgetResetIn(`subs:${ws.ip}`))) });
       }
       // беседы без звука: push только для звонков и упоминаний
       if (ws.dev && Array.isArray(m.mute)) {
@@ -361,8 +422,8 @@ function handleMessage(ws, raw) {
           later.push(e.id); // не подписан на эту поездку (членство — по sub): пусть подпишется и пришлёт позже
           continue;
         }
-        if (rl.n >= 3000 || rl.bytes + e.b.length > 16 << 20) {
-          later.push(e.id);
+        if (diskLow || rl.n >= 3000 || rl.bytes + e.b.length > 16 << 20) {
+          later.push(e.id); // (или диск почти полон: записи подождут на телефоне)
           continue;
         }
         rl.n++;
@@ -592,6 +653,16 @@ function spend(key, amount, max) {
   h.n += amount;
   return h.n <= max;
 }
+/** Сколько ещё можно потратить по ключу в этом часе (ничего не списывает). */
+function budgetLeft(key, max) {
+  const h = hits.get(key);
+  return !h || Date.now() - h.start > 3600e3 ? max : Math.max(0, max - h.n);
+}
+/** Через сколько секунд счётчик по ключу начнётся заново. */
+function budgetResetIn(key) {
+  const h = hits.get(key);
+  return h ? Math.max(0, Math.ceil((h.start + 3600e3 - Date.now()) / 1000)) : 0;
+}
 setInterval(() => {
   for (const [k, h] of hits) if (Date.now() - h.start > 3600e3) hits.delete(k);
 }, 600e3);
@@ -666,23 +737,26 @@ function offsetAt(tz, date) {
 const FORECAST_DAYS = 14; // open-meteo отдаёт прогноз на ~16 суток; берём с запасом — дальше считаем смещение сами
 async function getTz(lat, lng, date = '', ip = '') {
   // date — смещение на этот день (летнее время); без даты — на сегодня
+  const today = new Date().toISOString().slice(0, 10);
   const far = date && Date.parse(date) > Date.now() + FORECAST_DAYS * 864e5;
-  if (far) {
-    // дальше горизонта прогноза open-meteo даст 400: узнаём название пояса (без даты) и считаем смещение на дату сами
-    const base = await getTz(lat, lng, '', ip);
+  if (far || !date) {
+    // Название пояса у места не меняется — его держим в кеше 30 дней; смещение считаем сами на нужный день
+    // (дальше горизонта прогноза open-meteo дал бы 400, а смещение «на сегодня» из кеша устарело бы после перевода часов).
+    const base = await cached(`tz:${lat},${lng},`, 30 * 86400e3, () => fetchTz(lat, lng, '', ip));
     if (!base?.tz) return null;
-    const off = offsetAt(base.tz, date);
+    const off = offsetAt(base.tz, date || today);
     return off == null ? base : { tz: base.tz, off };
   }
+  return cached(`tz:${lat},${lng},${date}`, 30 * 86400e3, () => fetchTz(lat, lng, date, ip));
+}
+async function fetchTz(lat, lng, date, ip) {
   const range = date ? `&start_date=${date}&end_date=${date}` : '&forecast_days=1';
   const host = date && date < new Date(Date.now() - 2 * 864e5).toISOString().slice(0, 10) ? 'archive-api.open-meteo.com/v1/archive' : 'api.open-meteo.com/v1/forecast';
-  return cached(`tz:${lat},${lng},${date || ''}`, 30 * 86400e3, async () => {
-    if (!upstreamOk(ip)) return null;
-    const r = await fetch(`https://${host}?latitude=${lat}&longitude=${lng}&timezone=auto${range}&daily=sunrise`, { signal: AbortSignal.timeout(FETCH_MS) });
-    if (!r.ok) return null;
-    const j = await r.json();
-    return { tz: j.timezone, off: j.utc_offset_seconds };
-  });
+  if (!upstreamOk(ip)) return null;
+  const r = await fetch(`https://${host}?latitude=${lat}&longitude=${lng}&timezone=auto${range}&daily=sunrise`, { signal: AbortSignal.timeout(FETCH_MS) });
+  if (!r.ok) return null;
+  const j = await r.json();
+  return { tz: j.timezone, off: j.utc_offset_seconds };
 }
 async function getWeather(lat, lng, ip = '') {
   return cached(`wx:${lat},${lng}`, 3 * 3600e3, async () => {
@@ -823,8 +897,14 @@ const http = createServer(async (req, res) => {
     if (!who) return json(401, { error: 'auth', now: Date.now() });
     if (!xfer && !inTrip(who.dev, b.t)) return json(403, { error: 'not a member' });
     for (const n of b.ids.slice(0, 200)) {
-      if (typeof n !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(n)) continue;
+      if (typeof n !== 'string' || !nameOk(n)) continue;
       if (xfer !== n.startsWith('xfer-')) continue;
+      if (xfer && !qb.ownerOf.get(b.t, n)) {
+        // Копии для переноса уже нет (прошли сутки), а новый телефон подтверждает только сейчас: он её скачал и применил —
+        // иначе не знал бы случайного имени. Запоминаем «перенесено», чтобы старый телефон не показал «копия пропала».
+        if (!(await stat(`${BLOB_DIR}/${b.t}/${n}`).catch(() => null)) && !qb.xferDoneAt.get(b.t, n) && allow(`xferlate:${ip}`, 20)) qb.xferDone.run(b.t, n, Date.now());
+        continue;
+      }
       qb.have.run(b.t, n, who.dev);
       await maybeDropBlob(b.t, n);
     }
@@ -839,19 +919,40 @@ const http = createServer(async (req, res) => {
     const who = authReq(req, b.dev);
     if (!who || who.kind !== 'signed') return json(401, { error: 'auth', now: Date.now() });
     if (!inTrip(who.dev, b.t)) return json(403, { error: 'not a member' });
+    // поездку вернули («Вернуть поездку»), а этот телефон об этом ещё не знает и шлёт прежнее завершение — не считается
+    const un = qb.unfinishedAt.get(b.t)?.at;
+    if (un && Math.round(at) <= un) return json(200, { ok: true, ignored: true });
     at = Math.max(Math.round(at), Date.now() - AFTER_FINISH + 864e5);
     qb.finished.run(b.t, at);
-    return json(200, { ok: true, until: at + AFTER_FINISH });
+    return json(200, { ok: true, until: qb.finishedAt.get(b.t).at + AFTER_FINISH });
   }
   if (req.method === 'POST' && req.url === '/trip-unfinished') {
-    // «Вернуть поездку»: снять завершение — вложения снова живут по обычному сроку (подпись и членство, как у /trip-finished)
+    // «Вернуть поездку»: снять завершение — вложения снова живут по обычному сроку (подпись и членство, как у /trip-finished).
+    // at — время завершения, которое отменяют (1.2.6+; без него — «всё, что было до этой минуты»): сервер помнит его,
+    // и более старое завершение от телефона, не успевшего узнать о возврате, потом не примет.
     const b = await readJson(req);
     if (!b || !HASH_RE.test(b.t)) return json(400, { error: 'bad request' });
     const who = authReq(req, b.dev);
     if (!who || who.kind !== 'signed') return json(401, { error: 'auth', now: Date.now() });
     if (!inTrip(who.dev, b.t)) return json(403, { error: 'not a member' });
-    qb.unfinish.run(b.t);
+    const at = Number(b.at);
+    const un = Number.isFinite(at) && at > 0 ? Math.min(Math.round(at), Date.now() + 864e5) : Date.now();
+    qb.unfinished.run(b.t, un);
+    const cut = qb.unfinishedAt.get(b.t).at;
+    qb.unfinish.run(b.t, cut); // завершение новее отмены (поездку уже завершили снова) остаётся
     return json(200, { ok: true });
+  }
+  if (req.method === 'POST' && req.url === '/blob-check') {
+    // «можно ли загрузить?» — те же проверки, что у PUT /blob, но без передачи файла: телефон не тратит трафик на отказ
+    const b = await readJson(req);
+    if (!b || !HASH_RE.test(b.t) || typeof b.n !== 'string' || !nameOk(b.n)) return json(400, { error: 'bad request' });
+    if (!allow(`chk:${ip}`, 6000)) return json(429, { error: 'too many requests' });
+    const g = await blobGate(req, b.t, b.n, Number(b.size), ip);
+    if (g.code !== 200) {
+      res.writeHead(g.code, { 'content-type': 'application/json', ...(g.retry ? { 'retry-after': String(g.retry) } : {}) });
+      return res.end(JSON.stringify({ error: g.error || 'no', ...(g.retry ? { retry: g.retry } : {}) }));
+    }
+    return json(200, { ok: true, ...(g.exists ? { exists: true } : {}) });
   }
   if (req.method === 'POST' && req.url === '/call-active') {
     // есть ли кто-то в звонке — чтобы не входить в пустую комнату давно закончившегося звонка
@@ -863,7 +964,7 @@ const http = createServer(async (req, res) => {
     return json(200, { active: n === null ? null : n > 0, participants: n });
   }
   const bm = /^\/blob\/([0-9a-f]{24})\/([A-Za-z0-9._-]{1,80})$/.exec(req.url);
-  if (bm && (req.method === 'PUT' || req.method === 'GET' || req.method === 'HEAD')) return blob(req, res, bm[1], bm[2]);
+  if (bm && nameOk(bm[2]) && (req.method === 'PUT' || req.method === 'GET' || req.method === 'HEAD')) return blob(req, res, bm[1], bm[2]);
   const tm = TILES_ON && req.method === 'GET' && /^\/tiles\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})\.png$/.exec(req.url);
   if (tm && !allow(`tile:${ip}`, 3000)) return json(429, { error: 'too many requests' });
   if (tm) return tile(res, Number(tm[1]), Number(tm[2]), Number(tm[3]));
@@ -918,19 +1019,36 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS blob_have (trip TEXT, name TEXT, dev TEXT, PRIMARY KEY (trip, name, dev));
   CREATE TABLE IF NOT EXISTS trip_finished (trip TEXT PRIMARY KEY, at INTEGER);
   CREATE TABLE IF NOT EXISTS xfer_done (trip TEXT, name TEXT, at INTEGER, PRIMARY KEY (trip, name));
+  CREATE TABLE IF NOT EXISTS trip_unfinished (trip TEXT PRIMARY KEY, at INTEGER);
 `);
+/** Имя вложения: буквы, цифры, «.», «_», «-»; из одних точек («.», «..») — нельзя. */
+function nameOk(n) {
+  return /^[A-Za-z0-9._-]{1,80}$/.test(n) && !/^\.+$/.test(n);
+}
+const ACTIVE_MS = 7 * 864e5; // телефон «живой», если выходил на связь за последние 7 дней
+// Суточные квоты загрузок (сутки — по UTC). 2000 файлов с телефона: автоальбом кладёт все фото за даты поездки
+// (сотни в день), а объём всё равно ограничен 2 ГБ; 10 ГБ с адреса — группа за одним Wi‑Fi (отель).
+const PUTS_PER_DAY = Number(process.env.PUTS_PER_DAY) || 2000;
+const BYTES_PER_DAY = 2 * 2 ** 30;
+const IP_BYTES_PER_DAY = 10 * 2 ** 30;
 try { db.exec('ALTER TABLE blob_owner ADD COLUMN need INTEGER'); } catch {}
 const qb = {
   owner: db.prepare('INSERT OR REPLACE INTO blob_owner (trip, name, dev, need) VALUES (?, ?, ?, ?)'),
   have: db.prepare('INSERT OR IGNORE INTO blob_have (trip, name, dev) VALUES (?, ?, ?)'),
   ownerOf: db.prepare('SELECT dev, need FROM blob_owner WHERE trip = ? AND name = ?'),
   haveCount: db.prepare('SELECT COUNT(DISTINCT dev) AS n FROM blob_have WHERE trip = ? AND name = ? AND dev != ?'),
-  members: db.prepare('SELECT COUNT(*) AS n FROM device_trips WHERE trip = ?'),
+  // «призраки» (старый id после переустановки, телефон, которого давно нет) не должны держать файл до конца срока:
+  // считаем только телефоны, выходившие на связь за последние 7 дней; остальных учитывает x-need загрузившего
+  members: db.prepare('SELECT COUNT(*) AS n FROM device_trips t JOIN devices d ON d.dev = t.dev WHERE t.trip = ? AND d.seen > ?'),
+  owned: db.prepare('SELECT rowid AS r, trip, name FROM blob_owner WHERE need IS NOT NULL AND rowid > ? ORDER BY rowid LIMIT 2000'),
+  ownedMax: db.prepare('SELECT MAX(rowid) AS m FROM blob_owner'),
   forget: db.prepare('DELETE FROM blob_have WHERE trip = ? AND name = ?'),
   forgetOwner: db.prepare('DELETE FROM blob_owner WHERE trip = ? AND name = ?'),
   finished: db.prepare('INSERT INTO trip_finished (trip, at) VALUES (?, ?) ON CONFLICT(trip) DO UPDATE SET at = MIN(at, excluded.at)'),
   finishedAt: db.prepare('SELECT at FROM trip_finished WHERE trip = ?'),
-  unfinish: db.prepare('DELETE FROM trip_finished WHERE trip = ?'),
+  unfinish: db.prepare('DELETE FROM trip_finished WHERE trip = ? AND at <= ?'),
+  unfinished: db.prepare('INSERT INTO trip_unfinished (trip, at) VALUES (?, ?) ON CONFLICT(trip) DO UPDATE SET at = MAX(at, excluded.at)'),
+  unfinishedAt: db.prepare('SELECT at FROM trip_unfinished WHERE trip = ?'),
   xferDone: db.prepare('INSERT OR REPLACE INTO xfer_done (trip, name, at) VALUES (?, ?, ?)'),
   xferDoneAt: db.prepare('SELECT at FROM xfer_done WHERE trip = ? AND name = ?'),
   xferClean: db.prepare('DELETE FROM xfer_done WHERE at < ?'),
@@ -943,7 +1061,7 @@ async function maybeDropBlob(trip, name) {
   const o = qb.ownerOf.get(trip, name);
   const owner = o?.dev;
   if (!owner) return; // не знаем, кто загрузил (до 0.15) — удалится по сроку
-  const members = qb.members.get(trip).n;
+  const members = qb.members.get(trip, Date.now() - ACTIVE_MS).n;
   // документ для гида (ТЗ 6.13) — получатель один: удаляем, как только он скачал
   // перенос на новый телефон (xfer-) — тоже один получатель, но он должен ЯВНО подтвердить (blob-have после применения копии):
   // от этого зависит, сотрёт ли старый телефон свои данные.
@@ -990,6 +1108,38 @@ class LimitStream extends Transform {
   }
 }
 
+/** Секунд до конца суток по UTC (когда обнулятся суточные квоты). */
+const untilUtcDay = () => Math.ceil((864e5 - (Date.now() % 864e5)) / 1000) + 5;
+/**
+ * Можно ли этому телефону загрузить вложение такого размера: {code: 200, who, exists?} или {code, error, retry?}.
+ * Общая проверка для PUT /blob и POST /blob-check.
+ */
+async function blobGate(req, trip, id, len, ip) {
+  if (!Number.isFinite(len) || len < 0) return { code: 400, error: 'bad size' };
+  if (len > BLOB_MAX) return { code: 413, error: 'too big' };
+  // кто загружает: подпись (старые версии — x-dev); участник этой поездки (перенос xfer- — любой, имя случайное)
+  const who = authReq(req, undefined);
+  if (!who) return { code: 401, error: 'auth' };
+  if (admin.isBlocked(who.dev)) return { code: 403, error: 'blocked' };
+  if (!id.startsWith('xfer-') && !inTrip(who.dev, trip)) return { code: 403, error: 'not a member', retry: 60 };
+  // чужой файл не перезаписывается; свой повтор — «уже есть» (квоту не тратит)
+  const prev = qb.ownerOf.get(trip, id);
+  if (await stat(`${BLOB_DIR}/${trip}/${id}`).catch(() => null)) {
+    if (prev?.dev && prev.dev !== who.dev) return { code: 409, error: 'exists' };
+    return { code: 200, who, exists: true };
+  }
+  // квоты в сутки (списываются, когда файл принят): файлов и байт с телефона, байт с адреса
+  if (!quotaFits(`n:${who.dev}`, 1, PUTS_PER_DAY) || !quotaFits(`b:${who.dev}`, len, BYTES_PER_DAY) || !quotaFits(`ip:${ip}`, len, IP_BYTES_PER_DAY)) {
+    return { code: 429, error: 'quota', retry: untilUtcDay() };
+  }
+  // место на диске: оставляем запас 1 ГБ
+  try {
+    const fsx = await statfs(DATA);
+    if (fsx.bavail * fsx.bsize < len + 2 ** 30) return { code: 507, error: 'disk', retry: 3600 };
+  } catch {}
+  return { code: 200, who };
+}
+
 async function blob(req, res, trip, id) {
   const dir = `${BLOB_DIR}/${trip}`;
   const file = `${dir}/${id}`;
@@ -1009,37 +1159,23 @@ async function blob(req, res, trip, id) {
     }
   }
   const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || '';
-  const fail = (code) => {
-    res.writeHead(code);
+  const fail = (code, retry = 0) => {
+    // retry-after: через сколько секунд есть смысл пробовать снова (телефон 1.2.6+ до тех пор не шлёт файл заново)
+    res.writeHead(code, retry ? { 'retry-after': String(retry) } : {});
     res.end();
     req.resume();
   };
   // размер должен быть известен заранее (квоты считаются по нему); chunked без длины не принимаем
   if (req.headers['content-length'] == null) return fail(411);
   const len = Number(req.headers['content-length']);
-  if (!Number.isFinite(len) || len < 0) return fail(400);
-  if (len > BLOB_MAX) return fail(413);
-  // кто загружает: подпись (старые версии — x-dev); участник этой поездки (перенос xfer- — любой, имя случайное)
-  const who = authReq(req, undefined);
-  if (!who) return fail(401);
-  if (admin.isBlocked(who.dev)) return fail(403);
-  if (!id.startsWith('xfer-') && !inTrip(who.dev, trip)) return fail(403);
-  // квоты: 300 загрузок и 2 ГБ в сутки с телефона, 4 ГБ с адреса (списываются, когда файл принят)
-  if (!quotaFits(`n:${who.dev}`, 1, 300) || !quotaFits(`b:${who.dev}`, len, 2 * 2 ** 30) || !quotaFits(`ip:${ip}`, len, 4 * 2 ** 30)) return fail(429);
-  // чужой файл не перезаписывается; свой повтор — «уже есть»
-  const prev = qb.ownerOf.get(trip, id);
-  try {
-    await stat(file);
-    if (prev?.dev && prev.dev !== who.dev) return fail(409);
+  const g = await blobGate(req, trip, id, len, ip);
+  if (g.code !== 200) return fail(g.code, g.retry);
+  const who = g.who;
+  if (g.exists) {
     req.resume();
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end('{"ok":true,"exists":true}');
-  } catch {}
-  // место на диске: оставляем запас 1 ГБ
-  try {
-    const fsx = await statfs(DATA);
-    if (fsx.bavail * fsx.bsize < len + 2 ** 30) return fail(507);
-  } catch {}
+  }
   await mkdir(dir, { recursive: true });
   const tmp = `${file}.${Date.now()}.${randomBytes(3).toString('hex')}.part`;
   const out = createWriteStream(tmp);
@@ -1105,7 +1241,30 @@ async function cleanBlobs() {
   } catch (e) {
     if (e?.code !== 'ENOENT') console.log('cleanBlobs:', e?.message || e);
   }
+  // «Получили все» пересчитывается и без нового /blob-have: телефон-«призрак» перестал считаться живым — файл можно убрать.
+  try {
+    // (по 2000 файлов за проход, дальше — в следующий час)
+    if (recheckFrom >= (qb.ownedMax.get().m || 0)) recheckFrom = 0;
+    const rows = qb.owned.all(recheckFrom);
+    for (const r of rows) await maybeDropBlob(r.trip, r.name);
+    recheckFrom = rows.length ? Number(rows[rows.length - 1].r) : 0;
+  } catch (e) {
+    console.log('cleanBlobs (получили все):', e?.message || e);
+  }
 }
+let recheckFrom = 0;
+// Диск почти полон (меньше 300 МБ): новые записи не принимаем («пришли позже») — иначе база упрётся в диск и встанет всё.
+let diskLow = false;
+async function checkDisk() {
+  try {
+    const fsx = await statfs(DATA);
+    const low = fsx.bavail * fsx.bsize < 300 * 2 ** 20;
+    if (low !== diskLow) console.log(low ? '!! диск почти полон: записи и вложения временно не принимаются' : 'диск: место появилось, приём возобновлён');
+    diskLow = low;
+  } catch {}
+}
+setInterval(checkDisk, 60e3);
+checkDisk();
 setInterval(cleanBlobs, 3600 * 1000);
 setInterval(() => {
   for (const [t, m] of lastLoc) {
@@ -1178,4 +1337,7 @@ setInterval(() => {
   }
 }, 30000);
 
+// Node по умолчанию обрывает запрос, который принимается дольше 5 минут: 50 МБ на слабой связи (меньше ~170 КБ/с)
+// не загрузились бы никогда. Даём 30 минут; заголовки по-прежнему должны прийти за минуту (headersTimeout).
+http.requestTimeout = 30 * 60e3;
 http.listen(PORT, () => console.log(`roamly-post слушает :${PORT}; звонки: ${LK_KEY ? 'да' : 'нет'}; push: ${fcm ? 'да' : 'нет'}`));

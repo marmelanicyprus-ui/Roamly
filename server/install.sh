@@ -19,10 +19,20 @@ else
   git clone -q --depth 1 "$REPO" "$DIR"
 fi
 cd "$DIR/server"
-mkdir -p data secrets
+mkdir -p data secrets caddy/sites
 
-IP=$(curl -4 -fsS https://api.ipify.org || hostname -I | awk '{print $1}')
-DOMAIN="${IP//./-}.sslip.io"
+# Адрес <ip>.sslip.io — по внешнему IP. Узнать его не удалось (сбой api.ipify.org) — оставляем прежний адрес,
+# а не подставляем что попало (при смене адреса Caddy перестал бы отвечать по старому).
+IP=$(curl -4 -fsS --max-time 10 https://api.ipify.org || true)
+PREV=$(cat .env compose.env 2>/dev/null | grep '^DOMAIN=' | head -n 1 | cut -d= -f2- | cut -d, -f1 | tr -d ' "')
+if [[ "$IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  DOMAIN="${IP//./-}.sslip.io"
+elif [ -n "$PREV" ]; then
+  DOMAIN="$PREV"
+else
+  IP=$(hostname -I | awk '{print $1}')
+  DOMAIN="${IP//./-}.sslip.io"
+fi
 # свой домен (DNS: A api → IP сервера); сертификат Caddy получит сам
 API_DOMAIN="${ROAMLY_API_DOMAIN:-api.roamly.rest}"
 
@@ -53,6 +63,11 @@ if ! grep -q '^MAPTILER_KEY=' .env; then
   fi
   echo "MAPTILER_KEY=$MT_KEY" >> .env
 fi
+# Адреса для Caddy — в .env: его docker compose читает сам, и ручной `docker compose up -d` не оставит Caddy без адреса.
+# Остальные строки .env (ключи) не трогаем. compose.env — для тех, кто по привычке запускает с --env-file.
+[ -z "$(tail -c 1 .env)" ] || echo >> .env
+sed -i '/^DOMAIN=/d' .env
+echo "DOMAIN=$DOMAIN, $API_DOMAIN" >> .env
 echo "DOMAIN=$DOMAIN, $API_DOMAIN" > compose.env
 
 if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; fi
@@ -81,18 +96,35 @@ cat > /opt/caddy/reload.sh <<'SH'
 #!/usr/bin/env bash
 # Проверить и применить /opt/caddy/sites/*.caddy. При ошибке ничего не меняется — исправьте свой файл.
 set -e
-docker exec caddy caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>/tmp/caddy-validate.log || { cat /tmp/caddy-validate.log; echo "ОШИБКА в /opt/caddy/sites — не применено"; exit 1; }
-docker exec caddy caddy reload --config /etc/caddy/Caddyfile
+if ! docker exec caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/tmp/caddy-validate.log 2>&1; then
+  grep -i 'error' /tmp/caddy-validate.log || cat /tmp/caddy-validate.log
+  echo "ОШИБКА в /opt/caddy/sites — не применено, пока работает прежняя конфигурация."
+  echo "Исправьте файл сейчас: при следующем перезапуске Caddy файл с ошибкой будет отключён (переименован в *.caddy.broken)."
+  exit 1
+fi
+docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 echo "Caddy: применено"
+if ls /opt/caddy/sites/*.broken >/dev/null 2>&1; then
+  echo "Внимание, отключённые файлы с ошибкой (исправить, убрать «.broken» из имени и запустить ещё раз):"
+  ls /opt/caddy/sites/*.broken
+fi
 SH
 chmod +x /opt/caddy/reload.sh
 
 echo "-- запускаю (адрес: https://$DOMAIN)"
-docker compose --env-file compose.env up -d --build
+docker compose up -d --build
+# Общий Caddy: start.sh при запуске контейнера сам отключает чужие файлы с ошибкой. Здесь — то же для уже работающего
+# контейнера, и перечитать Caddyfile (он мог измениться в этом обновлении; контейнер из-за этого не пересоздаётся).
+for _ in $(seq 1 20); do [ "$(docker inspect -f '{{.State.Running}}' caddy 2>/dev/null)" = "true" ] && break; sleep 1; done
+if docker exec caddy sh /etc/caddy/start.sh --fix; then :; else
+  echo "!! Caddy: в /opt/caddy/sites были файлы с ошибкой — они отключены (см. выше). Roamly работает."
+fi
+docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 \
+  || echo "!! Caddy не перечитал настройки. Смотрите: docker logs --tail 30 caddy"
 if [ "${ROAMLY_RESET_ADMIN:-}" = "1" ]; then
   # файл сброса читается только при старте программы, а `up` не перезапускает контейнер, если образ не изменился:
   # перезапускаем «почту» явно и ждём, пока она заберёт файл (пароль не должен лежать на диске)
-  docker compose --env-file compose.env up -d --force-recreate --no-deps post
+  docker compose up -d --force-recreate --no-deps post
   for _ in $(seq 1 30); do [ -f data/admin-reset ] || break; sleep 1; done
   if [ -f data/admin-reset ]; then
     shred -u data/admin-reset 2>/dev/null || rm -f data/admin-reset
