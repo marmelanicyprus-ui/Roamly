@@ -274,6 +274,7 @@ class ServerSync extends ChangeNotifier {
           _newServer = true;
           final diff = st.toInt() - DateTime.now().millisecondsSinceEpoch;
           ServerAuth.skewMs = diff.abs() > 5000 ? diff : 0; // мелкую разницу (задержка сети) не трогаем
+          Repo.clockSkewMs = ServerAuth.skewMs; // «сейчас» для записей «из будущего» — с поправкой по серверу
         }
         if (c != null && !c.isCompleted) c.complete(m['n'] as String?);
       case 'auth':

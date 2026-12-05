@@ -2342,6 +2342,7 @@ class Repo extends ChangeNotifier {
           await _sysLine(tx, 'm-${e.id}', e, '📍 ${d['name'] ?? ''} снял(а) точку сбора', channel: 1);
           return ok;
         }
+        if (d['quiet'] == true) return ok; // та же точка, только сдвинут срок (смена пояса) — без новой карточки
         await tx.insert(
           'messages',
           Message(
@@ -3209,13 +3210,13 @@ class Repo extends ChangeNotifier {
   }
 
   /// [until] — до какого времени живёт точка (мс): время сбора + выбранное число часов.
-  Future<void> setMeeting(Trip trip, String text, String time, String? authorId, {double? lat, double? lng, int until = 0}) async {
+  Future<void> setMeeting(Trip trip, String text, String time, String? authorId, {double? lat, double? lng, int until = 0, bool quiet = false}) async {
     trip.meetingText = text;
     trip.meetingTime = time;
     trip.meetingLat = lat;
     trip.meetingLng = lng;
     trip.meetingUntil = until;
-    await _one(trip.id, 'meeting', {'text': text, 'time': time, 'lat': lat, 'lng': lng, 'author': authorId, if (until > 0) 'until': until});
+    await _one(trip.id, 'meeting', {'text': text, 'time': time, 'lat': lat, 'lng': lng, 'author': authorId, if (until > 0) 'until': until, if (quiet) 'quiet': true});
   }
 
   /// Снять точку сбора у всех.

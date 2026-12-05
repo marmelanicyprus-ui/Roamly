@@ -1486,7 +1486,7 @@ class OrgService extends ChangeNotifier {
   Future<bool> _retimeMeeting(Trip t, TripTz from, TripTz to, String? authorId) async {
     final until = retimeMeetingUntil(t, from, to);
     if (until == null || until == t.meetingUntil) return false;
-    await repo.setMeeting(t, t.meetingText!, t.meetingTime!, authorId, lat: t.meetingLat, lng: t.meetingLng, until: until);
+    await repo.setMeeting(t, t.meetingText!, t.meetingTime!, authorId, lat: t.meetingLat, lng: t.meetingLng, until: until, quiet: true);
     return true;
   }
 
