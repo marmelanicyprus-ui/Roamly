@@ -108,6 +108,7 @@ class AppState extends ChangeNotifier {
       }
     });
     location = LocationService(repo, isRoaming: () => traffic == TrafficMode.offline, isEconomy: () => economyNow);
+    org.myPlace = () => location.me == null ? null : (location.me!.latitude, location.me!.longitude);
     offlineMaps = OfflineMaps(canDownload: () => server.state == ServerState.online && traffic != TrafficMode.offline && !economyNow);
     location.sendNearby = sync.sendLoc;
     location.sendServer = server.sendLoc;

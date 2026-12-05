@@ -1027,10 +1027,10 @@ function nameOk(n) {
 }
 const ACTIVE_MS = 21 * 864e5; // телефон «живой», если выходил на связь за последние 21 день [Решено 05.12.2026]
 // Суточные квоты загрузок (сутки — по UTC). 2000 файлов с телефона: автоальбом кладёт все фото за даты поездки
-// (сотни в день), а объём всё равно ограничен 2 ГБ; 10 ГБ с адреса — группа за одним Wi‑Fi (отель).
+// (сотни в день), а объём всё равно ограничен 2 ГБ; 25 ГБ с адреса — группа за одним Wi‑Fi (отель).
 const PUTS_PER_DAY = Number(process.env.PUTS_PER_DAY) || 2000;
 const BYTES_PER_DAY = 2 * 2 ** 30;
-const IP_BYTES_PER_DAY = 10 * 2 ** 30;
+const IP_BYTES_PER_DAY = 25 * 2 ** 30; // [Решено 05.12.2026]
 try { db.exec('ALTER TABLE blob_owner ADD COLUMN need INTEGER'); } catch {}
 const qb = {
   owner: db.prepare('INSERT OR REPLACE INTO blob_owner (trip, name, dev, need) VALUES (?, ?, ?, ?)'),

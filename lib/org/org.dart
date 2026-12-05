@@ -809,6 +809,9 @@ class OrgService extends ChangeNotifier {
 
   /// Экономный режим (или платная сеть): фоновая погода не качается; по кнопке в «Памятках» — можно.
   final bool Function()? isEconomy;
+
+  /// Где сейчас телефон (широта, долгота) — чтобы уточнить пояс «UTC+N» до названия; задаёт AppState.
+  (double, double)? Function()? myPlace;
   Timer? _timer;
   final _rolesCache = <String, Roles>{};
 
@@ -1656,10 +1659,40 @@ class OrgService extends ChangeNotifier {
       if (r != null && TripTz(name: r.$1, off: r.$2).offAt(now) == off) tz = TripTz(name: r.$1, off: r.$2, manual: true);
     }
     await changeTripTz(b, tz);
+    // без интернета или места вышло только смещение («UTC+7») — уточним до названия пояса, когда появится связь
+    if (tz.name.startsWith('UTC')) {
+      await repo.setSetting('tz_rough:${b.trip.id}', '$off');
+    } else {
+      await repo.setSetting('tz_rough:${b.trip.id}', '');
+    }
     await repo.addMessage(Message(
         id: newId(), tripId: b.trip.id, kind: MsgKind.system, created: DateTime.now(), channel: 1,
         text: '🕒 Часовой пояс поездки теперь ${tz.label(now)}. Время в плане осталось прежним.'));
     return tz;
+  }
+
+  /// Пояс поездки этот телефон поставил смещением («UTC+7», не было интернета) — молча заменить на точный
+  /// (с названием и летним временем), как только есть связь и место [Решено 05.12.2026]. Только если пояс поездки
+  /// с тех пор никто не менял, телефон всё ещё в том же поясе, и точный пояс даёт сейчас то же смещение.
+  Future<void> refineRoughTz(TripBundle b) async {
+    final k = 'tz_rough:${b.trip.id}';
+    final rough = await repo.getSetting(k);
+    if (rough == null || rough.isEmpty) return;
+    final now = DateTime.now();
+    final off = now.timeZoneOffset.inSeconds;
+    final cur = await tripTz(b.trip.id);
+    if ('$off' != rough || cur.name != utcLabel(off) || await repo.isFinished(b.trip.id) || !await repo.isPrivileged(b.trip.id)) {
+      await repo.setSetting(k, '');
+      return;
+    }
+    final at = myPlace?.call();
+    if (at == null || !serverOn()) return;
+    final r = await tzAt(at.$1, at.$2, date: now);
+    if (r == null) return;
+    final tz = TripTz(name: r.$1, off: r.$2, manual: true);
+    if (!tz.name.contains('/') || tz.offAt(now) != off) return;
+    await changeTripTz(b, tz);
+    await repo.setSetting(k, '');
   }
 
   /// Старт, финиш (id пунктов плана) и строка гида для «Главного».
@@ -1751,6 +1784,7 @@ class OrgService extends ChangeNotifier {
         if (t.end.isBefore(now.subtract(const Duration(days: 1))) || t.start.isAfter(now.add(const Duration(days: 30)))) continue;
         final b = await repo.bundle(t.id);
         await fixTzLag(t.id);
+        await refineRoughTz(b);
         await refreshWeather(b);
         final r = await roles(t.id);
         if (!r.isGuide(b.me?.id)) continue;

@@ -2244,8 +2244,10 @@ class Repo extends ChangeNotifier {
           final bDev = before['device'] as String?;
           // телефон участника закрепляется с первой записи; ключ меняет только он сам (последняя запись побеждает)
           final weak = ((before['dev_ts'] as int?) ?? 0) < 0; // привязан по тексту, а не по ident
-          if (bDev != null && bDev != e.device && !weak) return EvSt.rejected;
           if (before['is_me'] == 1 && e.device != deviceId) return EvSt.rejected;
+          // место занято другим телефоном: запись не действует, но и не отвергается навсегда — она хранится,
+          // пересылается и пересматривается (человек сменил телефон без переноса: место освободится — привяжется)
+          if (bDev != null && bDev != e.device && !weak) return wait;
           if (bDev == null || weak || e.ts >= ((before['dev_ts'] as int?) ?? 0)) {
             await tx.update('members', {'device': e.device, if (d['pub'] != null) 'pub': d['pub'], 'dev_ts': e.ts},
                 where: 'id = ? AND trip_id = ?', whereArgs: [mid, e.tripId]);
@@ -4093,13 +4095,14 @@ class Repo extends ChangeNotifier {
   Future<void> takeGuideRole(String tripId) async {
     final me = (await _db.query('members', where: 'trip_id = ? AND is_me = 1', whereArgs: [tripId])).firstOrNull;
     if (me == null) return;
+    final hadGuide = (await roles(tripId)).guide != null;
     await _one(tripId, 'role', {'member': me['id'], 'role': 'guide', 'take': true});
     await emitEvent(tripId, 'msg', Message(
       id: newId(),
       tripId: tripId,
       authorId: me['id'] as String,
       kind: MsgKind.system,
-      text: '${me['name']} взял(а) роль гида: прежний гид давно не был в сети',
+      text: hadGuide ? '${me['name']} взял(а) роль гида: прежний гид давно не был в сети' : '${me['name']} взял(а) роль гида: гида в поездке не было',
       created: DateTime.now(),
       channel: 1,
     ).toMap());

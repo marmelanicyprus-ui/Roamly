@@ -58,6 +58,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab>, Automatic
   Map<String, String> _expAuthors = {}; // трата → телефон, который её записал
   Set<String> _excludedDevs = {}; // выбывшие участники: в «прочитано всеми» не считаются
   bool _staff = true; // гид или помощник (в группе и личном — да)
+  bool _finished = false; // поездка завершена — роль гида закончилась вместе с ней [Решено 05.12.2026]
   TripTz _tz = const TripTz(); // пояс поездки (время точки сбора)
   List<Receipt> _rcpt = [];
   int? _unsentSince;
@@ -182,6 +183,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab>, Automatic
         if (x.device != null && left[x.id] != null && left[x.id]! <= nowMs) x.device!,
     };
     final staff = !widget.b.trip.isTrip || await repo.isPrivileged(id);
+    final finished = widget.b.trip.isTrip && await repo.isFinished(id);
     if (!mounted) return;
     final roles = widget.b.trip.isTrip || widget.b.trip.isGroup ? await App.read(context).org.roles(id) : null;
     if (!mounted) return;
@@ -199,6 +201,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab>, Automatic
       _expAuthors = authors;
       _excludedDevs = excluded;
       _staff = staff;
+      _finished = finished;
       _msgs = msgs;
       _byId = {for (final m in all) m.id: m};
       _expenses = {for (final e in ex) e.id: e};
@@ -535,7 +538,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab>, Automatic
   void _messageMenu(Message m, bool mine) {
     final myReaction = _reactions[m.id]?[widget.b.me?.id ?? ''];
     final media = _mediaOf(m);
-    final delAny = widget.b.trip.isTrip && _staff && !mine; // гид и помощник: «Удалить у всех» чужое
+    final delAny = widget.b.trip.isTrip && _staff && !_finished && !mine; // гид и помощник: «Удалить у всех» чужое
     showModalBottomSheet(
       context: context,
       showDragHandle: true,
