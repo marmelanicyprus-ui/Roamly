@@ -115,15 +115,22 @@ class _FundsScreenState extends State<FundsScreen> with RepoListener<FundsScreen
         ),
       ),
     );
+    final titleV = title.text.trim(), amountV = amount.text, childV = child.text.trim();
+    // поля ещё на экране, пока лист закрывается, — контроллеры освобождаем после анимации
+    Future.delayed(const Duration(seconds: 1), () {
+      title.dispose();
+      amount.dispose();
+      child.dispose();
+    });
     if (ok != true) return;
-    final cents = parseCents(amount.text) ?? 0;
+    final cents = parseCents(amountV) ?? 0;
     if (cents <= 0 || b.me == null) return;
     final f = Fund(
-      title: title.text.trim().isEmpty ? tr('Сбор') : title.text.trim(),
+      title: titleV.isEmpty ? tr('Сбор') : titleV,
       currency: cur,
       to: b.me!.id,
       cents: cents,
-      child: child.text.trim().isEmpty ? -1 : (parseCents(child.text) ?? -1),
+      child: childV.isEmpty ? -1 : (parseCents(childV) ?? -1),
       due: due,
       perPerson: per,
     );

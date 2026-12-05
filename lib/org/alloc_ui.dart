@@ -215,7 +215,7 @@ class _AllocEditScreenState extends State<AllocEditScreen> {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               TextField(controller: name, decoration: InputDecoration(labelText: tr('Название'))),
-              HintField(controller: kind, label: tr('Вид (не обязательно)'), hints: unitKindHints),
+              HintField(controller: kind, label: tr('Вид (не обязательно)'), hints: [for (final h in unitKindHints) tr(h)]),
               TextField(controller: cap, keyboardType: TextInputType.number, decoration: InputDecoration(labelText: tr('Мест (пусто — без ограничения)'))),
               for (final f in fields.entries) TextField(controller: f.value, decoration: InputDecoration(labelText: f.key)),
               const SizedBox(height: 12),

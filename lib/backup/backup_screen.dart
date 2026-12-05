@@ -164,6 +164,21 @@ class _TransferOutScreenState extends State<TransferOutScreen> {
   bool _lost = false; // копия на сервере пропала без подтверждения нового телефона
   Timer? _poll;
 
+  @override
+  void initState() {
+    super.initState();
+    // перенос уже начат (экран или приложение закрывали): тот же QR и то же ожидание, без новой копии
+    loadPendingTransfer().then((p) {
+      if (p == null || !mounted || _started) return;
+      setState(() {
+        _started = true;
+        _t = p.$1;
+        _noMedia = p.$2;
+      });
+      _watch(p.$1);
+    });
+  }
+
   Future<void> _start() async {
     setState(() {
       _started = true;
@@ -174,26 +189,34 @@ class _TransferOutScreenState extends State<TransferOutScreen> {
     });
     try {
       final (t, noMedia) = await startTransfer(App.read(context).repo);
+      await savePendingTransfer(t, noMedia);
       if (!mounted) return;
       setState(() {
         _t = t;
         _noMedia = noMedia;
       });
-      _poll = Timer.periodic(const Duration(seconds: 3), (_) async {
-        final st = await transferState(t);
-        if (st == TransferState.waiting) return;
-        _poll?.cancel();
-        if (!mounted) return;
-        // «забрали» — только по явному подтверждению нового телефона; пропавшая копия данные не стирает
-        if (st == TransferState.confirmed) {
-          _done();
-        } else {
-          setState(() => _lost = true);
-        }
-      });
+      _watch(t);
     } catch (e) {
       if (mounted) setState(() => _err = '$e');
     }
+  }
+
+  /// Спрашивать сервер, подтвердил ли новый телефон перенос.
+  void _watch(Transfer t) {
+    _poll?.cancel();
+    _poll = Timer.periodic(const Duration(seconds: 3), (_) async {
+      final st = await transferState(t);
+      if (st == TransferState.waiting) return;
+      _poll?.cancel();
+      // «забрали» — только по явному подтверждению нового телефона; пропавшая копия данные не стирает
+      if (st == TransferState.lost) await clearPendingTransfer();
+      if (!mounted) return;
+      if (st == TransferState.confirmed) {
+        _done();
+      } else {
+        setState(() => _lost = true);
+      }
+    });
   }
 
   Future<void> _done() async {

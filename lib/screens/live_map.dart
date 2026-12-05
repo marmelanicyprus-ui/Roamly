@@ -11,7 +11,7 @@ import 'package:intl/intl.dart';
 import 'package:maplibre_gl/maplibre_gl.dart' as ml;
 
 import '../app_state.dart';
-import '../org/org.dart' show TripTz, kTrack, planTimeLabels;
+import '../org/org.dart' show TripTz, hhmm, kTrack, planTimeLabels;
 import '../data.dart';
 import '../geo/location_service.dart';
 import '../geo/offline_maps.dart';
@@ -697,7 +697,7 @@ class _LiveMapTabState extends State<LiveMapTab> with AutomaticKeepAliveClientMi
             subtitle: Text([
               if (t.meetingTime != null) trf('в {0}', [meetingWhenLabel(t, _tz)]),
               if (t.meetingUntil > 0)
-                trf('висит до {0}:{1}', [DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).hour.toString().padLeft(2, '0'), DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).minute.toString().padLeft(2, '0')]),
+                trf('висит до {0}', [hhmm(_tz.shown(DateTime.fromMillisecondsSinceEpoch(t.meetingUntil)))]),
               if (dist != null) trf('до неё {0}', [distanceText(dist)]),
               names.isEmpty ? tr('пока никто не на месте') : trf('на месте: {0}', [names.join(', ')]),
             ].join(' · ')),

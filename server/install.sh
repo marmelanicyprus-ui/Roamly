@@ -24,7 +24,7 @@ mkdir -p data secrets caddy/sites
 # Адрес <ip>.sslip.io — по внешнему IP. Узнать его не удалось (сбой api.ipify.org) — оставляем прежний адрес,
 # а не подставляем что попало (при смене адреса Caddy перестал бы отвечать по старому).
 IP=$(curl -4 -fsS --max-time 10 https://api.ipify.org || true)
-PREV=$(cat .env compose.env 2>/dev/null | grep '^DOMAIN=' | head -n 1 | cut -d= -f2- | cut -d, -f1 | tr -d ' "')
+PREV=$( (cat .env compose.env 2>/dev/null || true) | (grep '^DOMAIN=' || true) | head -n 1 | cut -d= -f2- | cut -d, -f1 | tr -d ' "')
 if [[ "$IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   DOMAIN="${IP//./-}.sslip.io"
 elif [ -n "$PREV" ]; then

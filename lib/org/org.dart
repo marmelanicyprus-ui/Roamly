@@ -23,6 +23,7 @@ import '../app_state.dart' show TrafficMeter;
 import '../i18n.dart';
 import '../data.dart';
 import '../docs/docs_service.dart' show DocsService;
+import '../media/media_service.dart' show MediaService;
 import '../sync/direct.dart';
 import '../sync/nearby_sync.dart';
 import '../sync/push.dart' show showTripNotice;
@@ -664,6 +665,36 @@ int tripMoment(TripTz tz, DateTime day, String hm) => tz.momentOf(day, hm);
 /// Обратно: день и «ЧЧ:ММ», как их видит пользователь в поясе поездки.
 (DateTime, String) tripWall(TripTz tz, DateTime when) => (tz.dayOf(when), hhmm(tz.shown(when)));
 
+/// Момент [t], записанный при поясе [from], — тот же день и «ЧЧ:ММ» в поясе [to].
+/// Бронь «только дата» (метка 7 мс) остаётся полуднем нового пояса.
+DateTime? retimeMoment(DateTime? t, TripTz from, TripTz to) {
+  if (t == null) return null;
+  final (d, hm) = tripWall(from, t);
+  if (t.millisecond == 7) return DateTime.fromMillisecondsSinceEpoch(tripMoment(to, d, '12:00') ~/ 1000 * 1000 + 7);
+  return DateTime.fromMillisecondsSinceEpoch(tripMoment(to, d, hm));
+}
+
+/// Когда сбор (момент, мс): дата не хранится отдельно — её дают «висит до» и «ЧЧ:ММ» (сбор ≤ 24 ч до конца срока).
+/// «ЧЧ:ММ» сбора — в поясе поездки [tz] (пояс неизвестен — по часам телефона) [Решено 05.12.2026].
+int? meetingMoment(Trip t, TripTz tz) {
+  final hm = t.meetingTime;
+  if (hm == null || !hm.contains(':') || t.meetingUntil <= 0) return null;
+  final d = tz.dayOf(DateTime.fromMillisecondsSinceEpoch(t.meetingUntil));
+  var c = tripMoment(tz, d, hm);
+  if (c > t.meetingUntil) c = tripMoment(tz, DateTime(d.year, d.month, d.day - 1), hm);
+  return c;
+}
+
+/// Новое «висит до» точки сбора при смене пояса [from] → [to]: день и «ЧЧ:ММ» сбора те же,
+/// срок после сбора тот же. null — точки сбора со временем нет.
+int? retimeMeetingUntil(Trip t, TripTz from, TripTz to) {
+  if (t.meetingText == null) return null;
+  final at = meetingMoment(t, from);
+  if (at == null) return null;
+  final (d, hm) = tripWall(from, DateTime.fromMillisecondsSinceEpoch(at));
+  return t.meetingUntil + (tripMoment(to, d, hm) - at);
+}
+
 String hhmm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
 String utcLabel(int off) {
@@ -803,6 +834,10 @@ class OrgService extends ChangeNotifier {
     }
     for (final e in events) {
       if (e.type == 'obj' && e.data['kind'] == kTicket) unawaited(_fetchTicket(e.tripId, e.data['id'] as String));
+    }
+    // пояс поездки сменили не здесь — досчитать время того, что этот телефон записал, не зная о смене
+    for (final t in {for (final e in events) if (e.type == 'obj' && e.data['id'] == 'tz:${e.tripId}') e.tripId}) {
+      unawaited(fixTzLag(t));
     }
     final signTrips = {
       for (final e in events)
@@ -1282,9 +1317,15 @@ class OrgService extends ChangeNotifier {
       TrafficMeter.add(r.bodyBytes.length);
       final plain = await compute(_decrypt, [Uint8List.fromList(base64Decode(key)), r.bodyBytes]);
       await File(path).writeAsBytes(plain);
-      await http.post(Uri.https(serverHost, '/blob-have'),
-          headers: {'content-type': 'application/json', ...await ServerAuth.headers('POST', '/blob-have')},
-          body: jsonEncode({'t': NearbySync.tripHash(tripId), 'dev': repo.deviceId, 'ids': [share]}));
+      // «получено» — через общую очередь с повтором (нет сети, 403): иначе копия лежала бы на сервере до срока
+      final q = MediaService.instance;
+      if (q != null) {
+        q.haveHash(NearbySync.tripHash(tripId), share);
+      } else {
+        await http.post(Uri.https(serverHost, '/blob-have'),
+            headers: {'content-type': 'application/json', ...await ServerAuth.headers('POST', '/blob-have')},
+            body: jsonEncode({'t': NearbySync.tripHash(tripId), 'dev': repo.deviceId, 'ids': [share]}));
+      }
       return path;
     } catch (e) {
       debugPrint('org: файл $share: $e');
@@ -1344,7 +1385,29 @@ class OrgService extends ChangeNotifier {
     return out;
   }
 
+  // Загрузка билета: одна за раз и с растущей паузой после неудачи (30 с … 10 мин) — экран «Мои билеты»
+  // перечитывается на каждое изменение базы и не должен превращаться в цикл запросов.
+  final _tktBusy = <String>{};
+  final _tktRetry = <String, (DateTime, int)>{}; // билет → (не раньше, сколько раз не вышло)
+
   Future<void> _fetchTicket(String tripId, String objId) async {
+    if (_tktBusy.contains(objId)) return;
+    final wait = _tktRetry[objId];
+    if (wait != null && DateTime.now().isBefore(wait.$1)) return;
+    _tktBusy.add(objId);
+    try {
+      await _fetchTicketNow(tripId, objId);
+    } finally {
+      _tktBusy.remove(objId);
+    }
+  }
+
+  void _ticketFailed(String objId) {
+    final n = (_tktRetry[objId]?.$2 ?? 0) + 1;
+    _tktRetry[objId] = (DateTime.now().add(Duration(seconds: min(600, 30 << min(n - 1, 5)))), n);
+  }
+
+  Future<void> _fetchTicketNow(String tripId, String objId) async {
     try {
       final o = await repo.obj(objId);
       if (o == null) return;
@@ -1357,14 +1420,18 @@ class OrgService extends ChangeNotifier {
       final j = jsonDecode(utf8.decode(await direct.openSealed('${o.data['eph']}', '${o.data['box']}'))) as Map;
       final path = await fetchPrivate(tripId, '${j['share']}', '${j['key']}', '${j['name']}');
       if (path == null) {
-        // не скачалось (нет интернета) — не затирать уже скачанный файл, только запомнить название
-        if (got is! Map || got['path'] == null) await repo.setJson('tkt:$objId', {'name': '${j['name']}', 'path': null, 'sig': ''}, notify: true);
+        // не скачалось (нет интернета) — не затирать уже скачанный файл; название запоминаем один раз
+        // (запись на каждую неудачу будила бы экран, а он — новую загрузку)
+        _ticketFailed(objId);
+        if (got is! Map) await repo.setJson('tkt:$objId', {'name': '${j['name']}', 'path': null, 'sig': ''}, notify: true);
         return;
       }
+      _tktRetry.remove(objId);
       await repo.setJson('tkt:$objId', {'name': '${j['name']}', 'path': path, 'sig': sig}, notify: true);
       // гиду: «билет получен» (видно в «Гид → Билеты»)
       await repo.putObj(tripId, kTicketGot, 'tg:$objId', {'t': objId, 'sig': sig});
     } catch (e) {
+      _ticketFailed(objId);
       debugPrint('org: билет $objId: $e');
     }
   }
@@ -1375,36 +1442,133 @@ class OrgService extends ChangeNotifier {
 
   Future<void> setTripTz(String tripId, TripTz tz) => repo.putObj(tripId, kTz, 'tz:$tripId', tz.toJson());
 
-  /// Сменить пояс поездки. [retime] — сохранить «часы на стене» пунктов плана и броней:
+  /// Сменить пояс поездки. [retime] — сохранить «часы на стене» пунктов плана, броней и точки сбора:
   /// то, что гид ввёл как «09:00», останется 09:00 и в новом поясе (иначе всё уедет на разницу поясов).
   /// Возвращает, сколько пунктов и броней пересчитано.
   Future<int> changeTripTz(TripBundle b, TripTz tz, {bool retime = true}) async {
-    final old = await tripTz(b.trip.id);
-    await setTripTz(b.trip.id, tz);
+    final id = b.trip.id;
+    // сначала досчитать своё после прошлой (чужой) смены — иначе оно пересчиталось бы от неверного пояса
+    await fixTzLag(id);
+    final old = await tripTz(id);
+    await setTripTz(id, tz);
     if (!retime) return 0;
     var n = 0;
-    for (final i in await repo.plan(b.trip.id)) {
-      final (d, hm) = tripWall(old, i.when);
-      final at = tripMoment(tz, d, hm);
-      if (at == i.when.millisecondsSinceEpoch) continue;
-      await repo.editPlanFields(b.trip.id, i.id, {'at': at, 'day': d.millisecondsSinceEpoch, 'time': hm});
-      n++;
+    for (final i in await repo.plan(id)) {
+      if (await _retimePlan(i, old, tz)) n++;
     }
-    for (final x in await repo.bookings(b.trip.id)) {
-      DateTime? move(DateTime? t) {
-        if (t == null) return null;
-        final (d, hm) = tripWall(old, t);
-        // бронь «только дата» (метка 7 мс) остаётся полуднем нового пояса
-        if (t.millisecond == 7) return DateTime.fromMillisecondsSinceEpoch(tripMoment(tz, d, '12:00') ~/ 1000 * 1000 + 7);
-        return DateTime.fromMillisecondsSinceEpoch(tripMoment(tz, d, hm));
-      }
-      final s = move(x.start), e = move(x.end);
-      if (s == x.start && e == x.end) continue;
-      await repo.saveBooking(b.trip.id, Booking(
-          id: x.id, kind: x.kind, title: x.title, start: s, end: e, place: x.place, code: x.code, note: x.note, mediaId: x.mediaId, authorId: x.authorId));
-      n++;
+    for (final x in await repo.bookings(id)) {
+      if (await _retimeBooking(id, x, old, tz)) n++;
     }
+    // точка сбора: «ЧЧ:ММ» то же, значит «висит до» сдвигается на разницу поясов
+    await _retimeMeeting((await repo.bundle(id)).trip, old, tz, b.me?.id);
     return n;
+  }
+
+  Future<bool> _retimePlan(PlanItem i, TripTz from, TripTz to) async {
+    final (d, hm) = tripWall(from, i.when);
+    final at = tripMoment(to, d, hm);
+    if (at == i.when.millisecondsSinceEpoch) return false;
+    await repo.editPlanFields(i.tripId, i.id, {'at': at, 'day': d.millisecondsSinceEpoch, 'time': hm});
+    return true;
+  }
+
+  Future<bool> _retimeBooking(String tripId, Booking x, TripTz from, TripTz to) async {
+    final s = retimeMoment(x.start, from, to), e = retimeMoment(x.end, from, to);
+    if (s == x.start && e == x.end) return false;
+    await repo.saveBooking(tripId, Booking(
+        id: x.id, kind: x.kind, title: x.title, start: s, end: e, place: x.place, code: x.code, note: x.note, mediaId: x.mediaId, authorId: x.authorId));
+    return true;
+  }
+
+  Future<bool> _retimeMeeting(Trip t, TripTz from, TripTz to, String? authorId) async {
+    final until = retimeMeetingUntil(t, from, to);
+    if (until == null || until == t.meetingUntil) return false;
+    await repo.setMeeting(t, t.meetingText!, t.meetingTime!, authorId, lat: t.meetingLat, lng: t.meetingLng, until: until);
+    return true;
+  }
+
+  final _tzFixRun = <String, Future<int>>{};
+
+  /// Досчёт после смены пояса, сделанной не здесь. Тот, кто менял пояс, пересчитал только то, что видел.
+  /// Пункт плана, бронь или точку сбора, которые ЭТОТ телефон записал, ещё не зная о смене, досчитывает
+  /// он сам: «ЧЧ:ММ» остаётся тем, что вводили. Правило не зависит от часов и сходится: пересчитывает только
+  /// телефон-автор действующего значения времени и только то, что он записал до того, как получил смену
+  /// (по порядку записей в своём журнале); после пересчёта новая запись стоит уже после смены.
+  /// Возвращает, сколько записей поправлено.
+  Future<int> fixTzLag(String tripId) =>
+      _tzFixRun[tripId] ??= _fixTzLag(tripId).whenComplete(() => _tzFixRun.remove(tripId));
+
+  Future<int> _fixTzLag(String tripId) async {
+    try {
+      final o = await repo.obj('tz:$tripId');
+      if (o == null) return 0;
+      final sig = '${o.ts}:${o.device}';
+      if (await repo.getSetting('tz_fix:$tripId') == sig) return 0;
+      final log = await repo.timeLog(tripId);
+      var cur = const TripTz();
+      var curTs = -1, lastTz = -1;
+      var curDev = '';
+      // действующее значение времени: 'p:<пункт>' / 'b:<бронь>' / 'm' → кто записал, когда по журналу и при каком поясе
+      final w = <String, ({int ts, String id, String device, int idx, TripTz tz})>{};
+      void put(String key, SyncEvent e, int i) {
+        final x = w[key];
+        if (x == null || e.ts > x.ts || (e.ts == x.ts && e.id.compareTo(x.id) > 0)) {
+          w[key] = (ts: e.ts, id: e.id, device: e.device, idx: i, tz: cur);
+        }
+      }
+
+      for (var i = 0; i < log.length; i++) {
+        final e = log[i], d = e.data;
+        switch (e.type) {
+          case 'obj':
+            if (d['id'] != 'tz:$tripId') break;
+            if (e.ts > curTs || (e.ts == curTs && e.device.compareTo(curDev) > 0)) {
+              cur = d['del'] == true || d['data'] is! Map ? const TripTz() : TripTz.fromJson(d['data'] as Map);
+              curTs = e.ts;
+              curDev = e.device;
+              lastTz = i;
+            }
+          case 'plan':
+            final m = d['i'];
+            if (m is! Map || m['at'] is! num || m['at'] == 0) break;
+            // пункт создаётся один раз; любая правка времени новее создания
+            w.putIfAbsent('p:${m['id']}', () => (ts: 0, id: '', device: e.device, idx: i, tz: cur));
+          case 'plan.edit':
+            if (d['at'] is num && d['at'] != 0) put('p:${d['id']}', e, i);
+          case 'booking':
+            put('b:${d['id']}', e, i);
+          case 'meeting':
+            put('m', e, i);
+        }
+      }
+      final now = await tripTz(tripId);
+      bool same(TripTz a, TripTz b) => a.name == b.name && a.off == b.off && a.endName == b.endName && a.endOff == b.endOff;
+      final mine = {
+        for (final e in w.entries)
+          if (e.value.device == repo.deviceId && e.value.idx < lastTz && !same(e.value.tz, now)) e.key: e.value.tz,
+      };
+      var n = 0;
+      if (mine.isNotEmpty) {
+        for (final i in await repo.plan(tripId)) {
+          final from = mine['p:${i.id}'];
+          if (from != null && i.at > 0 && await _retimePlan(i, from, now)) n++;
+        }
+        for (final x in await repo.bookings(tripId)) {
+          final from = mine['b:${x.id}'];
+          if (from != null && await _retimeBooking(tripId, x, from, now)) n++;
+        }
+        final from = mine['m'];
+        if (from != null) {
+          final b = await repo.bundle(tripId);
+          if (await _retimeMeeting(b.trip, from, now, b.me?.id)) n++;
+        }
+      }
+      await repo.setSetting('tz_fix:$tripId', sig);
+      return n;
+    } catch (e) {
+      debugPrint('org: досчёт пояса $tripId: $e');
+      return 0;
+    }
   }
 
   /// Пояс по координатам (сервер → open-meteo): IANA-имя и смещение (на дату [date], если сервер умеет).
@@ -1456,8 +1620,25 @@ class OrgService extends ChangeNotifier {
     final tz = await tripTz(t.id);
     if (!tz.known || !tz.differs(now)) return null;
     final off = now.timeZoneOffset.inSeconds;
+    final since = await phoneTzSince(off);
     if (await repo.getSetting('tz_no:${t.id}') == '$off') return null;
+    // Пояс поездки только что выбрал другой гид/помощник, а этот телефон пояс не менял — «обратно» не
+    // предлагаем (иначе двое в разных поясах перетягивали бы пояс друг у друга). Телефон переедет — спросим.
+    final o = await repo.obj('tz:${t.id}');
+    if (o != null && tz.manual && o.device != repo.deviceId && o.ts > since) {
+      await repo.setSetting('tz_no:${t.id}', '$off');
+      return null;
+    }
     return off;
+  }
+
+  /// С какого времени (мс) телефон в поясе со смещением [off] — насколько это известно приложению.
+  Future<int> phoneTzSince(int off) async {
+    final p = (await repo.getSetting('tz_phone') ?? '').split(':');
+    if (p.length == 2 && p[0] == '$off') return int.tryParse(p[1]) ?? 0;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await repo.setSetting('tz_phone', '$off:$now');
+    return now;
   }
 
   /// «Не менять»: больше не спрашивать, пока телефон в этом же поясе.
@@ -1562,11 +1743,13 @@ class OrgService extends ChangeNotifier {
   /// на телефоне гида (у помощников — нет, иначе каждое напоминание приходило бы столько раз, сколько их).
   Future<void> tick() async {
     try {
+      await phoneTzSince(DateTime.now().timeZoneOffset.inSeconds);
       for (final t in await repo.trips()) {
         if (!t.isTrip || t.archived) continue;
         final now = DateTime.now();
         if (t.end.isBefore(now.subtract(const Duration(days: 1))) || t.start.isAfter(now.add(const Duration(days: 30)))) continue;
         final b = await repo.bundle(t.id);
+        await fixTzLag(t.id);
         await refreshWeather(b);
         final r = await roles(t.id);
         if (!r.isGuide(b.me?.id)) continue;

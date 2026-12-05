@@ -929,10 +929,21 @@ class _Verifier {
       if (port == null) return null;
       final back = ReceivePort();
       port.send([jobs, back.sendPort]);
-      final r = await back.first.timeout(const Duration(seconds: 60), onTimeout: () => null);
+      var dead = false;
+      final r = await back.first.timeout(const Duration(seconds: 60), onTimeout: () {
+        dead = true;
+        return null;
+      });
       back.close();
+      // поток не ответил (убит системой) — забыть его: следующая пачка запустит новый, а не будет ждать ещё 60 с
+      if (dead && identical(_port, port)) {
+        _port = null;
+        _starting = null;
+      }
       return (r as Map?)?.cast<String, bool>();
     } catch (_) {
+      _port = null;
+      _starting = null;
       return null;
     }
   }
@@ -948,6 +959,8 @@ abstract final class EvSt {
   static const unknown = 2; // тип записи этой версии неизвестен — повторится после обновления приложения
   static const failed = 3; // ошибка при применении — повторится после обновления приложения
   static const rejected = 4; // подделка (чужой телефон в ident и т.п.) — не применяется никогда
+  static const future = 5; // время записи больше чем на сутки впереди часов телефона — применится, когда время подойдёт
+  static const overflow = 6; // отложена сверх предела на телефон — пересматривается, когда автор получает права или приходит её объект
 }
 
 /// Общий объект поездки (1.1): распределение, анкета, ответ, запись, сбор, памятка, день плана…
@@ -1032,7 +1045,7 @@ class Repo extends ChangeNotifier {
     var upgradedFrom = 0;
     final db = await openDatabase(
       dbPath,
-      version: 18,
+      version: 19,
       onUpgrade: (db, from, to) async {
         upgradedFrom = from;
         if (from < 2) {
@@ -1088,6 +1101,7 @@ class Repo extends ChangeNotifier {
         if (from < 16) await _createV16Tables(db);
         if (from < 17) await _createV17Tables(db);
         if (from < 18) await _createV18(db);
+        if (from < 19) await _createV19(db);
       },
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)');
@@ -1122,6 +1136,7 @@ class Repo extends ChangeNotifier {
         await _createV16Tables(db);
         await _createV17Tables(db);
         await _createV18(db);
+        await _createV19(db);
       },
     );
     // ключ подписи записей: создаётся один раз; новый телефон получает id из ключа
@@ -1166,9 +1181,34 @@ class Repo extends ChangeNotifier {
     }
     final repo = Repo._(db, dev, seq, kp, pub);
     if (upgradedFrom > 0 && upgradedFrom < 17) await repo._afterUpgrade17();
+    if (upgradedFrom > 0 && upgradedFrom < 19) await repo._afterUpgrade19();
     await repo._reapplyAfterUpdate();
     await repo._fixWrongOrganizer();
+    await repo._releaseFuture();
     return repo;
+  }
+
+  /// Схема 19: у траты отдельная отметка для правки «описания» (название, категория, плательщик, валюта) —
+  /// правка долей (expense.edit) больше не затирает её при другом порядке прихода.
+  static Future<void> _createV19(Database db) async {
+    for (final c in const ['edit2_ts INTEGER DEFAULT 0', 'edit2_dev TEXT']) {
+      try {
+        await db.execute('ALTER TABLE expenses ADD COLUMN $c');
+      } catch (_) {} // колонка уже есть
+    }
+  }
+
+  /// После перехода на схему 19: правки трат целиком, которые прежняя версия отбросила из-за общей отметки
+  /// (пришли после более новой правки долей), применяются заново — названия и плательщики сходятся у всех.
+  Future<void> _afterUpgrade19() async {
+    await _db.transaction((tx) async {
+      for (final r in await tx.query('events',
+          where: "type = 'expense.edit2' AND (st IS NULL OR st = ${EvSt.applied})", orderBy: 'ts ASC, id ASC')) {
+        try {
+          await _apply(tx, SyncEvent.fromRow(r));
+        } catch (_) {}
+      }
+    });
   }
 
   static final _rnd = Random.secure();
@@ -1370,6 +1410,7 @@ class Repo extends ChangeNotifier {
   /// подписывать. Каждая запись применяется целиком или не применяется вовсе: при ошибке пачка повторяется
   /// по одной записи, а сломанная запись сохраняется с пометкой «ошибка» (повторится после обновления).
   Future<List<SyncEvent>> ingest(List<SyncEvent> events, {bool fromServer = false}) async {
+    await _releaseFuture();
     final known = (await tripIds()).toSet();
     final cand = <SyncEvent>[];
     final seen = <String>{};
@@ -1389,11 +1430,12 @@ class Repo extends ChangeNotifier {
     if (todo.isEmpty) return const [];
     final valid = await _verifyAll(todo);
     final fresh = <SyncEvent>[];
+    final horizon = trustedNow() + futureSlackMs;
     try {
       await _db.transaction((tx) async {
         final okEv = <SyncEvent>[];
         for (final e in todo) {
-          if (await _ingestOne(tx, e, valid[e.id], fromServer, strict: true)) {
+          if (await _ingestOne(tx, e, valid[e.id], fromServer, strict: true, horizon: horizon) && e.ts <= horizon) {
             fresh.add(e);
             okEv.add(e);
           }
@@ -1407,7 +1449,7 @@ class Repo extends ChangeNotifier {
       for (final e in todo) {
         try {
           final ok = await _db.transaction((tx) async {
-            final ok = await _ingestOne(tx, e, valid[e.id], fromServer, strict: true);
+            final ok = await _ingestOne(tx, e, valid[e.id], fromServer, strict: true, horizon: horizon) && e.ts <= horizon;
             if (ok) await _afterApplied(tx, [e]);
             return ok;
           });
@@ -1432,13 +1474,22 @@ class Repo extends ChangeNotifier {
   }
 
   /// Принять одну чужую запись: проверка подписи/ключа, вставка в журнал, применение. false — отвергнута.
-  Future<bool> _ingestOne(DatabaseExecutor tx, SyncEvent e, bool? valid, bool fromServer, {required bool strict}) async {
+  Future<bool> _ingestOne(DatabaseExecutor tx, SyncEvent e, bool? valid, bool fromServer, {required bool strict, int? horizon}) async {
     if (!await _acceptKey(tx, e, valid)) {
       debugPrint('sync: отвергнута запись ${e.type} от ${e.device} (подпись)');
       return false;
     }
     final row = e.toRow();
     if (fromServer) row['sent'] = 1;
+    if (horizon != null && e.ts > horizon) {
+      // время записи больше чем на сутки впереди: хранится (и пересылается дальше), но не применяется, пока время
+      // не подойдёт, — иначе она «побеждала» бы все правки до своей даты. У честного телефона с неверными часами
+      // запись не теряется: применится сама (см. [_releaseFuture]).
+      row['st'] = EvSt.future;
+      if (await tx.insert('events', row, conflictAlgorithm: ConflictAlgorithm.ignore) > 0) _hasFuture = true;
+      debugPrint('sync: запись ${e.type} от ${e.device} из будущего — отложена до её времени');
+      return true;
+    }
     if (await tx.insert('events', row, conflictAlgorithm: ConflictAlgorithm.ignore) == 0) return false;
     try {
       await _applyMark(tx, e);
@@ -1503,6 +1554,48 @@ class Repo extends ChangeNotifier {
     return dup.isEmpty;
   }
 
+  /// Допуск на «время записи впереди часов телефона»: сутки (ручная установка времени вместо пояса даёт до ±14 ч).
+  static const futureSlackMs = 24 * 3600000;
+
+  /// Поправка часов телефона по времени сервера (мс; сервер − телефон): её ставит обмен с сервером. 0 — неизвестна.
+  static int clockSkewMs = 0;
+
+  /// «Сейчас» с поправкой по серверу, если она известна.
+  static int trustedNow() => DateTime.now().millisecondsSinceEpoch + clockSkewMs;
+
+  bool? _hasFuture; // есть ли записи «из будущего» (null — ещё не смотрели)
+
+  /// Записи «из будущего», чьё время подошло (часы телефона ушли вперёд или были исправлены), — применить.
+  /// Вызывается при запуске и перед каждым приёмом записей; пока таких записей нет — ничего не читает.
+  Future<void> _releaseFuture() async {
+    if (_hasFuture == false) return;
+    final horizon = trustedNow() + futureSlackMs;
+    final rows = await _db.query('events', where: 'st = ${EvSt.future}', orderBy: 'ts ASC, id ASC');
+    _hasFuture = rows.any((r) => (r['ts'] as int) > horizon);
+    final due = [for (final r in rows) if ((r['ts'] as int) <= horizon) SyncEvent.fromRow(r)];
+    if (due.isEmpty) return;
+    final done = <SyncEvent>[];
+    for (final e in due) {
+      try {
+        await _db.transaction((tx) async {
+          final st = await _apply(tx, e);
+          await tx.update('events', {'st': st}, where: 'id = ?', whereArgs: [e.id]);
+          await _afterApplied(tx, [e]);
+        });
+        done.add(e);
+      } catch (err) {
+        debugPrint('sync: запись из будущего ${e.type}: $err');
+        await _db.update('events', {'st': EvSt.failed}, where: 'id = ?', whereArgs: [e.id]);
+      }
+    }
+    if (done.isEmpty) return;
+    notifyListeners();
+    for (final l in List.of(ingestListeners)) {
+      l(done);
+    }
+    _fireKeyEvents();
+  }
+
   bool _keyLostSeen = false;
 
   /// Ключ подписи утерян (копия 1.1 восстановлена после работы в 1.2): прежний id закреплён у других за старым ключом,
@@ -1521,6 +1614,7 @@ class Repo extends ChangeNotifier {
       await tx.insert('dev_keys', {'device': nd, 'pk': signPub, 'since': 1}, conflictAlgorithm: ConflictAlgorithm.ignore);
       await tx.update('members', {'device': nd}, where: 'device = ?', whereArgs: [old]);
       await tx.delete('kv', where: "k = 'key_lost_watch' OR k LIKE 'srv_cur:%'");
+      await tx.insert('kv', {'k': 'old_device_id', 'v': old}, conflictAlgorithm: ConflictAlgorithm.replace);
     });
     deviceId = nd;
     _seq = 0;
@@ -1535,60 +1629,87 @@ class Repo extends ChangeNotifier {
   }
 
   /// Повторить отложенные записи беседы (пришла роль, участник, сам объект…) — по времени.
-  /// [ids] — только записи, в которых упомянуты эти id (появился объект, которого они ждали); без [ids] — все
-  /// (изменились права или участники). Пока отложенных нет — ничего не читается.
+  /// [ids] — только записи, в которых упомянуты эти id (появился или удалён объект, которого они ждали); без [ids] —
+  /// все (изменились права или участники). Пока отложенных нет — ничего не читается.
+  /// Записи «сверх предела» ([EvSt.overflow]) тоже пересматриваются: по [ids] — те, что ждали этот объект, при смене
+  /// прав — записи телефонов, которые стали доверенными (гид, помощники).
   Future<void> _rerunPending(DatabaseExecutor tx, String tripId, {Set<String>? ids, Set<String>? types}) async {
-    if ((await tx.rawQuery('SELECT 1 FROM events WHERE trip_id = ? AND st = ${EvSt.pending} LIMIT 1', [tripId])).isEmpty) return;
+    if ((await tx.rawQuery('SELECT 1 FROM events WHERE trip_id = ? AND st IN (${EvSt.pending}, ${EvSt.overflow}) LIMIT 1', [tripId])).isEmpty) return;
     if (ids != null && ids.isEmpty) return;
     var again = true;
     var guard = 0;
     var usedChanged = false;
     var scope = ids;
+    const page = 500;
     while (again && guard++ < 5) {
       again = false;
+      if (scope == null && types == null) await _reviveOverflow(tx, tripId);
       final typeSql = types == null ? '' : ' AND type IN (${List.filled(types.length, '?').join(',')})';
-      final rows = scope == null
-          ? await tx.query('events',
-              where: 'trip_id = ? AND st = ${EvSt.pending}$typeSql',
-              whereArgs: [tripId, if (types != null) ...types],
-              orderBy: 'ts ASC, id ASC',
-              limit: 2000)
-          : await tx.query('events',
-              where: 'trip_id = ? AND st = ${EvSt.pending}$typeSql AND (${List.filled(scope.length, 'data LIKE ?').join(' OR ')})',
-              whereArgs: [tripId, if (types != null) ...types, for (final i in scope) '%$i%'],
-              orderBy: 'ts ASC, id ASC',
-              limit: 2000);
-      for (final r in rows) {
-        final e = SyncEvent.fromRow(r);
-        int st;
-        try {
-          st = await _apply(tx, e);
-        } catch (err) {
-          debugPrint('sync: отложенная ${e.type}: $err');
-          st = EvSt.failed;
-        }
-        if (st != EvSt.pending) {
-          await tx.update('events', {'st': st}, where: 'id = ?', whereArgs: [e.id]);
-          if (st == EvSt.applied) {
-            if (_changesUse(e.type)) usedChanged = true;
-            // применилась запись, от которой зависят другие: роль, участник — пересмотреть все; объект — те, что его ждали
-            if (_changesRights(e.type)) {
-              again = true;
-              scope = null;
-            } else if (scope != null) {
-              final c = _createdIds(e);
-              if (c.isNotEmpty) {
+      // постранично по (время, id): неразрешимые записи в начале очереди не закрывают путь остальным
+      var curTs = -1 << 62, curId = '';
+      while (true) {
+        final passScope = scope;
+        final rows = passScope == null
+            ? await tx.query('events',
+                where: 'trip_id = ? AND st = ${EvSt.pending}$typeSql AND (ts > ? OR (ts = ? AND id > ?))',
+                whereArgs: [tripId, if (types != null) ...types, curTs, curTs, curId],
+                orderBy: 'ts ASC, id ASC',
+                limit: page)
+            : await tx.query('events',
+                where: 'trip_id = ? AND st IN (${EvSt.pending}, ${EvSt.overflow})$typeSql AND (ts > ? OR (ts = ? AND id > ?)) '
+                    'AND (${List.filled(passScope.length, 'data LIKE ?').join(' OR ')})',
+                whereArgs: [tripId, if (types != null) ...types, curTs, curTs, curId, for (final i in passScope) '%$i%'],
+                orderBy: 'ts ASC, id ASC',
+                limit: page);
+        for (final r in rows) {
+          final e = SyncEvent.fromRow(r);
+          curTs = e.ts;
+          curId = e.id;
+          int st;
+          try {
+            st = await _apply(tx, e);
+          } catch (err) {
+            debugPrint('sync: отложенная ${e.type}: $err');
+            st = EvSt.failed;
+          }
+          if (st != EvSt.pending) {
+            await tx.update('events', {'st': st}, where: 'id = ?', whereArgs: [e.id]);
+            if (st == EvSt.applied) {
+              if (_changesUse(e.type)) usedChanged = true;
+              // применилась запись, от которой зависят другие: роль, участник — пересмотреть все; объект — те, что его ждали
+              if (_changesRights(e.type)) {
                 again = true;
-                scope = {...scope, ...c};
+                scope = null;
+              } else if (scope != null) {
+                final c = _createdIds(e);
+                if (c.isNotEmpty) {
+                  again = true;
+                  scope = {...scope, ...c};
+                }
               }
             }
           }
         }
+        if (rows.length < page) break;
       }
     }
     // изменились траты или переводы — отложенный «выход участника» мог перестать упираться в «он в деле»
     if (usedChanged && types == null) await _rerunPending(tx, tripId, types: const {'member.del'});
     await _capPending(tx, tripId);
+  }
+
+  /// Записи «сверх предела» от телефонов гида и помощников (в том числе только что назначенных) — снова в очередь:
+  /// законные записи не теряются, даже если пришли раньше записи о роли и их было больше предела.
+  Future<void> _reviveOverflow(DatabaseExecutor tx, String tripId) async {
+    if ((await tx.rawQuery('SELECT 1 FROM events WHERE trip_id = ? AND st = ${EvSt.overflow} LIMIT 1', [tripId])).isEmpty) return;
+    final r = await _rolesTx(tx, tripId);
+    final devs = {...r.everDevices, if (r.orgDevice != null) r.orgDevice!}.toList();
+    for (var i = 0; i < devs.length; i += 200) {
+      final part = devs.skip(i).take(200).toList();
+      await tx.rawUpdate(
+          'UPDATE events SET st = ${EvSt.pending} WHERE trip_id = ? AND st = ${EvSt.overflow} AND device IN (${List.filled(part.length, '?').join(',')})',
+          [tripId, ...part]);
+    }
   }
 
   /// Записи, меняющие, «в деле» ли участник (платил, есть доля, перевод): от них зависит отложенный member.del.
@@ -1619,8 +1740,9 @@ class Repo extends ChangeNotifier {
   /// Записи, от которых зависят права и участники: после них пересматриваются все отложенные.
   static bool _changesRights(String type) => const {'role', 'member', 'ident', 'trip.finish', 'member.del'}.contains(type);
 
-  /// Предел отложенных записей одного телефона в беседе: лишние (старейшие) переходят в «ошибка»
-  /// и повторятся после обновления приложения — участник не может заморозить беседу потоком записей без прав.
+  /// Предел отложенных записей одного телефона в беседе: лишние (старейшие) переходят в «сверх предела»
+  /// ([EvSt.overflow]) — участник не может заморозить беседу потоком записей без прав. Они не теряются: пересмотр —
+  /// когда приходит их объект или когда их автор становится гидом/помощником (см. [_rerunPending]).
   static const _pendingCap = 300;
 
   Future<void> _capPending(DatabaseExecutor tx, String tripId) async {
@@ -1629,12 +1751,13 @@ class Repo extends ChangeNotifier {
     for (final o in over) {
       final extra = (o['n'] as int) - _pendingCap;
       await tx.rawUpdate(
-          'UPDATE events SET st = ${EvSt.failed} WHERE id IN (SELECT id FROM events WHERE trip_id = ? AND device = ? AND st = ${EvSt.pending} ORDER BY ts ASC LIMIT ?)',
+          'UPDATE events SET st = ${EvSt.overflow} WHERE id IN (SELECT id FROM events WHERE trip_id = ? AND device = ? AND st = ${EvSt.pending} ORDER BY ts ASC LIMIT ?)',
           [tripId, o['device'], extra]);
     }
   }
 
-  /// id объектов, которые создаёт запись [e] (их могли ждать правки и удаления).
+  /// id объектов, которые создаёт или удаляет запись [e]: их могли ждать правки и удаления (правка удалённого объекта
+  /// больше не ждёт — перестаёт числиться отложенной).
   static Set<String> _createdIds(SyncEvent e) {
     final d = e.data;
     String? id;
@@ -1648,20 +1771,25 @@ class Repo extends ChangeNotifier {
       case 'call':
         id = d['room'] as String?;
       case 'msg' || 'media' || 'pin' || 'booking' || 'pack.add' || 'obj' || 'sos':
-        id = d['id'] as String?;
+        id = d['id'] is String ? d['id'] as String : null;
+      case 'expense.del' || 'transfer.del' || 'plan.del' || 'pin.del' || 'pack.del' || 'booking.del' || 'media.del' || 'msg.del':
+        id = d['id'] is String ? d['id'] as String : null;
     }
     return {if (id != null && id.isNotEmpty) id};
   }
 
   /// Версия правил применения: поднимать, когда _apply узнаёт новые типы записей или правила меняются.
-  static const _applyVer = 17;
+  static const _applyVer = 18;
 
-  /// После обновления приложения: записи, которые прежняя версия не знала или не смогла применить, — применить.
+  /// После обновления приложения: записи, которые прежняя версия не знала или не смогла применить, — применить,
+  /// а отложенные (в том числе по прежним правилам прав) — пересмотреть во всех беседах, где они есть.
   Future<void> _reapplyAfterUpdate() async {
     if (await getSetting('apply_ver') == '$_applyVer') return;
     await _db.transaction((tx) async {
       final rows = await tx.query('events', where: 'st IN (?, ?)', whereArgs: [EvSt.unknown, EvSt.failed], orderBy: 'ts ASC, id ASC');
-      final trips = <String>{};
+      final trips = <String>{
+        for (final r in await tx.rawQuery('SELECT DISTINCT trip_id FROM events WHERE st IN (${EvSt.pending}, ${EvSt.overflow})')) r['trip_id'] as String,
+      };
       for (final r in rows) {
         final e = SyncEvent.fromRow(r);
         int st;
@@ -1826,8 +1954,30 @@ class Repo extends ChangeNotifier {
     }
     if (cond.isEmpty) return const [];
     final r = await _db.query('events',
-        where: 'trip_id = ? AND (st IS NULL OR st != ?) AND (${cond.join(' OR ')})', whereArgs: args, orderBy: 'ts ASC');
-    return r.map(SyncEvent.fromRow).toList();
+        where: 'trip_id = ? AND (st IS NULL OR st != ?) AND (${cond.join(' OR ')})', whereArgs: args, orderBy: 'ts ASC, seq ASC');
+    return _seqSafeOrder(r.map(SyncEvent.fromRow).toList());
+  }
+
+  /// Порядок отдачи: по времени, но записи одного телефона — строго по его номерам. Сосед знает о нас только
+  /// «максимальный номер на телефон»: если передача оборвётся посередине, у него не останется дыры (запись с меньшим
+  /// номером, но более поздним временем — часы автора переводили назад — иначе не была бы запрошена никогда).
+  static List<SyncEvent> _seqSafeOrder(List<SyncEvent> list) {
+    final byDev = <String, List<SyncEvent>>{};
+    var sorted = true;
+    final last = <String, int>{};
+    for (final e in list) {
+      if (e.seq < (last[e.device] ?? -1)) sorted = false;
+      last[e.device] = e.seq;
+      (byDev[e.device] ??= []).add(e);
+    }
+    if (sorted) return list;
+    for (final l in byDev.values) {
+      l.sort((a, b) => a.seq.compareTo(b.seq));
+    }
+    final next = <String, int>{};
+    return [
+      for (final e in list) byDev[e.device]![(next[e.device] = (next[e.device] ?? -1) + 1)],
+    ];
   }
 
   Future<List<String>> tripIds() async =>
@@ -1844,7 +1994,8 @@ class Repo extends ChangeNotifier {
   /// Повторно применить уже полученные записи [type], относящиеся к только что появившемуся объекту
   /// (запись-правка пришла раньше записи-создания).
   Future<void> _replay(DatabaseExecutor tx, String tripId, String type, bool Function(Map x) match) async {
-    final rows = await tx.query('events', where: 'trip_id = ? AND type = ?', whereArgs: [tripId, type], orderBy: 'ts ASC, id ASC');
+    final rows = await tx.query('events',
+        where: 'trip_id = ? AND type = ? AND (st IS NULL OR st != ${EvSt.future})', whereArgs: [tripId, type], orderBy: 'ts ASC, id ASC');
     for (final r in rows) {
       final ev = SyncEvent.fromRow(r);
       if (!match(ev.data)) continue;
@@ -1913,6 +2064,18 @@ class Repo extends ChangeNotifier {
     }
   }
 
+  /// Запомнить телефон убранного участника (kv `gone_dev:<поездка>`): [replace] — телефон из строки участника на момент
+  /// удаления (главнее), иначе — из записи, пришедшей после удаления (только если телефона ещё нет).
+  Future<void> _noteGone(DatabaseExecutor tx, String tripId, String mid, String? device, {bool replace = false}) async {
+    if (device == null) return;
+    final k = 'gone_dev:$tripId';
+    final raw = (await tx.query('kv', where: 'k = ?', whereArgs: [k])).firstOrNull?['v'] as String?;
+    final g = raw == null ? <String, dynamic>{} : (jsonDecode(raw) as Map).cast<String, dynamic>();
+    if (g[mid] == device || (!replace && g[mid] != null)) return;
+    g[mid] = device;
+    await tx.insert('kv', {'k': k, 'v': jsonEncode(g)}, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
   Future<String?> _walletOfMember(DatabaseExecutor tx, String tripId, String mid) async {
     final row = (await tx.query('members', columns: ['wallet_id'], where: 'id = ?', whereArgs: [mid])).firstOrNull;
     if (row != null) return row['wallet_id'] as String?;
@@ -1946,7 +2109,7 @@ class Repo extends ChangeNotifier {
   /// (отмена — гидом в течение суток после завершения). Не зависит от порядка прихода записей.
   Future<void> _recomputeFinish(DatabaseExecutor tx, String tripId) async {
     final fins = <SyncEvent>[], unf = <SyncEvent>[];
-    for (final r in await tx.query('events', where: "trip_id = ? AND type IN ('trip.finish', 'trip.unfinish')", whereArgs: [tripId], orderBy: 'ts ASC, id ASC')) {
+    for (final r in await tx.query('events', where: "trip_id = ? AND type IN ('trip.finish', 'trip.unfinish') AND (st IS NULL OR st != ${EvSt.future})", whereArgs: [tripId], orderBy: 'ts ASC, id ASC')) {
       final e = SyncEvent.fromRow(r);
       if (!await _staffOk(tx, e)) continue;
       (e.type == 'trip.finish' ? fins : unf).add(e);
@@ -1957,6 +2120,23 @@ class Repo extends ChangeNotifier {
     }
     final win = fins.where((f) => f.ts > cut).firstOrNull;
     await tx.update('trips', {'finished_at': win?.ts ?? 0, 'finished_by': win?.data['name']}, where: 'id = ?', whereArgs: [tripId]);
+  }
+
+  /// Строка «возврат отменён»: одна на перевод (id `m-del-<перевод>`), при нескольких отменах — текст самой ранней
+  /// (время, затем текст) — одинаково на всех телефонах при любом порядке прихода.
+  Future<void> _transferDelLine(DatabaseExecutor tx, SyncEvent e, String transferId) async {
+    final text = e.data['text'] as String?;
+    if (text == null || text.isEmpty) return;
+    final lid = 'm-del-$transferId';
+    final old = (await tx.query('messages', columns: ['text', 'created'], where: 'id = ?', whereArgs: [lid])).firstOrNull;
+    if (old == null) {
+      await _sysLine(tx, lid, e, text);
+      return;
+    }
+    final ots = (old['created'] as int?) ?? 0;
+    if (e.ts < ots || (e.ts == ots && text.compareTo('${old['text']}') < 0)) {
+      await tx.update('messages', {'text': text, 'created': e.ts}, where: 'id = ?', whereArgs: [lid]);
+    }
   }
 
   Future<void> _sysLine(DatabaseExecutor tx, String id, SyncEvent e, String text, {int channel = 0, String? author, String? ref}) => tx.insert(
@@ -2008,7 +2188,11 @@ class Repo extends ChangeNotifier {
           m['device'] = null;
           m['pub'] = null;
         }
-        if (await _isDeleted(tx, m['id'] as String)) return ok;
+        if (await _isDeleted(tx, m['id'] as String)) {
+          // участника уже убрали, а его телефон узнали только сейчас — запомнить (его прежние записи остаются в силе)
+          await _noteGone(tx, e.tripId, m['id'] as String, m['device'] as String?);
+          return ok;
+        }
         if (await tx.insert('members', m, conflictAlgorithm: ignore) > 0) {
           await _replay(tx, e.tripId, 'ident', (x) => x['member'] == m['id']); // телефон и новое имя могли прийти раньше
         } else if (m['device'] != null && e.device == await _organizerTx(tx, e.tripId)) {
@@ -2023,7 +2207,13 @@ class Repo extends ChangeNotifier {
         // С 1.2: только о себе (телефон в записи = телефон автора); телефон участника не перебивается чужим.
         if (d['device'] != null && d['device'] != e.device) return EvSt.rejected;
         final mid = d['member'] as String?;
-        if (mid == null || await _isDeleted(tx, mid)) return ok;
+        if (mid == null) return ok;
+        if (await _isDeleted(tx, mid)) {
+          // member.del пришёл раньше ident: телефон убранного участника всё равно запоминается — иначе его прежние
+          // записи (он мог быть помощником) зависели бы от порядка прихода
+          await _noteGone(tx, e.tripId, mid, e.device);
+          return ok;
+        }
         final w = d['wallet'];
         if (w is Map && w['id'] is String) {
           await tx.insert('wallets', {'id': w['id'], 'trip_id': e.tripId, 'name': w['name'] ?? ''}, conflictAlgorithm: ignore);
@@ -2197,35 +2387,42 @@ class Repo extends ChangeNotifier {
         await _replay(tx, e.tripId, 'expense.edit', (x) => x['id'] == id);
         await _replay(tx, e.tripId, 'expense.edit2', (x) => x['id'] == id);
       case 'expense.edit' || 'expense.edit2':
-        // правка доли (выбывание, запись) или траты целиком: автор, плательщик, гид или помощник; последняя побеждает
+        // правка долей (выбывание, запись) или траты целиком: автор, плательщик, гид или помощник.
+        // Две независимые отметки «последняя побеждает»: суммы и доли (edit_ts — обе записи) и «описание» —
+        // название, категория, плательщик, валюта (edit2_ts — только правка целиком). Правка долей не затирает
+        // более раннюю правку названия, в каком бы порядке они ни пришли.
         final id = d['id'] as String;
-        final row = (await tx.query('expenses', columns: ['edit_ts', 'edit_dev', 'device', 'payer_id'], where: 'id = ?', whereArgs: [id])).firstOrNull;
+        final row = (await tx.query('expenses',
+                columns: ['edit_ts', 'edit_dev', 'edit2_ts', 'edit2_dev', 'device', 'payer_id'], where: 'id = ?', whereArgs: [id]))
+            .firstOrNull;
         if (row == null) return await _isDeleted(tx, id) ? ok : wait;
         if (row['device'] != e.device && await _devOf(tx, e.tripId, row['payer_id']) != e.device && !await _privAt(tx, e)) return wait;
-        if (!_newer(e, row['edit_ts'] as int?, row['edit_dev'] as String?)) return ok;
         final full = e.type == 'expense.edit2';
-        await tx.update(
-            'expenses',
-            {
-              'edit_ts': e.ts,
-              'edit_dev': e.id,
-              for (final k in full
-                  ? const ['title', 'category', 'amount_cents', 'currency', 'rate', 'trip_cents', 'payer_id', 'mode']
-                  : const ['trip_cents', 'amount_cents', 'rate', 'mode'])
-                if (d[k] != null) k: d[k],
-            },
-            where: 'id = ?',
-            whereArgs: [id]);
-        if (d['p'] is Map) {
-          await tx.delete('expense_parts', where: 'expense_id = ?', whereArgs: [id]);
-          for (final entry in (d['p'] as Map).entries) {
-            await tx.insert('expense_parts', {'expense_id': id, 'wallet_id': entry.key, 'cents': entry.value});
+        final upd = <String, Object?>{};
+        if (full && _newer(e, row['edit2_ts'] as int?, row['edit2_dev'] as String?)) {
+          upd['edit2_ts'] = e.ts;
+          upd['edit2_dev'] = e.id;
+          for (final k in const ['title', 'category', 'payer_id', 'currency']) {
+            if (d[k] != null) upd[k] = d[k];
           }
-        }
-        if (full) {
           await tx.update('messages', {if (d['title'] != null) 'text': d['title'], if (d['payer_id'] != null) 'author_id': d['payer_id']},
               where: 'ref_id = ? AND trip_id = ?', whereArgs: [id, e.tripId]);
         }
+        if (_newer(e, row['edit_ts'] as int?, row['edit_dev'] as String?)) {
+          upd['edit_ts'] = e.ts;
+          upd['edit_dev'] = e.id;
+          for (final k in const ['trip_cents', 'amount_cents', 'rate', 'mode']) {
+            if (d[k] != null) upd[k] = d[k];
+          }
+          if (d['p'] is Map) {
+            await tx.delete('expense_parts', where: 'expense_id = ?', whereArgs: [id]);
+            for (final entry in (d['p'] as Map).entries) {
+              await tx.insert('expense_parts', {'expense_id': id, 'wallet_id': entry.key, 'cents': entry.value});
+            }
+          }
+        }
+        if (upd.isEmpty) return ok;
+        await tx.update('expenses', upd, where: 'id = ?', whereArgs: [id]);
         await _resurrect(tx, e.tripId, members: [d['payer_id'] as String?], wallets: [if (d['p'] is Map) for (final k in (d['p'] as Map).keys) '$k']);
       case 'expense.del':
         final id = d['id'] as String;
@@ -2267,15 +2464,18 @@ class Repo extends ChangeNotifier {
         // отмена возврата: автор, участник перевода (его кошелёк) или гид/помощник
         final id = d['id'] as String;
         final row = (await tx.query('transfers', where: 'id = ?', whereArgs: [id])).firstOrNull;
-        if (row == null) return await _isDeleted(tx, id) ? ok : wait;
+        if (row == null) {
+          if (!await _isDeleted(tx, id)) return wait;
+          await _transferDelLine(tx, e, id); // вторая отмена того же перевода: строка одна, текст — самой ранней
+          return ok;
+        }
         final side = await tx.rawQuery('SELECT 1 FROM members WHERE trip_id = ? AND device = ? AND wallet_id IN (?, ?) LIMIT 1',
             [e.tripId, e.device, row['from_wallet'], row['to_wallet']]);
         if (row['device'] != e.device && side.isEmpty && !await _privAt(tx, e)) return wait;
         await tx.insert('deleted', {'id': id, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
         await tx.delete('transfers', where: 'id = ?', whereArgs: [id]);
         await tx.delete('messages', where: 'id = ?', whereArgs: ['m-$id']);
-        final text = d['text'] as String?;
-        if (text != null && text.isNotEmpty) await _sysLine(tx, 'm-${e.id}', e, text);
+        await _transferDelLine(tx, e, id);
       case 'plan':
         // план ведут гид и помощники
         if (!await _staffOk(tx, e)) return wait;
@@ -2392,13 +2592,7 @@ class Repo extends ChangeNotifier {
             .toSet();
         if (row['device'] != e.device && !adder.contains(e.device) && !await _privAt(tx, e)) return wait;
         if (await _memberUsed(tx, e.tripId, mid)) return wait;
-        if (row['device'] != null) {
-          final k = 'gone_dev:${e.tripId}';
-          final raw = (await tx.query('kv', where: 'k = ?', whereArgs: [k])).firstOrNull?['v'] as String?;
-          final g = raw == null ? <String, dynamic>{} : (jsonDecode(raw) as Map).cast<String, dynamic>();
-          g[mid] = row['device'];
-          await tx.insert('kv', {'k': k, 'v': jsonEncode(g)}, conflictAlgorithm: ConflictAlgorithm.replace);
-        }
+        await _noteGone(tx, e.tripId, mid, row['device'] as String?, replace: true);
         await tx.insert('deleted', {'id': mid, 'trip_id': e.tripId}, conflictAlgorithm: ignore);
         await tx.delete('members', where: 'id = ? AND trip_id = ? AND is_me = 0', whereArgs: [mid, e.tripId]);
         // одна строка на участника, сколько бы телефонов ни прислали удаление (отказ видят все)
@@ -2610,7 +2804,8 @@ class Repo extends ChangeNotifier {
 
   /// Общие объекты: что ведут гид и помощники (распределение, анкеты, запись, сборы, памятки, дни, треки, билеты…),
   /// а что — сам участник о себе (ответ, запись на активность, отметка «сдал», выбывание, «билет получил»).
-  static const _staffKinds = {'alloc', 'form', 'signup', 'fund', 'memo', 'day', 'tz', 'track', 'tkt', 'spay'};
+  /// `mark` — строка гида и отметки старта/финиша (от них зависит пояс поездки) — тоже только штаб.
+  static const _staffKinds = {'alloc', 'form', 'signup', 'fund', 'memo', 'day', 'tz', 'track', 'tkt', 'spay', 'mark'};
 
   Future<bool> _objAllowed(DatabaseExecutor tx, SyncEvent e) async {
     final d = e.data;
@@ -2618,6 +2813,19 @@ class Repo extends ChangeNotifier {
     if (await _kindOf(tx, e.tripId) != 0) return true;
     if (_staffKinds.contains(kind)) return _privAt(tx, e);
     if (await _privAt(tx, e)) return true;
+    if (kind == 'tgot') {
+      // «билет получен» — только телефон получателя этого билета (поле `to` билета); билета ещё нет — ждём его
+      final tid = (d['data'] as Map?)?['t'] ?? ('${d['id']}'.startsWith('tg:') ? '${d['id']}'.substring(3) : null);
+      if (tid is! String) return false;
+      final t = (await tx.query('objs', columns: ['data', 'del'], where: 'id = ? AND trip_id = ?', whereArgs: [tid, e.tripId])).firstOrNull;
+      if (t == null || t['del'] == 1) return false;
+      try {
+        final to = (jsonDecode(t['data'] as String) as Map)['to'];
+        return to is String && await _devOf(tx, e.tripId, to) == e.device;
+      } catch (_) {
+        return false;
+      }
+    }
     // о себе: участник в данных (или в прежней версии объекта при удалении) — это сам телефон
     Object? member = (d['data'] as Map?)?['member'];
     if (member == null && d['del'] == true) {
@@ -3757,56 +3965,104 @@ class Repo extends ChangeNotifier {
   /// Назначить роль участнику: 'guide' (передать роль гида), 'assistant', 'member'.
   Future<void> setRole(String tripId, String memberId, String role) => _one(tripId, 'role', {'member': memberId, 'role': role});
 
-  /// Роли в поездке. Гид — организатор (создатель), пока роль не передана. Запись о роли принимается,
-  /// только если её сделал телефон гида или помощника на тот момент — участник сам себя не повысит.
+  /// Роли в поездке. Гид — организатор (создатель), пока роль не передана. Запись о роли действует,
+  /// только если её сделал доверенный телефон (см. [_rolesTx]) — участник сам себя не повысит.
   Future<Roles> roles(String tripId) => _rolesTx(_db, tripId);
 
-  /// Роли по журналу до момента [at] (мс; null — все записи). Порядок — время, затем id записи (одинаково везде).
-  Future<Roles> _rolesTx(DatabaseExecutor tx, String tripId, {int? at}) async {
-    final members = await tx.query('members', columns: ['id', 'device'], where: 'trip_id = ?', whereArgs: [tripId]);
+  /// Роли по журналу. Правило зависит только от набора записей `role`, а не от порядка их прихода и не от часов
+  /// телефонов:
+  /// 1. Доверенные телефоны — телефон организатора и телефоны всех участников, которых хоть одна запись доверенного
+  ///    телефона назначала гидом или помощником (замыкание: назначенный помощник сам может назначать), а также тех,
+  ///    кто «взял роль гида» (take) записью со своего телефона. Время записей здесь не учитывается: помощник с
+  ///    отстающими часами назначает роли так же, как остальные. Доверие не истекает [Решено 05.12.2026].
+  /// 2. Текущие роли — по каждому участнику действует последняя запись доверенного телефона (время записи, затем
+  ///    её id). Гид — тот, чья последняя запись «гид» самая поздняя; нет такого — организатор. Прежние гиды остаются
+  ///    помощниками, пока их не сделают участниками. Запись take передаёт роль гида, только если на её момент нет
+  ///    помощников, а гид сутки не писал (или гида нет вовсе).
+  /// Записи «из будущего» (см. [EvSt.future]) не участвуют, пока не подойдёт их время.
+  Future<Roles> _rolesTx(DatabaseExecutor tx, String tripId) async {
+    final members = await tx.query('members', columns: ['id', 'device', 'is_child'], where: 'trip_id = ?', whereArgs: [tripId]);
     final devOf = {for (final m in members) m['id'] as String: m['device'] as String?};
+    final children = {for (final m in members) if (m['is_child'] == 1) m['id'] as String};
     // телефоны убранных из поездки участников (их прежние записи остаются в силе при любом порядке прихода)
     final goneRaw = (await tx.query('kv', where: 'k = ?', whereArgs: ['gone_dev:$tripId'])).firstOrNull?['v'] as String?;
     final gone = goneRaw == null ? const <String, dynamic>{} : (jsonDecode(goneRaw) as Map).cast<String, dynamic>();
     String? devEver(String m) => devOf[m] ?? gone[m] as String?;
     final org = await _organizerTx(tx, tripId);
     String? guide = devOf.entries.where((e) => e.value != null && e.value == org).firstOrNull?.key;
-    final assistants = <String>{};
-    final ever = <String>{if (guide != null) guide}; // id участников, когда-либо бывших гидом или помощником
-    Set<String> everDevs() => {for (final m in ever) if (devEver(m) != null) devEver(m)!};
-    bool can(String device) => device == org || ever.any((m) => devEver(m) == device);
-    final rows = await tx.query('events',
-        where: at == null ? "trip_id = ? AND type = 'role'" : "trip_id = ? AND type = 'role' AND ts <= ?",
-        whereArgs: [tripId, if (at != null) at],
-        orderBy: 'ts ASC, id ASC');
-    final adults = {
-      for (final m in await tx.query('members', columns: ['id', 'is_child'], where: 'trip_id = ?', whereArgs: [tripId]))
-        if (m['is_child'] != 1) m['id'] as String
-    };
-    for (final r in rows) {
-      final e = SyncEvent.fromRow(r);
-      if (!can(e.device)) {
-        // «взять роль гида»: взрослый берёт её себе, если помощников нет, а гид сутки не подавал признаков жизни
-        final who = e.data['member'] as String?;
-        final take = e.data['take'] == true && e.data['role'] == 'guide' && assistants.isEmpty && guide != null && who != null &&
-            devOf[who] == e.device && adults.contains(who) && await _guideSilent(tx, tripId, devOf[guide], e.ts);
-        if (!take) continue;
-      }
-      final m = e.data['member'] as String?;
-      if (m == null) continue;
-      switch (e.data['role']) {
-        case 'guide':
-          if (guide != null && guide != m) assistants.add(guide);
-          guide = m;
-          assistants.remove(m);
-        case 'assistant':
-          if (m != guide) assistants.add(m);
-        default:
-          assistants.remove(m);
-      }
-      if (e.data['role'] == 'guide' || e.data['role'] == 'assistant') ever.add(m);
+    final evs = [
+      for (final r in await tx.query('events',
+          where: "trip_id = ? AND type = 'role' AND (st IS NULL OR st != ${EvSt.future})", whereArgs: [tripId], orderBy: 'ts ASC, id ASC'))
+        SyncEvent.fromRow(r)
+    ];
+    // «взять роль гида» — запись о себе со своего телефона (взрослый)
+    bool isTake(SyncEvent e) {
+      final who = e.data['member'];
+      return e.data['take'] == true && e.data['role'] == 'guide' && who is String && !children.contains(who) && devEver(who) == e.device;
     }
-    return Roles(guide, assistants, orgDevice: org, devOf: devOf, everDevices: everDevs());
+
+    // 1. доверенные: замыкание по всем записям, без учёта времени
+    final ever = <String>{if (guide != null) guide}; // id участников, когда-либо бывших гидом или помощником
+    final trusted = <String>{if (org != null) org, if (guide != null && devEver(guide) != null) devEver(guide)!};
+    final grants = [
+      for (final e in evs)
+        if (e.data['member'] is String && (e.data['role'] == 'guide' || e.data['role'] == 'assistant')) e
+    ];
+    for (var changed = true; changed;) {
+      changed = false;
+      for (final e in grants) {
+        final m = e.data['member'] as String;
+        if (ever.contains(m)) continue;
+        if (!trusted.contains(e.device) && !isTake(e)) continue;
+        ever.add(m);
+        final dv = devEver(m);
+        if (dv != null) trusted.add(dv);
+        changed = true;
+      }
+    }
+    // 2. текущие роли: по каждому участнику действует последняя запись доверенного телефона (время, id)
+    final orgMember = guide; // гид по умолчанию — организатор
+    final last = <String, (String, int)>{}; // участник → (роль, порядковый номер записи)
+    (String?, Set<String>) state() {
+      String? g;
+      var best = -1;
+      for (final x in last.entries) {
+        if (x.value.$1 == 'guide' && x.value.$2 > best) {
+          best = x.value.$2;
+          g = x.key;
+        }
+      }
+      g ??= orgMember;
+      return (
+        g,
+        {
+          for (final x in last.entries)
+            if (x.key != g && (x.value.$1 == 'guide' || x.value.$1 == 'assistant')) x.key, // прежний гид остаётся помощником
+          if (orgMember != null && orgMember != g && !last.containsKey(orgMember)) orgMember,
+        }
+      );
+    }
+
+    for (var i = 0; i < evs.length; i++) {
+      final e = evs[i];
+      final m = e.data['member'];
+      if (m is! String) continue;
+      final role = e.data['role'] == 'guide' ? 'guide' : (e.data['role'] == 'assistant' ? 'assistant' : 'member');
+      if (e.data['take'] == true) {
+        // взять роль можно, только если помощников нет, а гид сутки не подавал признаков жизни (или гида нет)
+        if (!isTake(e)) continue;
+        final (g, as) = state();
+        if (as.isNotEmpty || m == g) continue;
+        if (g != null && !await _guideSilent(tx, tripId, devEver(g), e.ts)) continue;
+      } else if (!trusted.contains(e.device)) {
+        continue;
+      }
+      last[m] = (role, i);
+    }
+    final assistants = <String>{};
+    (guide, _) = state();
+    assistants.addAll(state().$2);
+    return Roles(guide, assistants, orgDevice: org, devOf: devOf, everDevices: trusted);
   }
 
   /// Гид не писал в журнал за последние [hours] часов до момента [at] (нет телефона у гида — тоже «молчит»).
@@ -3817,11 +4073,18 @@ class Repo extends ChangeNotifier {
     return ((r.first['n'] as int?) ?? 0) == 0;
   }
 
-  /// Можно ли мне «взять роль гида»: я взрослый, помощников нет, гид молчит больше суток. Нужна строка в «Важном» — её пишет интерфейс.
+  /// Можно ли мне «взять роль гида»: я взрослый, помощников нет, гид молчит больше суток — или гида нет вовсе
+  /// (организатор вышел из поездки). Нужна строка в «Важном» — её пишет интерфейс.
   Future<bool> canTakeGuide(String tripId) async {
     final r = await roles(tripId);
     final me = (await _db.query('members', where: 'trip_id = ? AND is_me = 1', whereArgs: [tripId])).firstOrNull;
-    if (me == null || me['is_child'] == 1 || r.guide == null || r.assistants.isNotEmpty || r.privilegedDevice(deviceId)) return false;
+    if (me == null || me['is_child'] == 1 || r.assistants.isNotEmpty || r.privilegedDevice(deviceId)) return false;
+    if (me['device'] != null && me['device'] != deviceId) return false; // место привязано к другому телефону — запись не признают
+    if (r.guide == null) {
+      // «ничей» гид. Если организатором числится мой прежний id (ключ потерян) — у остальных моё место занято старым
+      // телефоном, и мою запись они не признают: кнопку не показываем, чтобы не стать «гидом» только у себя
+      return r.orgDevice != await getSetting('old_device_id');
+    }
     return _guideSilent(_db, tripId, r.devOf[r.guide], DateTime.now().millisecondsSinceEpoch);
   }
 
@@ -3927,5 +4190,16 @@ class Repo extends ChangeNotifier {
   Future<Map<String, int>> notAppliedStats(String tripId) async {
     final r = await _db.rawQuery('SELECT type, st, COUNT(*) AS n FROM events WHERE trip_id = ? AND st > 0 GROUP BY type, st', [tripId]);
     return {for (final x in r) '${x['type']}/${x['st']}': x['n'] as int};
+  }
+
+  /// Применённые записи о времени поездки в том порядке, в каком их получил ЭТОТ телефон: смены пояса,
+  /// пункты плана и их правки, брони, точка сбора. Только чтение — для досчёта времени после чужой смены
+  /// пояса (OrgService.fixTzLag).
+  Future<List<SyncEvent>> timeLog(String tripId) async {
+    final r = await _db.rawQuery(
+        "SELECT * FROM events WHERE trip_id = ? AND st = ? AND (type IN ('plan', 'plan.edit', 'booking', 'meeting') "
+        "OR (type = 'obj' AND data LIKE ?)) ORDER BY rowid",
+        [tripId, EvSt.applied, '%"tz:$tripId"%']);
+    return [for (final x in r) SyncEvent.fromRow(x)];
   }
 }

@@ -223,31 +223,74 @@ Future<File> _confirmFile() async => File(p.join((await getApplicationSupportDir
 
 bool _confirmScheduled = false;
 
-/// Через 20 с после запуска: если ждёт подтверждение переноса и копия уже применена — сказать серверу «получено».
-/// Не вышло (нет сети) — файл остаётся, попробуем при следующем запуске.
+/// После запуска: если ждёт подтверждение переноса и копия уже применена — сказать серверу «получено».
+/// Первая попытка через 20 с, не вышло (нет сети) — ещё через 2, 10 и 30 минут; дальше — при следующем запуске
+/// (файл остаётся). Старый телефон ждёт этого подтверждения, чтобы стереть свои данные.
 void _confirmTransferSoon() {
   if (_confirmScheduled) return;
   _confirmScheduled = true;
-  Future.delayed(const Duration(seconds: 20), () async {
-    try {
-      final f = await _confirmFile();
-      if (!await f.exists()) return;
-      final pending = File(p.join((await getApplicationSupportDirectory()).path, 'restore_pending.zip'));
-      if (await pending.exists()) return; // копия ещё не применена
-      final j = (jsonDecode(await f.readAsString()) as Map).cast<String, dynamic>();
-      final r = await http
-          .post(Uri.https(serverHost, '/blob-have'),
-              headers: {'content-type': 'application/json'}, body: jsonEncode({'t': j['t'], 'dev': 'new-${newId()}', 'ids': [j['name']]}))
-          .timeout(const Duration(seconds: 15));
-      if (r.statusCode == 200) await f.delete();
-    } catch (e) {
-      debugPrint('backup: подтверждение переноса: $e');
+  () async {
+    for (final wait in const [Duration(seconds: 20), Duration(minutes: 2), Duration(minutes: 10), Duration(minutes: 30)]) {
+      await Future.delayed(wait);
+      try {
+        final f = await _confirmFile();
+        if (!await f.exists()) return;
+        final pending = File(p.join((await getApplicationSupportDirectory()).path, 'restore_pending.zip'));
+        if (await pending.exists()) return; // копия ещё не применена
+        final j = (jsonDecode(await f.readAsString()) as Map).cast<String, dynamic>();
+        final r = await http
+            .post(Uri.https(serverHost, '/blob-have'),
+                headers: {'content-type': 'application/json'}, body: jsonEncode({'t': j['t'], 'dev': 'new-${newId()}', 'ids': [j['name']]}))
+            .timeout(const Duration(seconds: 15));
+        if (r.statusCode == 200) {
+          await f.delete();
+          return;
+        }
+      } catch (e) {
+        debugPrint('backup: подтверждение переноса: $e');
+      }
     }
-  });
+  }();
+}
+
+// Начатый перенос (старый телефон): QR и ожидание переживают закрытие экрана и приложения. Хранится файлом рядом
+// с базой, а не в ней: запись в базе уехала бы в копию и на новый телефон.
+Future<File> _pendingOutFile() async => File(p.join((await getApplicationSupportDirectory()).path, 'xfer_out.json'));
+
+Future<void> savePendingTransfer(Transfer t, bool noMedia) async {
+  try {
+    await (await _pendingOutFile()).writeAsString(jsonEncode({'l': t.link, 'n': noMedia, 'ts': DateTime.now().millisecondsSinceEpoch}));
+  } catch (_) {}
+}
+
+/// Перенос, начатый не больше 26 часов назад (копия живёт на сервере сутки), и признак «без фото».
+Future<(Transfer, bool)?> loadPendingTransfer() async {
+  try {
+    final f = await _pendingOutFile();
+    if (!await f.exists()) return null;
+    final j = (jsonDecode(await f.readAsString()) as Map).cast<String, dynamic>();
+    final t = Transfer.parse('${j['l']}');
+    final age = DateTime.now().millisecondsSinceEpoch - ((j['ts'] as num?)?.toInt() ?? 0);
+    if (t == null || age < 0 || age > 26 * 3600 * 1000) {
+      await f.delete();
+      return null;
+    }
+    return (t, j['n'] == true);
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<void> clearPendingTransfer() async {
+  try {
+    final f = await _pendingOutFile();
+    if (await f.exists()) await f.delete();
+  } catch (_) {}
 }
 
 /// Старый телефон после переноса: стереть свои данные (база и файлы). Приложение нужно открыть заново.
 Future<void> wipeThisPhone(Repo repo) async {
+  await clearPendingTransfer();
   await repo.closeDb();
   final db = await _dbFile();
   for (final suffix in ['', '-wal', '-shm', '-journal']) {

@@ -30,6 +30,7 @@ import '../app_state.dart' show TrafficMeter;
 import '../bookings/recognize.dart';
 import '../data.dart';
 import '../i18n.dart';
+import '../media/media_service.dart' show MediaService;
 import '../sync/direct.dart';
 import '../sync/nearby_sync.dart';
 import '../sync/push.dart' show showTripNotice;
@@ -259,9 +260,16 @@ class DocsService extends ChangeNotifier {
     repo.memberKeyListeners.add(_onKey);
     if (timers) {
       _timer = Timer.periodic(const Duration(minutes: 10), (_) => maintain());
-      // очередь: пока есть что досылать — проверяем раз в минуту (связь могла появиться)
+      // очередь: пока есть что досылать СЕЙЧАС (получатель с ключом, а связи или сервера не было) — проверяем
+      // через 1, 2, 4, 8 минут. То, что ждёт ключа получателя или гида, досылается по событию (_onKey, роли),
+      // а не опросом; раз в 10 минут всё равно идёт общий maintain.
       _queueTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-        if (_hasQueue && serverOn()) unawaited(pumpAll()); // без связи досылать нечего
+        if (!_hasQueue || !serverOn()) return; // без связи досылать нечего
+        if (++_queueTick < _queueEvery) return;
+        _queueTick = 0;
+        unawaited(pumpAll().then((_) {
+          if (_hasQueue && _queueEvery < 8) _queueEvery *= 2;
+        }));
       });
       Future.delayed(const Duration(seconds: 30), maintain);
     }
@@ -278,6 +286,18 @@ class DocsService extends ChangeNotifier {
   Timer? _timer, _queueTimer;
   final _shareLock = _Lock(), _guideLock = _Lock();
   bool _hasQueue = true; // уточняется при первой проверке
+  int _queueEvery = 1, _queueTick = 0; // пауза между проходами очереди (минуты) растёт, пока не выходит
+
+  /// В очереди появилось новое (или пришёл ключ) — досылать без паузы.
+  void _wake() {
+    _hasQueue = true;
+    _queueEvery = 1;
+    _queueTick = 0;
+  }
+
+  /// Есть ли что досылать опросом (для теста).
+  @visibleForTesting
+  bool get hasQueue => _hasQueue;
 
   // x-dev — владелец копии: по нему сервер понимает, что получатель скачал, и удаляет её
   static Future<int> Function(String, String, Uint8List) _httpPut(String dev) => (trip, id, body) async {
@@ -295,6 +315,12 @@ class DocsService extends ChangeNotifier {
   }
 
   static Future<void> Function(String, String) _httpHave(String dev) => (trip, id) async {
+        // общая очередь «получено» с повтором (нет сети, 403 «ещё не участник») — иначе копия лежала бы на сервере до срока
+        final q = MediaService.instance;
+        if (q != null) {
+          q.haveHash(trip, id);
+          return;
+        }
         await http.post(Uri.https(serverHost, '/blob-have'),
             headers: {'content-type': 'application/json', ...await ServerAuth.headers('POST', '/blob-have')}, body: jsonEncode({'t': trip, 'dev': dev, 'ids': [id]}));
       };
@@ -554,7 +580,7 @@ class DocsService extends ChangeNotifier {
       }
       await _setShared(b.trip.id, shared);
     });
-    _hasQueue = true;
+    _wake();
     await pump(b.trip.id);
     // итог — по всем отправленным сейчас документам
     final sent = <String>{}, waiting = <String>{};
@@ -589,7 +615,7 @@ class DocsService extends ChangeNotifier {
       }
       await _setShared(tripId, shared);
     });
-    _hasQueue = true;
+    _wake();
     await pump(tripId);
   }
 
@@ -627,18 +653,25 @@ class DocsService extends ChangeNotifier {
     for (final id in await repo.tripIds()) {
       if ((await sharedIn(id)).isEmpty) continue;
       await pump(id);
-      if ((await _pendingCount(id)) > 0) any = true;
+      if ((await _pendingCount(id, sendable: true)) > 0) any = true;
     }
     _hasQueue = any;
   }
 
-  Future<int> _pendingCount(String tripId) async {
+  /// Сколько документов ещё не у всех. [sendable] — только те, что можно отправить прямо сейчас:
+  /// у получателя есть ключ и файл не отвергнут сервером как слишком большой (остальное ждёт события).
+  Future<int> _pendingCount(String tripId, {bool sendable = false}) async {
+    if (sendable && await repo.isFinished(tripId)) return 0;
     final b = await repo.bundle(tripId);
     final staff = await staffOf(b);
     var n = 0;
     for (final s in (await sharedIn(tripId)).values) {
       final all = (s['all'] as Map?) ?? const {};
-      if (staff.isEmpty || staff.any((m) => !all.containsKey(m.id))) n++;
+      if (sendable) {
+        if (s['err'] != 'big' && staff.any((m) => !all.containsKey(m.id) && m.pub != null)) n++;
+      } else if (staff.isEmpty || staff.any((m) => !all.containsKey(m.id))) {
+        n++;
+      }
     }
     return n;
   }
@@ -919,7 +952,7 @@ class DocsService extends ChangeNotifier {
 
   /// У участника появился ключ телефона — досылаем то, что ждало его (гиду или помощнику).
   void _onKey(String tripId, String memberId) {
-    _hasQueue = true;
+    _wake();
     unawaited(pump(tripId));
   }
 
@@ -1031,7 +1064,7 @@ class DocsService extends ChangeNotifier {
         return false;
       });
       if (found) {
-        _hasQueue = true;
+        _wake();
         await pump(e.tripId);
       }
     } catch (err) {

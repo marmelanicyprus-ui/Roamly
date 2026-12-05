@@ -10,7 +10,29 @@ import 'package:http/http.dart' as http;
 import 'package:ota_update/ota_update.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../i18n.dart';
+
 const _base = 'https://github.com/marmelanicyprus-ui/Roamly/releases/download/android';
+
+/// Подходит ли сборка телефону: [deviceAbi] — основная архитектура телефона (Build.SUPPORTED_ABIS[0]),
+/// [apkAbis] — для каких архитектур собран APK (с 1.2.4 — только arm64). Архитектуру узнать не удалось —
+/// не мешаем (пусть решает системный установщик).
+bool abiSupported(String? deviceAbi, List<String> apkAbis) {
+  final abi = (deviceAbi ?? '').trim().toLowerCase();
+  if (abi.isEmpty || apkAbis.isEmpty) return true;
+  return apkAbis.any((a) => a.toLowerCase() == abi);
+}
+
+/// Архитектуры сборки из version.json (поле `abis`); поля нет — сборка только для arm64 [Решено 05.12.2026].
+List<String> apkAbisOf(Map j) {
+  final a = j['abis'];
+  if (a is List && a.isNotEmpty) return [for (final x in a) '$x'];
+  return const ['arm64-v8a'];
+}
+
+/// Текст для телефона, которому новая сборка не подходит.
+String abiUnsupportedText(String version) =>
+    trf('Версия {0} не подходит этому телефону: она только для 64-битных телефонов (arm64). Установленная версия продолжит работать.', [version]);
 
 class UpdateInfo {
   final String version;
@@ -33,6 +55,22 @@ class Updater extends ChangeNotifier {
   bool installing = false;
   DateTime? _lastCheck;
   bool dismissed = false; // «позже» — до следующего запуска
+
+  /// Есть новее, но не для этого телефона (32-битный) — плашку не показываем, по кнопке объясняем.
+  UpdateInfo? unsupported;
+  String? _abi;
+  bool _abiAsked = false;
+
+  Future<String?> _deviceAbi() async {
+    if (_abiAsked) return _abi;
+    try {
+      _abi = await OtaUpdate().getAbi();
+      _abiAsked = true;
+    } catch (e) {
+      debugPrint('update: abi: $e'); // не узнали — спросим в следующий раз
+    }
+    return _abi;
+  }
 
   /// Проверить, есть ли новая версия. [force] — вручную из меню (и в роуминге тоже).
   Future<bool> check({bool force = false}) async {
@@ -61,11 +99,19 @@ class Updater extends ChangeNotifier {
         (j['size'] as num?)?.toInt() ?? 0,
         j['sha256'] as String?,
       );
-      available = info.build > currentBuild ? info : null;
-      error = null;
+      final newer = info.build > currentBuild;
+      if (newer && !abiSupported(await _deviceAbi(), apkAbisOf(j))) {
+        available = null;
+        unsupported = info;
+        error = force ? abiUnsupportedText(info.version) : null;
+      } else {
+        available = newer ? info : null;
+        unsupported = null;
+        error = null;
+      }
     } catch (e) {
       debugPrint('update: $e');
-      if (force) error = 'Не удалось проверить: нет связи';
+      if (force) error = tr('Не удалось проверить: нет связи');
     }
     notifyListeners();
     return available != null;
@@ -96,23 +142,25 @@ class Updater extends ChangeNotifier {
               progress = null;
               installing = false;
               error = switch (e.status) {
-                OtaStatus.PERMISSION_NOT_GRANTED_ERROR => 'Разрешите Roamly устанавливать приложения (спросит Android)',
-                OtaStatus.CHECKSUM_ERROR => 'Файл скачался с ошибкой, попробуйте ещё раз',
-                OtaStatus.DOWNLOAD_ERROR => 'Не скачалось: нет связи',
-                _ => 'Не получилось обновить: ${e.value ?? e.status.name}',
+                OtaStatus.PERMISSION_NOT_GRANTED_ERROR => tr('Разрешите Roamly устанавливать приложения (спросит Android)'),
+                OtaStatus.CHECKSUM_ERROR => tr('Файл скачался с ошибкой, попробуйте ещё раз'),
+                OtaStatus.DOWNLOAD_ERROR => tr('Не скачалось: нет связи'),
+                // установщик отказал из-за архитектуры (INSTALL_FAILED_NO_MATCHING_ABIS) — объясняем по-человечески
+                _ when (e.value ?? '').toUpperCase().contains('ABI') => abiUnsupportedText(info.version),
+                _ => trf('Не получилось обновить: {0}', [e.value ?? e.status.name]),
               };
           }
           notifyListeners();
         },
         onError: (Object err) {
           progress = null;
-          error = 'Не получилось обновить: $err';
+          error = trf('Не получилось обновить: {0}', [err]);
           notifyListeners();
         },
       );
     } catch (e) {
       progress = null;
-      error = 'Не получилось обновить: $e';
+      error = trf('Не получилось обновить: {0}', [e]);
       notifyListeners();
     }
   }

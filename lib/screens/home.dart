@@ -997,7 +997,13 @@ class _ForceBanner extends StatelessWidget {
             ? null
             : FilledButton(
                 onPressed: () async {
-                  if (await updater.check(force: true)) updater.install();
+                  final messenger = ScaffoldMessenger.of(context);
+                  if (await updater.check(force: true)) {
+                    updater.install();
+                  } else if (updater.error != null) {
+                    // обновить нельзя (нет связи или сборка не для этого телефона) — сказать почему
+                    messenger.showSnackBar(SnackBar(content: Text(updater.error!)));
+                  }
                 },
                 child: Text(tr('Обновить')),
               ),

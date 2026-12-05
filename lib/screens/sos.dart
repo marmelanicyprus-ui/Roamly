@@ -104,7 +104,7 @@ class SosScreen extends StatefulWidget {
   State<SosScreen> createState() => _SosScreenState();
 }
 
-class _SosScreenState extends State<SosScreen> {
+class _SosScreenState extends State<SosScreen> with WidgetsBindingObserver {
   TripBundle? _b;
   List<PlanItem> _plan = [];
   String _country = 'EU';
@@ -115,13 +115,60 @@ class _SosScreenState extends State<SosScreen> {
   TripTz _tz = const TripTz();
   Position? _sentPos; // место, которое уже ушло в тревоге
   LocationService? _loc;
+  bool _started = false;
+  String? _locProblem; // 'off' — геолокация выключена, 'denied' — нет разрешения
 
   void _onLoc() {
-    if (mounted && _sosId != null) setState(() {});
+    if (!mounted) return;
+    final me = _loc?.me;
+    if (me != null && (_pos == null || me.timestamp.isAfter(_pos!.timestamp))) {
+      setState(() => _pos = me);
+    } else if (_sosId != null) {
+      setState(() {});
+    }
+  }
+
+  /// Разрешение и включённая геолокация — проверяются при открытии экрана и перед тревогой.
+  Future<void> _checkLoc() async {
+    final loc = _loc;
+    if (loc == null) return;
+    final p = await loc.locationProblem();
+    if (!mounted) return;
+    setState(() => _locProblem = p);
+    if (p != null) return;
+    try {
+      final pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 20)));
+      if (!mounted) return;
+      setState(() => _pos = pos);
+      // страну определяем ещё раз по настоящим координатам, если её не выбирали руками
+      final s = App.read(context);
+      if (await s.repo.getSetting('sos_country:${widget.tripId}') == null) {
+        final c = await detectSosCountry(lat: pos.latitude, lng: pos.longitude);
+        if (mounted) setState(() => _country = c);
+      }
+    } catch (_) {}
+  }
+
+  String get _locProblemText => _locProblem == 'denied'
+      ? tr('Нет разрешения на геопозицию — тревога уйдёт без места')
+      : tr('Геопозиция выключена — тревога уйдёт без места');
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // вернулись из настроек телефона — геолокацию могли включить
+    if (state == AppLifecycleState.resumed && _pos == null) _checkLoc();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _loc?.removeListener(_onLoc);
     super.dispose();
   }
@@ -129,9 +176,11 @@ class _SosScreenState extends State<SosScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_b != null) return;
+    if (_started) return;
+    _started = true;
     final s = App.read(context);
     _loc = s.location..addListener(_onLoc);
+    _checkLoc();
     s.repo.bundle(widget.tripId).then((b) async {
       final plan = await s.repo.plan(widget.tripId);
       // страна выбирается на поездку: своя у каждой (в одной — Греция, в другой — Таиланд)
@@ -153,17 +202,6 @@ class _SosScreenState extends State<SosScreen> {
     Battery().batteryLevel.then((v) {
       if (mounted) setState(() => _battery = v);
     }).catchError((_) {});
-    Geolocator.getCurrentPosition(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 20)))
-        .then((p) async {
-      if (!mounted) return;
-      setState(() => _pos = p);
-      // страну определяем ещё раз по настоящим координатам, если её не выбирали руками
-      final s = App.read(context);
-      if (await s.repo.getSetting('sos_country:${widget.tripId}') == null) {
-        final c = await detectSosCountry(lat: p.latitude, lng: p.longitude);
-        if (mounted) setState(() => _country = c);
-      }
-    }).catchError((_) {});
   }
 
   Future<void> _call(String number) async {
@@ -178,6 +216,14 @@ class _SosScreenState extends State<SosScreen> {
     final s = App.read(context);
     final b = _b!;
     setState(() => _sending = true);
+    // места нет: проверяем разрешение и геолокацию ещё раз (тревога уходит в любом случае — она важнее)
+    if (_pos == null) {
+      final p = await s.location.locationProblem();
+      if (mounted) setState(() => _locProblem = p);
+      if (p != null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_locProblemText)));
+      }
+    }
     final id = await s.repo.raiseSos(widget.tripId,
         memberId: b.me?.id, name: b.me?.name ?? s.myName, lat: _pos?.latitude, lng: _pos?.longitude, acc: _pos?.accuracy, battery: _battery);
     s.server.poke();
@@ -188,11 +234,14 @@ class _SosScreenState extends State<SosScreen> {
         _sending = false;
       });
     }
-    _startFollow();
+    // не через context: экран могли закрыть, пока тревога записывалась, — досылка места всё равно нужна
+    s.location.followSos(widget.tripId, sent: _sentPos);
+    if (_locProblem == null && _pos == null) unawaited(_checkLoc());
   }
 
-  /// Пока тревога поднята, место досылается всем — это делает LocationService, поэтому и после закрытия экрана.
-  void _startFollow() => App.read(context).location.followSos(widget.tripId, sent: _sentPos);
+  /// Пока тревога поднята, место досылается всем — это делает LocationService, поэтому и после закрытия экрана
+  /// и в свёрнутом приложении (служба с уведомлением).
+  void _startFollow() => _loc?.followSos(widget.tripId, sent: _sentPos);
 
   Future<void> _cancel() async {
     final s = App.read(context);
@@ -290,9 +339,29 @@ class _SosScreenState extends State<SosScreen> {
                       Text(
                         _sosId == null
                             ? tr('У всех участников зазвонит, даже без звука, с вашим местом и зарядом. Рядом — напрямую по цепочке телефонов, без интернета.')
-                            : trf('Участники видят ваше место{0}. Снимите тревогу, когда всё в порядке.', [_pos == null ? ' (GPS ещё ищет)' : '']),
+                            : _pos == null && _locProblem != null
+                                ? tr('Участники получили тревогу, но без вашего места. Снимите тревогу, когда всё в порядке.')
+                                : trf('Участники видят ваше место{0}. Снимите тревогу, когда всё в порядке.', [_pos == null ? tr(' (GPS ещё ищет)') : '']),
                         style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
                       ),
+                      if (_pos == null && _locProblem != null) ...[
+                        const SizedBox(height: 8),
+                        Row(children: [
+                          const Icon(Icons.location_off_outlined, color: red, size: 20),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text(_locProblemText, style: const TextStyle(fontSize: 13, color: red, fontWeight: FontWeight.w600))),
+                          TextButton(
+                            onPressed: () async {
+                              if (_locProblem == 'denied') {
+                                await Geolocator.openAppSettings();
+                              } else {
+                                await Geolocator.openLocationSettings();
+                              }
+                            },
+                            child: Text(tr('Включить')),
+                          ),
+                        ]),
+                      ],
                       const SizedBox(height: 10),
                       if (_sosId == null)
                         FilledButton(

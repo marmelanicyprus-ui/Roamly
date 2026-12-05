@@ -38,6 +38,9 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
   Map<String, String> _marks = {};
   String _guide = '';
   LatLng? _center; // где открыть карту выбора: рядом с другими точками плана
+  // только чтение: при открытии — как сказал вызвавший экран, дальше пересчитывается (роль сняли или дали,
+  // поездку завершили — кнопки правки на открытом экране меняются сразу)
+  late bool _ro = widget.readOnly;
 
   @override
   Future<void> reload() async {
@@ -55,8 +58,11 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
       if (m != null) media[id] = m;
     }
     final local = await repo.localMediaFiles();
+    final tripId = widget.b.trip.id;
+    final ro = widget.b.trip.isTrip ? (await repo.isFinished(tripId) || !await repo.isPrivileged(tripId)) : widget.readOnly;
     if (mounted) {
       setState(() {
+        _ro = ro;
         _i = i;
         _media = media;
         _local = local;
@@ -196,7 +202,7 @@ class _PlanItemScreenState extends State<PlanItemScreen> with RepoListener<PlanI
     final i = _i;
     final cs = Theme.of(context).colorScheme;
     if (i == null) return Scaffold(appBar: AppBar(), body: const Center(child: CircularProgressIndicator()));
-    final ro = widget.readOnly;
+    final ro = _ro;
     final tz = DateTime.now().timeZoneName;
     final (big, small) = planTimeLabels(i.when, _tz);
     return Scaffold(

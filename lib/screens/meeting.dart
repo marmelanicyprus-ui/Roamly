@@ -11,7 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app_state.dart';
 import '../data.dart';
 import '../geo/offline_maps.dart' show mapStyle;
-import '../org/org.dart' show TripTz, tripMoment, hhmm;
+import '../org/org.dart' show TripTz, tripMoment, hhmm, meetingMoment;
 import '../share/suggest.dart' show suggestMeeting;
 
 Future<LatLng?> myLocation(BuildContext context) async {
@@ -45,12 +45,8 @@ Future<void> openInMaps(double lat, double lng, String label) async {
 /// Когда сбор (момент): дата не хранится отдельно — её дают «висит до» и «ЧЧ:ММ» (сбор ≤ 24 ч до конца срока).
 /// «ЧЧ:ММ» сбора — в поясе поездки [tz] (пояс неизвестен — по часам телефона) [Решено 05.12.2026].
 DateTime? meetingAt(Trip t, [TripTz tz = const TripTz()]) {
-  final hm = t.meetingTime;
-  if (hm == null || !hm.contains(':') || t.meetingUntil <= 0) return null;
-  final d = tz.dayOf(DateTime.fromMillisecondsSinceEpoch(t.meetingUntil));
-  var c = tripMoment(tz, d, hm);
-  if (c > t.meetingUntil) c = tripMoment(tz, DateTime(d.year, d.month, d.day - 1), hm);
-  return DateTime.fromMillisecondsSinceEpoch(c);
+  final c = meetingMoment(t, tz);
+  return c == null ? null : DateTime.fromMillisecondsSinceEpoch(c);
 }
 
 /// «Часы на стене» в поясе поездки как обычный DateTime (для выбора дня и времени).
@@ -347,18 +343,22 @@ Future<void> editMeeting(BuildContext context, TripBundle b, {String? text, Stri
           if (staff && t.meetingText != null && text == null)
             TextButton(onPressed: () => Navigator.pop(ctx, 'clear'), child: Text(tr('Снять'), style: TextStyle(color: Theme.of(ctx).colorScheme.error))),
           TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('Отмена'))),
-          FilledButton(onPressed: () => Navigator.pop(ctx, 'ok'), child: Text(staff ? tr('Закрепить') : tr('Предложить'))),
+          // на прошедшее время точку не ставим: она истекла бы сразу и молча
+          FilledButton(onPressed: past ? null : () => Navigator.pop(ctx, 'ok'), child: Text(staff ? tr('Закрепить') : tr('Предложить'))),
         ],
       );
     }),
   );
+  // контроллер живёт до конца закрытия диалога (поле ещё на экране во время анимации)
+  final placeText = place.text;
+  Future.delayed(const Duration(seconds: 1), place.dispose);
   if (!context.mounted) return;
   if (ok == 'clear') {
     await repo.clearMeeting(t, b.me?.id, b.me?.name ?? s.myName);
     return;
   }
   if (ok != 'ok') return;
-  var name = place.text.trim();
+  var name = placeText.trim();
   if (name.isEmpty && point == null) return;
   if (name.isEmpty) name = tr('Точка на карте');
   final hh = time.hour.toString().padLeft(2, '0');

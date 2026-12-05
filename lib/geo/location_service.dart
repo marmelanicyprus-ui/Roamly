@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 
 import '../data.dart';
+import '../i18n.dart';
 
 /// Последнее известное место участника.
 class MemberPos {
@@ -99,12 +100,33 @@ class LocationService extends ChangeNotifier {
     sosActive.value = {...sosActive.value, tripId};
     unawaited(_sosTick(tripId));
     _sosTimers[tripId] = Timer.periodic(const Duration(seconds: 30), (_) => _sosTick(tripId));
+    // свёрнутое приложение (звонок 112 уводит его в фон) тоже должно досылать место — нужна фоновая служба
+    unawaited(_restartIfNeeded());
   }
 
   void stopSosFollow(String tripId) {
     _sosTimers.remove(tripId)?.cancel();
     _sosSent.remove(tripId);
-    if (sosActive.value.contains(tripId)) sosActive.value = {...sosActive.value}..remove(tripId);
+    if (sosActive.value.contains(tripId)) {
+      sosActive.value = {...sosActive.value}..remove(tripId);
+      unawaited(_restartIfNeeded());
+    }
+  }
+
+  /// Можно ли сейчас получить место: null — да; 'off' — геолокация на телефоне выключена;
+  /// 'denied' — нет разрешения. Спрашивает разрешение, если его ещё не спрашивали.
+  Future<String?> locationProblem() async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) return 'off';
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
+      if (perm != LocationPermission.always && perm != LocationPermission.whileInUse) return 'denied';
+      permission = true;
+      if (_sub == null) unawaited(start()); // слежение не шло (геолокацию включили или разрешение дали только что)
+      return null;
+    } catch (_) {
+      return 'off';
+    }
   }
 
   /// После запуска: своя тревога ещё не снята — продолжить досылку места.
@@ -125,10 +147,17 @@ class LocationService extends ChangeNotifier {
         stopSosFollow(tripId); // тревогу сняли (здесь или на другом экране)
         return;
       }
-      final p = await Geolocator.getCurrentPosition(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high))
-          .timeout(const Duration(seconds: 20));
-      me = p;
-      notifyListeners();
+      // свежее место из потока слежения (в фоне его даёт служба с уведомлением); нет — спрашиваем сами
+      var p = me;
+      if (p == null || DateTime.now().difference(p.timestamp) > const Duration(seconds: 45)) {
+        if (_sub == null) unawaited(_restartIfNeeded()); // разрешение дали или геолокацию включили уже после тревоги
+        p = await Geolocator.getCurrentPosition(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high))
+            .timeout(const Duration(seconds: 20));
+        me = p;
+        notifyListeners();
+      }
+      // пока искали место, тревогу могли снять — в снятую ничего не дописываем
+      if (!sosActive.value.contains(tripId)) return;
       final old = _sosSent[tripId];
       if (old == null || Geolocator.distanceBetween(old.latitude, old.longitude, p.latitude, p.longitude) > 30) {
         _sosSent[tripId] = p;
@@ -136,6 +165,7 @@ class LocationService extends ChangeNotifier {
         try {
           bat = await _bat.batteryLevel;
         } catch (_) {}
+        if (!sosActive.value.contains(tripId)) return;
         await repo.updateSosLoc(tripId, mine['id'] as String, lat: p.latitude, lng: p.longitude, acc: p.accuracy, battery: bat);
         onSosSent?.call();
       }
@@ -253,12 +283,19 @@ class LocationService extends ChangeNotifier {
                 accuracy: acc,
                 distanceFilter: dist,
                 intervalDuration: interval,
-                foregroundNotificationConfig: const ForegroundNotificationConfig(
-                  notificationTitle: 'Roamly делится местом',
-                  notificationText: 'Его видят только участники поездки. Выключить — на карте поездки',
-                  notificationChannelName: 'Место для поездки',
-                  setOngoing: true,
-                ),
+                foregroundNotificationConfig: sosActive.value.isNotEmpty
+                    ? ForegroundNotificationConfig(
+                        notificationTitle: tr('Тревога SOS: Roamly передаёт ваше место'),
+                        notificationText: tr('Группа видит, где вы. Снимите тревогу, когда всё в порядке'),
+                        notificationChannelName: 'Место для поездки',
+                        setOngoing: true,
+                      )
+                    : const ForegroundNotificationConfig(
+                        notificationTitle: 'Roamly делится местом',
+                        notificationText: 'Его видят только участники поездки. Выключить — на карте поездки',
+                        notificationChannelName: 'Место для поездки',
+                        setOngoing: true,
+                      ),
               )
             : AndroidSettings(accuracy: acc, distanceFilter: dist, intervalDuration: interval),
       ).listen(_onPosition, onError: (e) => debugPrint('loc: $e'));
@@ -296,12 +333,14 @@ class LocationService extends ChangeNotifier {
   Future<(LocationAccuracy, int, Duration, String)?> _profile() async {
     if (_fg) return (LocationAccuracy.high, 15, const Duration(seconds: 10), 'fg');
     if (!await _needBackground()) return null;
+    if (sosActive.value.isNotEmpty) return (LocationAccuracy.high, 15, const Duration(seconds: 15), 'bg-sos');
     if (await _meetingPending()) return (LocationAccuracy.high, 15, const Duration(seconds: 20), 'bg-meet');
     return (LocationAccuracy.medium, 50, const Duration(minutes: 1), 'bg');
   }
 
-  /// Нужна ли работа в фоне: идёт поездка (не завершена) и место в ней видно всегда.
+  /// Нужна ли работа в фоне: поднята моя тревога SOS или идёт поездка (не завершена) и место в ней видно всегда.
   Future<bool> _needBackground() async {
+    if (sosActive.value.isNotEmpty) return true; // моя тревога: место досылается и в свёрнутом приложении
     for (final t in await repo.trips()) {
       if (!t.isTrip || t.phase != 'active' || await repo.isFinished(t.id)) continue;
       if (await mode(t.id) == 'always' && await hiddenUntil() == null) return true;

@@ -71,7 +71,7 @@ class ServerSync extends ChangeNotifier {
   bool blocked = false;
 
   /// Сервер не принял ключ этого телефона (за этим id закреплён другой ключ): связи не будет, пока владелец не сбросит
-  /// закрепление в админке («Удалить данные»). Телефон повторяет попытку раз в 5 минут.
+  /// закрепление в админке («Сбросить ключ» у этого телефона). Телефон повторяет попытку раз в 5 минут.
   bool authFailed = false;
   bool _helloSigned = false;
   bool _needNonce = false; // сервер ответил auth на hello без подписи: в следующий раз ждём вызов дольше
@@ -181,7 +181,7 @@ class ServerSync extends ChangeNotifier {
       });
       _send({'k': 'state', 'fg': _fg});
       if (_pushToken != null) _send({'k': 'push', 'token': _pushToken, 'rich': true});
-      await _subscribe();
+      await _subscribe(force: true);
       _scheduleFlush();
     } catch (e) {
       debugPrint('server: нет соединения: $e');
@@ -204,6 +204,8 @@ class ServerSync extends ChangeNotifier {
   Future<void> _evQueue = Future.value();
 
   void _close() {
+    _subLater?.cancel();
+    _lastSubKey = '';
     _sub?.cancel();
     _sub = null;
     _ch?.sink.close();
@@ -218,15 +220,35 @@ class ServerSync extends ChangeNotifier {
     _ch?.sink.add(raw);
   }
 
-  Future<void> _subscribe() async {
+  DateTime _lastSub = DateTime(2000);
+  String _lastSubKey = '';
+  Timer? _subLater;
+
+  /// Подписаться на свои беседы. Сервер принимает не больше 20 подписок в минуту с соединения и лишние молча
+  /// отбрасывает, поэтому: тот же набор бесед (возврат приложения на экран) — не чаще раза в 5 с, новый — не чаще
+  /// раза в 3 с. [force] — первая подписка после соединения.
+  Future<void> _subscribe({bool force = false}) async {
     final ids = await repo.tripIds();
-    _hashToTrip = {for (final id in ids) NearbySync.tripHash(id): id};
+    final map = {for (final id in ids) NearbySync.tripHash(id): id};
+    final muted = await repo.mutedTrips();
+    final key = '${(map.keys.toList()..sort()).join(',')}|${([for (final id in muted) NearbySync.tripHash(id)]..sort()).join(',')}';
+    if (!force) {
+      final since = DateTime.now().difference(_lastSub);
+      if (key == _lastSubKey && since < const Duration(seconds: 5)) return;
+      if (since < const Duration(seconds: 3)) {
+        final ch = _ch;
+        await Future.delayed(const Duration(seconds: 3) - since);
+        if (_ch != ch || ch == null) return; // связь за это время сменилась — там подписка своя
+      }
+    }
+    _lastSub = DateTime.now();
+    _lastSubKey = key;
+    _hashToTrip = map;
     final trips = <String, int>{};
     _histDone.clear(); // сервер начнёт выдачу истории заново
     for (final h in _hashToTrip.keys) {
       trips[h] = int.tryParse(await repo.getSetting('srv_cur:$h') ?? '') ?? 0;
     }
-    final muted = await repo.mutedTrips();
     _send({
       'k': 'sub',
       'trips': trips,
@@ -263,6 +285,13 @@ class ServerSync extends ChangeNotifier {
         }
         _onClosed();
         notifyListeners();
+      case 'sublater':
+        // сервер принял подписку не целиком (лимит на адрес или частоту): повторить позже
+        final s = ((m['s'] as num?)?.toInt() ?? 60).clamp(5, 900);
+        _subLater?.cancel();
+        _subLater = Timer(Duration(seconds: s), () {
+          if (state == ServerState.online) _subscribe(force: true);
+        });
       case 'blocked':
         blocked = true;
         notifyListeners();

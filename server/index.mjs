@@ -109,7 +109,7 @@ try { db.exec('ALTER TABLE devices ADD COLUMN pk_conf_ts INTEGER'); } catch {}
 const qPk = db.prepare('SELECT pk FROM devices WHERE dev = ?');
 const qSetPk = db.prepare('INSERT INTO devices (dev, seen, pk, pk_ts) VALUES (?, ?, ?, ?) ON CONFLICT(dev) DO UPDATE SET pk_ts = CASE WHEN devices.pk IS NULL THEN excluded.pk_ts ELSE devices.pk_ts END, pk = COALESCE(devices.pk, excluded.pk)');
 const qPkConflict = db.prepare('UPDATE devices SET pk_conf = COALESCE(pk_conf, 0) + 1, pk_conf_ts = ? WHERE dev = ?');
-/** За этим id закреплён другой ключ (или пришли без подписи): отметка для админки (не чаще 20 в час на телефон). */
+/** С этим id пришли с другим ключом, чем закреплён: отметка для админки (не чаще 20 в час на телефон). */
 function keyConflict(dev) {
   if (!allow(`conf:${dev}`, 20)) return;
   qPkConflict.run(Date.now(), dev);
@@ -138,7 +138,7 @@ function checkDev(dev, pk, msg, sig) {
     if (!edOk(key, msg, sig)) return null;
     return known || isDerived(dev) ? 'signed' : 'unpinned';
   }
-  if (known) keyConflict(dev); // телефон 1.1, за id которого уже закреплён ключ, — владелец увидит это в админке
+  // (без подписи конфликтом не считаем: так же выглядит свой телефон 1.2 на медленной сети, не дождавшийся вызова)
   if (known || isDerived(dev)) return null; // телефон 1.2 всегда подписывает
   return 'legacy';
 }

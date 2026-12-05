@@ -24,6 +24,7 @@ import '../media/media_service.dart';
 import '../media/media_widgets.dart';
 import '../money.dart';
 import '../theme.dart';
+import '../org/org.dart' show TripTz, hhmm;
 import '../org/todo_bar.dart' show TodoBar;
 import 'add_expense.dart';
 import 'meeting.dart';
@@ -57,6 +58,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab>, Automatic
   Map<String, String> _expAuthors = {}; // трата → телефон, который её записал
   Set<String> _excludedDevs = {}; // выбывшие участники: в «прочитано всеми» не считаются
   bool _staff = true; // гид или помощник (в группе и личном — да)
+  TripTz _tz = const TripTz(); // пояс поездки (время точки сбора)
   List<Receipt> _rcpt = [];
   int? _unsentSince;
   Map<String, Media> _media = {};
@@ -183,7 +185,10 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab>, Automatic
     if (!mounted) return;
     final roles = widget.b.trip.isTrip || widget.b.trip.isGroup ? await App.read(context).org.roles(id) : null;
     if (!mounted) return;
+    final tz = widget.b.trip.isTrip && widget.channel == 1 ? await App.read(context).org.tripTz(id) : const TripTz();
+    if (!mounted) return;
     setState(() {
+      _tz = tz;
       // пока читали старое — считаем чужие новые, чтобы показать «↓ N новых»
       if (_lastId != null && msgs.isNotEmpty && msgs.last.id != _lastId && _scroll.hasClients && _scroll.offset > 250) {
         final at = msgs.indexWhere((m) => m.id == _lastId);
@@ -530,6 +535,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab>, Automatic
   void _messageMenu(Message m, bool mine) {
     final myReaction = _reactions[m.id]?[widget.b.me?.id ?? ''];
     final media = _mediaOf(m);
+    final delAny = widget.b.trip.isTrip && _staff && !mine; // гид и помощник: «Удалить у всех» чужое
     showModalBottomSheet(
       context: context,
       showDragHandle: true,
@@ -650,7 +656,8 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab>, Automatic
                   });
                 },
               ),
-            if (mine && media != null)
+            // чужое сообщение в поездке могут убрать гид и помощник (слой данных это разрешает)
+            if ((mine || delAny) && media != null)
               ListTile(
                 leading: const Icon(Icons.delete_outline),
                 title: Text(tr('Удалить у всех')),
@@ -659,7 +666,7 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab>, Automatic
                   confirmDeleteMedia(context, media);
                 },
               )
-            else if (mine && m.kind == MsgKind.text)
+            else if ((mine || delAny) && m.kind == MsgKind.text)
               ListTile(
                 leading: const Icon(Icons.delete_outline),
                 title: Text(tr('Удалить у всех')),
@@ -884,9 +891,10 @@ class _ChatTabState extends State<ChatTab> with RepoListener<ChatTab>, Automatic
             child: ListTile(
               dense: true,
               leading: Icon(Icons.flag_outlined, color: cs.primary),
-              title: Text(trf('Точка сбора · {0}', [t.meetingTime ?? '']), style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
+              // время сбора и «висит до» — по поясу поездки, с днём, если он не сегодня
+              title: Text(trf('Точка сбора · {0}', [meetingWhenLabel(t, _tz)]), style: TextStyle(color: cs.primary, fontWeight: FontWeight.w600)),
               subtitle: Text(t.meetingUntil > 0
-                  ? trf('{0} · висит до {1}:{2}', [t.meetingText!, DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).hour.toString().padLeft(2, '0'), DateTime.fromMillisecondsSinceEpoch(t.meetingUntil).minute.toString().padLeft(2, '0')])
+                  ? trf('{0} · висит до {1}', [t.meetingText!, hhmm(_tz.shown(DateTime.fromMillisecondsSinceEpoch(t.meetingUntil)))])
                   : t.meetingText!),
               trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                 if (t.meetingLat != null)

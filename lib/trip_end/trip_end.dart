@@ -17,7 +17,7 @@ import '../app_state.dart';
 import '../data.dart';
 import '../money.dart';
 import '../sync/nearby_sync.dart' show NearbySync;
-import '../sync/server_sync.dart' show serverHost, ServerAuth;
+import '../sync/server_sync.dart' show serverHost, ServerAuth, ServerState;
 import 'photobook.dart';
 
 DateFormat get _dm => DateFormat('d MMMM', lang);
@@ -31,26 +31,57 @@ String _left(DateTime until) {
 }
 
 /// Сообщить серверу, когда поездка завершена: от этого считаются 8 дней хранения вложений.
-Future<void> reportFinished(String tripId, int at) async {
+/// true — сервер принял (200); иначе (нет сети, 401 из-за часов, 403 «ещё не подписан») надо повторить позже.
+Future<bool> reportFinished(String tripId, int at) async {
   try {
-    await http
+    final r = await http
         .post(Uri.https(serverHost, '/trip-finished'),
             headers: {'content-type': 'application/json', ...await ServerAuth.headers('POST', '/trip-finished')},
             body: jsonEncode({'t': NearbySync.tripHash(tripId), 'at': at}))
         .timeout(const Duration(seconds: 10));
-  } catch (_) {}
+    return r.statusCode == 200;
+  } catch (_) {
+    return false;
+  }
 }
 
 /// «Вернуть поездку»: сообщить серверу, что завершение отменено (иначе он удалил бы вложения через 8 дней).
-/// Старый сервер адреса не знает (404) — тогда ничего не меняется.
-Future<void> reportUnfinished(String tripId) async {
+/// [at] — время отменяемого завершения: сервер запомнит его и не примет то же завершение от телефона, который
+/// о возврате ещё не знает. true — сервер принял; старый сервер адреса не знает (404) — повторять незачем, тоже true.
+Future<bool> reportUnfinished(String tripId, int at) async {
   try {
-    await http
+    final r = await http
         .post(Uri.https(serverHost, '/trip-unfinished'),
             headers: {'content-type': 'application/json', ...await ServerAuth.headers('POST', '/trip-unfinished')},
-            body: jsonEncode({'t': NearbySync.tripHash(tripId)}))
+            body: jsonEncode({'t': NearbySync.tripHash(tripId), if (at > 0) 'at': at}))
         .timeout(const Duration(seconds: 10));
-  } catch (_) {}
+    return r.statusCode == 200 || r.statusCode == 404;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Отчёты серверу о завершении и возврате поездки — с повтором до успеха (вызывается при запуске и раз в 30 минут).
+/// kv `unfin_pending:<trip>` — время завершения, об отмене которого сервер ещё не знает; `fin_reported:<trip>` —
+/// завершение, которое сервер уже принял. Возврат уходит раньше нового завершения: иначе сервер оставил бы старый срок.
+/// Возвращает false, если по этой поездке серверу сейчас сообщить не удалось.
+Future<bool> syncFinishReport(Repo repo, String tripId, FinishState st,
+    {Future<bool> Function(String, int) finished = reportFinished, Future<bool> Function(String, int) unfinished = reportUnfinished}) async {
+  final reported = await repo.getSetting('fin_reported:$tripId') ?? '';
+  final pending = await repo.getSetting('unfin_pending:$tripId') ?? '';
+  final all = st.finished && st.forAll;
+  // поездку вернули: кнопкой здесь (pending) или на другом телефоне (мы о завершении сообщали, а она снова идёт)
+  final undo = pending.isNotEmpty ? pending : (!all && reported.isNotEmpty ? reported : '');
+  if (undo.isNotEmpty && undo != '${st.at}') {
+    if (!await unfinished(tripId, int.tryParse(undo) ?? 0)) return false;
+    await repo.setSetting('fin_reported:$tripId', '');
+  }
+  if (pending.isNotEmpty) await repo.setSetting('unfin_pending:$tripId', '');
+  if (!all) return true;
+  if (await repo.getSetting('fin_reported:$tripId') == '${st.at}') return true;
+  if (!await finished(tripId, st.at)) return false;
+  await repo.setSetting('fin_reported:$tripId', '${st.at}'); // только когда сервер принял
+  return true;
 }
 
 /// Фотокнигу собирает один телефон: текущий гид; нет его (или у него нет приложения) — первый помощник.
@@ -79,11 +110,9 @@ Future<void> tripEndAutopilot(AppState s) async {
         if (pts.isNotEmpty && await s.offlineMaps.corridor(t.id, pts) > 0) await s.repo.setSetting('corridor:${t.id}', day);
       }
     }
+    // серверу — о завершении и о возврате; не вышло (нет сети) — повторим в следующий раз
+    if (s.server.state == ServerState.online) await syncFinishReport(s.repo, t.id, st);
     if (!st.finished || !st.forAll) continue;
-    if (await s.repo.getSetting('fin_reported:${t.id}') != '${st.at}') {
-      await reportFinished(t.id, st.at);
-      await s.repo.setSetting('fin_reported:${t.id}', '${st.at}');
-    }
     if (await s.repo.getSetting('maps_dropped:${t.id}') != '1') {
       await s.offlineMaps.dropTrip(t.id);
       await s.repo.setSetting('maps_dropped:${t.id}', '1');
@@ -321,8 +350,16 @@ class _TripEndBannerState extends State<TripEndBanner> {
       ),
     );
     if (ok == true) {
-      await s.repo.unfinishTrip(widget.b.trip, widget.b.me?.name ?? s.myName);
-      unawaited(reportUnfinished(widget.b.trip.id));
+      final trip = widget.b.trip;
+      // сначала запомнить, что серверу надо сообщить о возврате (сети сейчас может не быть — повторится само)
+      if (_st.forAll && _st.at > 0) await s.repo.setSetting('unfin_pending:${trip.id}', '${_st.at}');
+      await s.repo.unfinishTrip(trip, widget.b.me?.name ?? s.myName);
+      unawaited(() async {
+        try {
+          final now = (await s.repo.bundle(trip.id)).trip; // свежая поездка: в виджете — ещё завершённая
+          await syncFinishReport(s.repo, trip.id, await s.repo.finishState(now));
+        } catch (_) {}
+      }());
     }
   }
 

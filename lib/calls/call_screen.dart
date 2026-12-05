@@ -74,27 +74,46 @@ class _CallScreenState extends State<CallScreen> {
         return;
       }
     }
-    if (widget.outgoing) {
-      _noAnswer = Timer(const Duration(seconds: 45), () {
-        if (!_everRemote && mounted) {
-          setState(() => _endedHow = 'noanswer');
-          _hangUp();
-        }
-      });
-    }
+    if (!mounted) return;
+    Room? room;
     try {
       final perms = [Permission.microphone, if (widget.video) Permission.camera];
       final res = await perms.request();
       if (res[Permission.microphone]?.isGranted != true) throw tr('Нужно разрешение на микрофон');
+      if (!mounted) return;
       final (url, token) = await s.calls.token(widget.tripId, widget.room, s.myName);
-      final room = Room();
+      if (!mounted) return; // ушли «назад», пока получали пропуск, — не подключаемся
+      room = Room();
       room.addListener(_onRoom);
       await room.connect(url, token);
+      if (!mounted) {
+        // ушли «назад» во время «Подключаюсь…»: экрана уже нет — комнату закрыть, микрофон не включать
+        await _dropRoom(room);
+        return;
+      }
       _room = room;
       await room.localParticipant?.setMicrophoneEnabled(true);
+      if (!mounted) {
+        await _dropRoom(room);
+        return;
+      }
       if (widget.video && res[Permission.camera]?.isGranted == true) {
         await room.localParticipant?.setCameraEnabled(true);
         _cam = true;
+      }
+      if (!mounted) {
+        await _dropRoom(room);
+        return;
+      }
+      // «45 с без ответа» считаем с момента, когда мы уже в комнате (а не с вопроса о разрешениях)
+      if (room.remoteParticipants.isNotEmpty) _everRemote = true;
+      if (widget.outgoing && !_everRemote) {
+        _noAnswer = Timer(const Duration(seconds: 45), () {
+          if (!_everRemote && mounted) {
+            setState(() => _endedHow = 'noanswer');
+            _hangUp();
+          }
+        });
       }
       // видеозвонок — громкая связь, голосовой — в трубку (экран гаснет у уха)
       try {
@@ -103,8 +122,23 @@ class _CallScreenState extends State<CallScreen> {
       _proximity();
     } catch (e) {
       _error = trf('Не удалось подключиться: {0}', [e]);
+      if (room != null && !mounted) await _dropRoom(room);
     }
     if (mounted) setState(() => _connecting = false);
+  }
+
+  /// Закрыть комнату, которая достроилась уже после ухода с экрана (dispose её не видел или уже отработал).
+  Future<void> _dropRoom(Room room) async {
+    room.removeListener(_onRoom);
+    try {
+      await room.localParticipant?.setMicrophoneEnabled(false);
+    } catch (_) {}
+    try {
+      await room.disconnect();
+    } catch (_) {}
+    try {
+      await room.dispose();
+    } catch (_) {}
   }
 
   void _onRoom() {
@@ -120,11 +154,12 @@ class _CallScreenState extends State<CallScreen> {
   Future<void> _toggleMic() async {
     _mic = !_mic;
     await _room?.localParticipant?.setMicrophoneEnabled(_mic);
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   Future<void> _toggleCam() async {
     if (!_cam && !(await Permission.camera.request()).isGranted) return;
+    if (!mounted) return;
     _cam = !_cam;
     await _room?.localParticipant?.setCameraEnabled(_cam);
     // включили камеру — удобнее громкая связь
@@ -135,7 +170,7 @@ class _CallScreenState extends State<CallScreen> {
       } catch (_) {}
     }
     _proximity();
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   Future<void> _hangUp() async {
@@ -209,7 +244,7 @@ class _CallScreenState extends State<CallScreen> {
       await Hardware.instance.setSpeakerphoneOn(_speaker);
     } catch (_) {}
     _proximity();
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   /// Экран гаснет у уха: только в трубку и без своей камеры.
@@ -224,7 +259,7 @@ class _CallScreenState extends State<CallScreen> {
     try {
       await t.setCameraPosition(_front ? CameraPosition.front : CameraPosition.back);
     } catch (_) {}
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   String _nameOf(Participant p) => p is LocalParticipant ? tr('Вы') : (p.name.isNotEmpty ? p.name : tr('Участник'));

@@ -36,7 +36,10 @@ class _TodoBarState extends State<TodoBar> with RepoListener<TodoBar> {
   List<TodoItem> _todo = [];
   int _pendingDocs = 0;
   bool _open = false;
-  bool _staff = false; // гид и помощники пользуются вкладкой «Гид», разделы участника им не нужны
+  // гид и помощники пользуются вкладкой «Гид», разделы участника им не нужны; null — ещё не знаем
+  // (кнопку «Разделы поездки» до первой загрузки не показываем, иначе у гида она мигает)
+  bool? _staff;
+  bool _first = true;
   Timer? _debounce;
   bool _busy = false;
   bool _again = false; // пришли новые записи во время загрузки — перечитать после
@@ -53,6 +56,10 @@ class _TodoBarState extends State<TodoBar> with RepoListener<TodoBar> {
   Future<void> reload() async {
     // не чаще раза в 400 мс: журнал меняется на каждое сообщение
     _debounce?.cancel();
+    if (_first) {
+      _first = false; // первая загрузка — сразу
+      return _load();
+    }
     _debounce = Timer(const Duration(milliseconds: 400), _load);
   }
 
@@ -161,7 +168,7 @@ class _TodoBarState extends State<TodoBar> with RepoListener<TodoBar> {
 
   @override
   Widget build(BuildContext context) {
-    final sections = b.trip.isTrip && !_staff
+    final sections = b.trip.isTrip && _staff == false
         ? Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(

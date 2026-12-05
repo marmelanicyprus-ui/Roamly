@@ -30,6 +30,8 @@ import '../org/org.dart' show utcLabel;
 
 /// Подписка экрана на изменения хранилища. Журнал меняется на каждое сообщение (пачка из соседей — десятки
 /// записей подряд), поэтому перечитывание — не чаще раза в [reloadDelay] и никогда не два сразу.
+/// После тишины первое изменение перечитывается сразу (своё сообщение или галочка видны без задержки),
+/// а в потоке изменений экран обновляется раз в [reloadDelay], не дожидаясь его конца.
 mixin RepoListener<T extends StatefulWidget> on State<T> {
   Repo? _r;
   Repo get repo => _r!;
@@ -52,9 +54,16 @@ mixin RepoListener<T extends StatefulWidget> on State<T> {
     }
   }
 
+  DateTime _reloadedAt = DateTime(2000);
+
   void _onChange() {
-    _reloadTimer?.cancel();
-    _reloadTimer = Timer(reloadDelay, _runReload);
+    if (_reloadTimer?.isActive ?? false) return; // уже запланировано — дальше не откладываем
+    final since = DateTime.now().difference(_reloadedAt);
+    if (!_reloading && since >= reloadDelay) {
+      _runReload();
+      return;
+    }
+    _reloadTimer = Timer(since >= reloadDelay || since.isNegative ? reloadDelay : reloadDelay - since, _runReload);
   }
 
   /// Один reload за раз: пришло изменение, пока идёт загрузка, — после неё перечитаем ещё раз.
@@ -72,6 +81,7 @@ mixin RepoListener<T extends StatefulWidget> on State<T> {
       debugPrint('reload ${T.toString()}: $e');
     } finally {
       _reloading = false;
+      _reloadedAt = DateTime.now();
       if (_reloadAgain && mounted) {
         _reloadAgain = false;
         _onChange();
@@ -97,7 +107,7 @@ class TripScreen extends StatefulWidget {
   State<TripScreen> createState() => _TripScreenState();
 }
 
-class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
+class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen>, WidgetsBindingObserver {
   TripBundle? _b;
   int _unreadImp = 0;
   bool _muted = false;
@@ -127,23 +137,57 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
           _staff = staff;
         });
       }
-      if (staff && mounted) unawaited(_offerTzMove(b));
+      if (staff && mounted && _tzCheck) unawaited(_offerTzMove(b));
     } catch (_) {
       // поездку удалили
     }
   }
 
-  bool _tzAsked = false;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    // вернулись в приложение — телефон мог сменить пояс
+    _tzCheck = true;
+    final b = _b;
+    if (b != null && _staff) unawaited(_offerTzMove(b));
+  }
+
+  /// Пора проверить пояс: один раз при открытии поездки и при возврате приложения на экран (не на каждом reload).
+  bool _tzCheck = true;
+  bool _tzAsking = false;
 
   /// Гид выехал из часового пояса поездки — спросить, обновить ли пояс у всех [Решено 05.12.2026].
+  /// Закрыли мимо кнопок — спросим при следующем открытии поездки (или возврате в приложение).
   Future<void> _offerTzMove(TripBundle b) async {
-    if (_tzAsked) return;
+    if (!_tzCheck || _tzAsking) return;
+    // вопрос — только когда экран поездки верхний: не поверх звонка, тревоги или другого экрана
+    // (проверка останется на потом — на следующее обновление экрана)
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    _tzCheck = false;
+    _tzAsking = true;
+    try {
+      await _askTzMove(b);
+    } finally {
+      _tzAsking = false;
+    }
+  }
+
+  Future<void> _askTzMove(TripBundle b) async {
     final s = App.read(context);
     final off = await s.org.tzMoveOffer(b);
-    if (off == null || !mounted || _tzAsked) return;
-    _tzAsked = true;
+    if (off == null || !mounted) return;
     final tz = await s.org.tripTz(b.trip.id);
     if (!mounted) return;
+    if (ModalRoute.of(context)?.isCurrent != true) {
+      _tzCheck = true; // пока проверяли, поверх открылся другой экран — спросим позже
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -155,10 +199,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
         ],
       ),
     );
-    if (ok == null) {
-      _tzAsked = false; // закрыли мимо кнопок — спросим при следующем открытии
-      return;
-    }
+    if (ok == null) return; // закрыли мимо кнопок — спросим при следующем открытии
     if (!ok) {
       await s.org.declineTzMove(b.trip.id);
       return;
@@ -170,6 +211,7 @@ class _TripScreenState extends State<TripScreen> with RepoListener<TripScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _search.dispose();
     super.dispose();
   }

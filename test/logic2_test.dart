@@ -354,7 +354,7 @@ void main() {
     await sync(g.b, g.c, g.id);
     final pend = await g.c.notAppliedStats(g.id);
     expect(pend['obj/${EvSt.pending}'], 300); // предел
-    expect(pend['obj/${EvSt.failed}'], 30); // лишние повторятся после обновления приложения
+    expect(pend['obj/${EvSt.overflow}'], 30); // лишние — «сверх предела»: пересмотр, когда автор получит права
     final sw = Stopwatch()..start();
     await g.c.sendText(Message(id: newId(), tripId: g.id, authorId: g.mc.id, kind: MsgKind.text, text: 'привет', created: DateTime.now()));
     expect(sw.elapsedMilliseconds < 300, isTrue, reason: '${sw.elapsedMilliseconds} мс');

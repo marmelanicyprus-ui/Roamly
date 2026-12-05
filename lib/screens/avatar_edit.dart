@@ -14,13 +14,13 @@ import '../app_state.dart';
 import '../data.dart';
 
 /// Выбрать фото (галерея или камера) и обрезать в круг. null — отмена, '' — «убрать».
-Future<String?> pickAvatarImage(BuildContext context, {required bool canRemove, String title = 'Аватарка', List<Widget> extra = const []}) async {
+Future<String?> pickAvatarImage(BuildContext context, {required bool canRemove, String? title, List<Widget> extra = const []}) async {
   final src = await showModalBottomSheet<String>(
     context: context,
     showDragHandle: true,
     builder: (ctx) => SafeArea(
       child: Column(mainAxisSize: MainAxisSize.min, children: [
-        ListTile(title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600))),
+        ListTile(title: Text(title ?? tr('Аватарка'), style: const TextStyle(fontWeight: FontWeight.w600))),
         ...extra,
         ListTile(leading: const Icon(Icons.photo_library_outlined), title: Text(tr('Выбрать из галереи')), onTap: () => Navigator.pop(ctx, 'g')),
         ListTile(leading: const Icon(Icons.photo_camera_outlined), title: Text(tr('Сделать фото')), onTap: () => Navigator.pop(ctx, 'c')),
